@@ -262,8 +262,8 @@ function entryStatus(entry: ExecutionEntry, t: TFunction<'chat'>): { text: strin
 export function ExecutionModeTabs({ view, onChange }: HeaderProps) {
   const { t } = useTranslation('chat')
   const modes: { key: 'execution' | 'flow'; label: string }[] = [
-    { key: 'execution', label: t('webapi.timeline') },
     { key: 'flow', label: t('webapi.flow') },
+    { key: 'execution', label: t('webapi.timeline') },
   ]
   return (
     <div role="group" aria-label={t('webapi.execution')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
@@ -601,7 +601,7 @@ function PendingApprovalCard({ approval, onResolve, busy }: {
     try { await onResolve(approval, approve) } catch (cause) { setError(cause instanceof Error ? cause.message : String(cause)) } finally { submitting.current = false }
   }
   return (
-    <div data-approval-id={approval.id} data-approval-state="pending" tabIndex={-1} className="shrink-0 border-b border-warning/30 bg-warning/5 px-3 py-2 outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-warning/50">
+    <div data-approval-id={approval.id} data-approval-state="pending" tabIndex={-1} className="shrink-0 border-b border-warning/30 bg-warning/5 px-3 py-2 outline-none last:border-b-0 focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-warning/50">
       <div className="flex min-w-0 flex-wrap items-center gap-x-2 gap-y-0.5 text-[12px]">
         <ShieldAlert className="h-3.5 w-3.5 shrink-0 text-warning" aria-hidden="true" />
         <span className="shrink-0 font-medium text-warning">{t('webapi.execApprovalPendingCard')}</span>
@@ -949,10 +949,10 @@ export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, 
   }
 
   return (
-    <div className="webapi-exec flex min-h-0 flex-1 flex-col overflow-hidden">
+    <div className="webapi-exec workspace-canvas flex min-h-0 flex-1 flex-col overflow-hidden">
       {/* 置顶待审批卡：本任务各会话的 live pending，可直接批准/拒绝。 */}
       {data.pendingApprovals.length > 0 && (
-        <div ref={pendingSectionRef} className="flex shrink-0 flex-col">
+        <div ref={pendingSectionRef} className="workspace-card flex shrink-0 flex-col">
           {data.pendingApprovals.map((approval) => (
             <PendingApprovalCard
               key={approval.eventId}
@@ -963,48 +963,51 @@ export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, 
           ))}
         </div>
       )}
-      {/* 时间线工具栏（所有宽度都显示）：类型筛选 全部/模型/工具 + 轮次下拉。 */}
-      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 px-3">
-        <FilterButtons filter={filter} onFilter={setFilter} data={data} />
-        {turnsList.length > 1 && (
-          <DropdownMenu>
-            <DropdownMenuTrigger asChild>
-              <Button type="button" variant="ghost" className="h-6 shrink-0 gap-1 px-1.5 text-[12px] text-muted-foreground hover:text-foreground">
-                {currentTurnLabel} ▾
-              </Button>
-            </DropdownMenuTrigger>
-            <DropdownMenuContent align="start" className="max-h-[320px] overflow-y-auto">
-              {turnsList.map(({ turn, timestamp }) => (
-                <DropdownMenuItem key={turn.key} className="text-[12px]" onSelect={() => scrollToTurn(turn.key)}>
-                  {t('webapi.execTurn', { index: turn.index })} · {clockMinuteOf(timestamp)}
-                </DropdownMenuItem>
-              ))}
-            </DropdownMenuContent>
-          </DropdownMenu>
-        )}
-      </div>
-
       <div className="webapi-exec-layout flex min-h-0 flex-1 overflow-hidden">
-        {/* 中间时间线。 */}
-        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-auto overscroll-contain" data-testid="execution-timeline">
-            {rows.length === 0 ? (
-              <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">{t('webapi.execNoEntries')}</div>
-            ) : rows.map(renderRow)}
+        {/* 时间线卡（工具栏 + 行列表）；右详情为独立卡片。 */}
+        <div className="workspace-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+          {/* 时间线工具栏（所有宽度都显示）：类型筛选 全部/模型/工具 + 轮次下拉。 */}
+          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 px-3">
+            <FilterButtons filter={filter} onFilter={setFilter} data={data} />
+            {turnsList.length > 1 && (
+              <DropdownMenu>
+                <DropdownMenuTrigger asChild>
+                  <Button type="button" variant="ghost" className="h-6 shrink-0 gap-1 px-1.5 text-[12px] text-muted-foreground hover:text-foreground">
+                    {currentTurnLabel} ▾
+                  </Button>
+                </DropdownMenuTrigger>
+                <DropdownMenuContent align="start" className="max-h-[320px] overflow-y-auto">
+                  {turnsList.map(({ turn, timestamp }) => (
+                    <DropdownMenuItem key={turn.key} className="text-[12px]" onSelect={() => scrollToTurn(turn.key)}>
+                      {t('webapi.execTurn', { index: turn.index })} · {clockMinuteOf(timestamp)}
+                    </DropdownMenuItem>
+                  ))}
+                </DropdownMenuContent>
+              </DropdownMenu>
+            )}
           </div>
-          {newCount > 0 && (
-            <button
-              type="button"
-              onClick={jumpToBottom}
-              className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[12px] text-foreground shadow-elevated transition-colors hover:bg-muted/60"
-            >
-              {t('webapi.execNewEntries', { count: newCount })}
-            </button>
-          )}
+
+          {/* 中间时间线。 */}
+          <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-auto overscroll-contain" data-testid="execution-timeline">
+              {rows.length === 0 ? (
+                <div className="flex h-full items-center justify-center px-4 text-center text-sm text-muted-foreground">{t('webapi.execNoEntries')}</div>
+              ) : rows.map(renderRow)}
+            </div>
+            {newCount > 0 && (
+              <button
+                type="button"
+                onClick={jumpToBottom}
+                className="absolute bottom-4 left-1/2 z-10 -translate-x-1/2 rounded-full border border-border bg-background px-3 py-1 text-[12px] text-foreground shadow-elevated transition-colors hover:bg-muted/60"
+              >
+                {t('webapi.execNewEntries', { count: newCount })}
+              </button>
+            )}
+          </div>
         </div>
 
-        {/* 宽屏右详情栏。 */}
-        <aside className="webapi-exec-detail-side min-h-0 min-w-0 flex-col overflow-hidden border-l border-border/60 bg-background" aria-label={t('webapi.execSelectEntry')}>
+        {/* 宽屏右详情栏（独立卡片）。 */}
+        <aside className="webapi-exec-detail-side workspace-card min-h-0 min-w-0 flex-col overflow-hidden" aria-label={t('webapi.execSelectEntry')}>
           {selected ? (
             <EntryDetail entry={selected} taskId={taskId} onViewEvidence={onViewEvidence} onViewFinding={onViewFinding} />
           ) : (

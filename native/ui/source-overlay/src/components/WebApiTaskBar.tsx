@@ -35,8 +35,8 @@ interface Props {
 }
 
 const VIEW_TABS: { view: WebApiView; labelKey: string; countKey: 'traffic' | 'board' | 'findings' | 'reports' | null }[] = [
-  { view: 'execution', labelKey: 'webapi.timeline', countKey: null },
   { view: 'flow', labelKey: 'webapi.flow', countKey: null },
+  { view: 'execution', labelKey: 'webapi.timeline', countKey: null },
   { view: 'traffic', labelKey: 'webapi.traffic', countKey: 'traffic' },
   { view: 'board', labelKey: 'board.tab', countKey: 'board' },
   { view: 'findings', labelKey: 'webapi.findings', countKey: 'findings' },

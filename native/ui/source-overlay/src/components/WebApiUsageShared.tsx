@@ -59,14 +59,16 @@ interface TotalsRowProps {
   skippedEvents: number
   onRefresh?: () => void
   refreshing?: boolean
+  /** 工作区里放在卡片中时由卡片描边分隔，去掉自身底边线避免双线。 */
+  bordered?: boolean
 }
 
 // 合计一行（非卡片）：输入 · 输出 · 缓存读 · 缓存写 · 总计 · 调用次数 + skipped 警示
 // + info tooltip + 右侧刷新按钮（提供 onRefresh 时）。窄屏自动换行。
-export function UsageTotalsRow({ totals, skippedEvents, onRefresh, refreshing }: TotalsRowProps) {
+export function UsageTotalsRow({ totals, skippedEvents, onRefresh, refreshing, bordered = true }: TotalsRowProps) {
   const { t } = useTranslation('chat')
   return (
-    <div className="flex flex-wrap items-center gap-x-4 gap-y-1 border-b border-border/60 px-3 py-2">
+    <div className={cn('flex flex-wrap items-center gap-x-4 gap-y-1 px-3 py-2', bordered && 'border-b border-border/60')}>
       <UsageMetric label={t('webapi.usageInput')} value={totals.input_tokens} />
       <UsageMetric label={t('webapi.usageOutput')} value={totals.output_tokens} />
       <UsageMetric label={t('webapi.usageCacheRead')} value={totals.cache_read_tokens} />

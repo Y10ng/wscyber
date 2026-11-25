@@ -5,9 +5,14 @@
 .reports-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  height: 100%;
+  flex: 1;
+  gap: 12px;
   min-height: 0;
   overflow: hidden;
+}
+
+@media (max-width: 639px) {
+  .reports-workspace { gap: 8px; }
 }
 
 .reports-workspace .reports-detail,
@@ -65,10 +70,6 @@
     display: flex;
   }
 
-  .reports-list {
-    border-right-width: 1px;
-  }
-
   .reports-back {
     display: none;
   }
@@ -98,10 +99,6 @@
   .reports-workspace .reports-detail,
   .reports-workspace.reports-show-detail .reports-detail {
     display: flex;
-  }
-
-  .reports-list {
-    border-right-width: 1px;
   }
 
   .reports-back {

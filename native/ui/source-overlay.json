@@ -20,11 +20,11 @@
     },
     "cyber-ui/packages/viewer/src/components/chat/ChatInput.tsx": {
       "source_sha256": "6213828f615839613c74e222f2df5507b085daf1935e845898c292bb3d70a02a",
-      "sha256": "5fef8de1b269cb4c9b33035eef8d5dfb9bfdc980ced71211cc6295667a096153"
+      "sha256": "e5894c326d5c7352d28b298c791bb3f9474a1162826cbe7d21e9b4167a6ad1a6"
     },
     "src/App.tsx": {
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192",
-      "sha256": "9568db9e30af21c3a94aa9eaefa16458f2c0209aaf03419c9e168cec62d1e2fd"
+      "sha256": "505657df8bbe9e404d1d7c49b51d59e40c98d4a8b1b4cef8842cdce094798e52"
     },
     "src/api.ts": {
       "source_sha256": "7247148819c179c585fefee45abe366691a0f23e99252eefa0b70e75b2684ea5",
@@ -48,7 +48,7 @@
     },
     "src/components/ChatPanel.tsx": {
       "source_sha256": "386b1f68b80a1df3cbdb2f9b6c3b92c42079abf069898ed6708c0df37cc828bc",
-      "sha256": "33d4d963b791f677382225a4f99af04e1d206755550dd1be4f65847c71a57282"
+      "sha256": "822250ed806adb83cf68fc67a0a1f3f84ea54e05de605a48ab4e2a4a24c46597"
     },
     "src/components/ChatsPage.tsx": {
       "source_sha256": null,
@@ -73,6 +73,10 @@
     "src/components/PageFrame.tsx": {
       "source_sha256": null,
       "sha256": "7a16190701d777fe4517354d246f72b5b206242608ff86166f94159bec9c963f"
+    },
+    "src/components/QuickConnect.tsx": {
+      "source_sha256": "5efeb6f3aa840894a3af3c7c8192fb46c269ca5f3ac099ecf6b600dd43d31c17",
+      "sha256": "f2e3f2e69f1b39e65901db3325f7d0f3e1113889955fcede6bc493c91a7a645e"
     },
     "src/components/ReportsPage.tsx": {
       "source_sha256": null,
@@ -128,11 +132,11 @@
     },
     "src/components/WebApiBoardPanel.css": {
       "source_sha256": null,
-      "sha256": "78cf02b0f4de02fff1afb098763f2ab56562c7b3d600d1d6426c01a00b2bc351"
+      "sha256": "d7c4df9fe999ef775f3d03f98590d0cd04584759f02d52eef50cb15699e83837"
     },
     "src/components/WebApiBoardPanel.tsx": {
       "source_sha256": null,
-      "sha256": "f784d24d72a31fee4177d0503d9c20d92ca5792762e7306375e01288d6e43aa0"
+      "sha256": "8e61d41ec836197cb64fe1bc126cdce5dc50e4ba17076f6750168b2140f2528f"
     },
     "src/components/WebApiEvidenceImageDialog.tsx": {
       "source_sha256": null,
@@ -140,7 +144,7 @@
     },
     "src/components/WebApiEvidencePanel.tsx": {
       "source_sha256": null,
-      "sha256": "7688e6a91b59e3f9af32cf0a8e4cbacbf40a1d74fbac3af5a38435c26a895baa"
+      "sha256": "77dc6d02ce4861ba44341bf2067c822a24b598cadf6aa5122757450ef438593e"
     },
     "src/components/WebApiEvidenceReference.tsx": {
       "source_sha256": null,
@@ -148,19 +152,19 @@
     },
     "src/components/WebApiExecutionTimeline.css": {
       "source_sha256": null,
-      "sha256": "225cb5cc0cc97563f0e12b023116110c033e5809b98d763359cf906a3c4972d3"
+      "sha256": "a8b0f40ca258ceedb7b6ab8bc102efbff7791bf5a47a646d974fd769deeccb69"
     },
     "src/components/WebApiExecutionTimeline.tsx": {
       "source_sha256": null,
-      "sha256": "551a0a6c83814ae53343109403bbfc3dafc0699606fb4b32b8798dad9a6ee7c3"
+      "sha256": "4c4d59f8c91609d78c681c97a50df6e2bcf52259b652f9a4ea6ea31b336f7704"
     },
     "src/components/WebApiFindingsPanel.css": {
       "source_sha256": null,
-      "sha256": "87fe861acacc92c4c05ef7f1f5811b284f150635565efa4270b7e3ff2e617617"
+      "sha256": "365cd3bfb5585275b34407776ad5545b1cb86bc7fea8b87012cfac249f31a349"
     },
     "src/components/WebApiFindingsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "d5138a730633d26b757cc977997a8813e6c5587463d31541ac3abf4bb8c785f2"
+      "sha256": "ddbe6c53d3033b6dd54d7ceb88320babf2b607869e47ba0dbe6dbcab2da64936"
     },
     "src/components/WebApiPendingApprovals.tsx": {
       "source_sha256": null,
@@ -180,11 +184,11 @@
     },
     "src/components/WebApiReportsPanel.css": {
       "source_sha256": null,
-      "sha256": "99c846000986ea81f20776bf1a90f3d741d370ad2c4963679fb32efd8cad5b0e"
+      "sha256": "1647b53dc01d689989bf7d9889541d1c8b37819c2b62f09eac5a91915b0426c6"
     },
     "src/components/WebApiReportsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "db34710998a6468e26dd08a0c10c1395d9d589a686be1a14e6d326a493fd2630"
+      "sha256": "79080cc3e4501da1b36abb62285bdec83f6e6e2561b63468db5ca186e3d04900"
     },
     "src/components/WebApiRetest.tsx": {
       "source_sha256": null,
@@ -196,7 +200,7 @@
     },
     "src/components/WebApiTaskBar.tsx": {
       "source_sha256": null,
-      "sha256": "9b287a8073a6f02ad1e7e0aa95283f800fcea79373aa0622e817b3a420923107"
+      "sha256": "64e3b5874b31731536bd30dcb5e843617e0522a8fdadfd31a1d9798f7b037ad9"
     },
     "src/components/WebApiTaskDialog.tsx": {
       "source_sha256": null,
@@ -216,11 +220,11 @@
     },
     "src/components/WebApiUsagePanel.tsx": {
       "source_sha256": null,
-      "sha256": "c831485bf2ed516ddcd6d94a36f02f298316d47bb4dc7ef84955a60b117c3415"
+      "sha256": "b377777f43bccf16a1b1b0ff013993c53ffe2f1aee09d6ccddff89755704506f"
     },
     "src/components/WebApiUsageShared.tsx": {
       "source_sha256": null,
-      "sha256": "6be4dd114a270d624987d70483e3455d7cffdd296f7c163efc41a99698dfa57a"
+      "sha256": "45999a8819d648dc9438c374dc373907aff67418bc534b1d8cc10fe5db3e35e8"
     },
     "src/components/WebApiVerification.tsx": {
       "source_sha256": null,
@@ -288,7 +292,7 @@
     },
     "src/index.css": {
       "source_sha256": "d9969beea0941f5713b124b7606e5781e0ce53004f2dca66fbf85d817d99a670",
-      "sha256": "e6cc2a6319015d2d48a010797a9d6f4482111e97fcc1047eedfe1cfda7b6bb5c"
+      "sha256": "74606d30fb9064651ec8802d303386874c03cbc79774c12d34678afd2727dbdb"
     },
     "src/lib/credential-message.ts": {
       "source_sha256": null,
@@ -337,10 +341,6 @@
     "src/plugins/composition.ts": {
       "source_sha256": "3252c992ce7ca633eda7da95a554e951e9471af5653734a48b35ea36712c544c",
       "sha256": "f49deea004b7f7726d00500e6cbad9da94795f1346aee5f7b7174e4b33eb9300"
-    },
-    "src/components/QuickConnect.tsx": {
-      "source_sha256": "5efeb6f3aa840894a3af3c7c8192fb46c269ca5f3ac099ecf6b600dd43d31c17",
-      "sha256": "f2e3f2e69f1b39e65901db3325f7d0f3e1113889955fcede6bc493c91a7a645e"
     }
   }
 }

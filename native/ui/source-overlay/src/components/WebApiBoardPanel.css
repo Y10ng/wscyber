@@ -11,8 +11,13 @@
   grid-template-columns: minmax(0, 1fr);
   height: 100%;
   width: 100%;
+  gap: 12px;
   min-height: 0;
   overflow: hidden;
+}
+
+@media (max-width: 639px) {
+  .board-workspace { gap: 8px; }
 }
 
 .board-workspace .board-detail {
@@ -51,10 +56,6 @@
   .board-workspace.board-show-detail .board-list,
   .board-workspace.board-show-detail .board-detail {
     display: flex;
-  }
-
-  .board-detail {
-    border-left: 1px solid hsl(var(--border));
   }
 
   .board-back {

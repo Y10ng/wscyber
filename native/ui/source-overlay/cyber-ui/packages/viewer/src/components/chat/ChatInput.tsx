@@ -95,6 +95,8 @@ export interface ChatInputProps {
   topSlot?: ReactNode
   className?: string
   inputClassName?: string
+  /** 时间线画布上的 composer：去掉外层留白并让输入框边缘与卡片对齐。 */
+  canvasComposer?: boolean
   // UI-chrome strings. Every entry falls back to the current English text, so
   // hosts that pass nothing keep the existing behaviour.
   labels?: ChatInputLabels
@@ -236,6 +238,7 @@ export default function ChatInput({
   topSlot,
   className,
   inputClassName,
+  canvasComposer = false,
   labels = {},
 }: ChatInputProps) {
   const [draft, setDraft] = useState('')
@@ -659,7 +662,7 @@ export default function ChatInput({
         </div>
       )}
 
-      <div className="px-3 py-2 md:px-4 md:py-3">
+      <div className={canvasComposer ? 'px-0 pt-0 pb-3 max-sm:pb-2' : 'px-3 py-2 md:px-4 md:py-3'}>
         {topSlot && (
           <div className="mb-2 overflow-hidden rounded-lg border border-border/60 bg-card/60 animate-in fade-in slide-in-from-bottom-1 duration-200">
             {topSlot}
@@ -709,7 +712,7 @@ export default function ChatInput({
           </div>
         )}
 
-        <div className={cn('flex items-end gap-2 rounded-lg border border-border/70 bg-card/40 p-1 transition-shadow duration-150 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/20', layout === 'stacked' && 'flex-wrap gap-1 rounded-xl bg-card px-2 py-3 sm:gap-2 sm:px-3')}>
+        <div className={cn('flex items-end gap-2 rounded-lg border border-border/70 p-1 transition-shadow duration-150 focus-within:border-primary/60 focus-within:ring-1 focus-within:ring-primary/20', canvasComposer ? 'bg-card' : 'bg-card/40', layout === 'stacked' && 'flex-wrap gap-1 rounded-xl bg-card px-2 py-3 sm:gap-2 sm:px-3')}>
           {leading && <div className={cn('shrink-0', layout === 'stacked' && 'order-2')}>{leading}</div>}
 
           {enableAttachments && (

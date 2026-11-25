@@ -5,9 +5,14 @@
 .findings-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
-  height: 100%;
+  flex: 1;
+  gap: 12px;
   min-height: 0;
   overflow: hidden;
+}
+
+@media (max-width: 639px) {
+  .findings-workspace { gap: 8px; }
 }
 
 .findings-workspace .findings-detail,
@@ -59,10 +64,6 @@
     display: flex;
   }
 
-  .findings-list {
-    border-right-width: 1px;
-  }
-
   .findings-back {
     display: none;
   }
@@ -96,10 +97,6 @@
   .findings-workspace .findings-detail,
   .findings-workspace.findings-show-detail .findings-detail {
     display: flex;
-  }
-
-  .findings-list {
-    border-right-width: 1px;
   }
 
   .findings-back {

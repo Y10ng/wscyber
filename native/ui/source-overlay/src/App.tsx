@@ -163,7 +163,7 @@ export default function App({ services }: { services: HubServices }) {
   // 总览“待审批操作” → 侧栏现有待审批 Popover：一次性请求。
   const [approvalsRequested, setApprovalsRequested] = useState(false)
   const [activeWebApiTask, setActiveWebApiTask] = useState<WebApiTask | null>(null)
-  const [workspaceView, setWorkspaceView] = useState<WebApiView>('execution')
+  const [workspaceView, setWorkspaceView] = useState<WebApiView>('flow')
   // 任务导航计数失效信号：新建验证/报告成功时 bump，TaskNav 感知后重取计数。
   const [webApiCountsRevision, setWebApiCountsRevision] = useState(0)
   const bumpWebApiCountsRevision = useCallback(() => setWebApiCountsRevision((n) => n + 1), [])
@@ -219,7 +219,7 @@ export default function App({ services }: { services: HubServices }) {
     setFocusFindingId(null)
     setFocusReportId(null)
     setFocusEvidenceId(null)
-    setWorkspaceView('execution')
+    setWorkspaceView('flow')
     setWebApiTaskError('')
     if (!webapiEnabled) return
     const id = chat.activeSessionID
@@ -252,13 +252,13 @@ export default function App({ services }: { services: HubServices }) {
         if (cancelled) return
         if (retest.session_id === id) {
           setActiveWebApiRetest(retest)
-          setWorkspaceView('execution')
+          setWorkspaceView('flow')
         }
         settle()
       } catch (rterr: unknown) {
         if (cancelled) return
         setActiveWebApiRetest(null)
-        setWorkspaceView('execution')
+        setWorkspaceView('flow')
         // 只有真实 404 算无复测；网络/服务端错误可见，不静默吞掉。无复测时再试报告。
         if (!(rterr instanceof APIError) || rterr.status !== 404) {
           setWebApiTaskError(rterr instanceof Error ? rterr.message : String(rterr))
@@ -274,13 +274,13 @@ export default function App({ services }: { services: HubServices }) {
         if (cancelled) return
         if (verification.session_id === id) {
           setActiveWebApiVerification(verification)
-          setWorkspaceView('execution')
+          setWorkspaceView('flow')
         }
         settle()
       } catch (verr: unknown) {
         if (cancelled) return
         setActiveWebApiVerification(null)
-        setWorkspaceView('execution')
+        setWorkspaceView('flow')
         // 只有真实 404 算无验证；网络/服务端错误可见，不静默吞掉。无验证时再试复测/报告。
         if (!(verr instanceof APIError) || verr.status !== 404) {
           setWebApiTaskError(verr instanceof Error ? verr.message : String(verr))
@@ -293,7 +293,7 @@ export default function App({ services }: { services: HubServices }) {
     getWebApiTaskBySession(id)
       .then((task) => {
         if (cancelled) return
-        setWorkspaceView('execution')
+        setWorkspaceView('flow')
         if (task.initial_session_id === id) {
           setActiveWebApiTask(task)
           if (pendingFindingIdRef.current?.sessionID === id) {

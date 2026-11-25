@@ -680,11 +680,11 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
   ]
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="workspace-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <PanelGroup direction="vertical" className="min-h-0 flex-1">
         {/* 上：筛选条 + 流量表（默认 45% 高，可拖动分割，最小 160px）。 */}
         <Panel defaultSize={45} minSize={15} className="flex min-h-0 flex-col">
-          <div className="flex min-h-[160px] min-w-0 flex-1 flex-col overflow-hidden">
+          <div className="workspace-card flex min-h-[160px] min-w-0 flex-1 flex-col overflow-hidden">
             <div className="flex min-h-10 shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1">
               <div role="group" aria-label={t('webapi.egressSource')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
                 <button
@@ -964,13 +964,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
           </div>
         </Panel>
 
-        <PanelResizeHandle className="relative flex h-1.5 w-full items-center justify-center bg-background transition-colors after:absolute after:inset-x-0 after:inset-y-[-3px] after:content-[''] hover:bg-primary/20 data-[resize-handle-state=drag]:bg-primary/30">
+        <PanelResizeHandle className="relative flex h-3 w-full items-center justify-center bg-transparent transition-colors after:absolute after:inset-x-0 after:inset-y-[-3px] after:content-[''] hover:bg-primary/10 data-[resize-handle-state=drag]:bg-primary/20">
           <span aria-hidden className="h-0.5 w-10 rounded-full bg-border" />
         </PanelResizeHandle>
 
         {/* 下：请求/响应双栏（共享 HttpPairBlock，请求头全显示、可遮盖敏感值）。 */}
         <Panel minSize={25} className="flex min-h-0 flex-col">
-          <div className="flex min-h-0 flex-1 flex-col">
+          <div className="workspace-card flex min-h-0 flex-1 flex-col overflow-hidden">
             {source === 'http' ? (
             selectedId == null ? (
               <div className="flex flex-1 items-center justify-center text-sm text-muted-foreground">{t('webapi.selectEvidence')}</div>

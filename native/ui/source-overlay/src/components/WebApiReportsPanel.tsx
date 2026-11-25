@@ -349,9 +349,9 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
   }, [reportLaunch, launching, onStartReport, task.id])
 
   return (
-    <div ref={containerRef} className="reports-container min-h-0 min-w-0 flex-1">
+    <div ref={containerRef} className="reports-container workspace-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className={cn('reports-workspace', showDetail && 'reports-show-detail')}>
-        <div ref={listRegionRef} tabIndex={-1} className="reports-list flex min-h-0 min-w-0 flex-col border-border/60">
+        <div ref={listRegionRef} tabIndex={-1} className="reports-list workspace-card flex min-h-0 min-w-0 flex-col">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
             <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
               {t('webapi.reports')}
@@ -452,7 +452,7 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
           )}
         </div>
 
-        <div ref={detailRegionRef} className="reports-detail flex min-h-0 min-w-0 flex-col overflow-hidden">
+        <div ref={detailRegionRef} className="reports-detail workspace-card flex min-h-0 min-w-0 flex-col overflow-hidden">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3 py-1.5">
             <Button type="button" variant="ghost" size="xs" onClick={returnToList} className="reports-back shrink-0">
               {t('webapi.returnToReports')}

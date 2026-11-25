@@ -540,7 +540,9 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
   }))
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+    <div className="workspace-canvas flex min-h-0 min-w-0 flex-1 flex-col">
+      {/* 顶部卡：指标条 + 子页签（Oracle / 接口地图 / 事实）。 */}
+      <div className="workspace-card flex shrink-0 flex-col">
       {/* 指标条：接口 / 未覆盖 / 待走 / 已结论 / 事实。 */}
       <div className="flex h-14 shrink-0 items-center gap-6 overflow-x-auto border-b border-border px-5">
         <div className="flex shrink-0 items-baseline gap-1.5">
@@ -594,7 +596,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
 
       {boardError && <div className="shrink-0 px-4 py-1.5"><Callout tone="destructive">{boardError}</Callout></div>}
 
-      <div className="flex shrink-0 items-center gap-3 border-b border-border/70 px-4 py-2">
+      <div className="flex shrink-0 items-center gap-3 px-4 py-2">
         <FilterPills
           items={[
             { key: 'oracles', label: t('board.segmentOracles') },
@@ -605,11 +607,12 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
           onChange={setSection}
         />
       </div>
+      </div>
 
       {section === 'oracles' ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
           {!!counts && totalOracles === 0 ? (
-            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-12 text-center">
+            <div className="workspace-card flex flex-1 flex-col items-center justify-center gap-3 px-4 py-12 text-center">
               <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
                 <Lightbulb className="h-5 w-5 text-muted-foreground" aria-hidden />
               </div>
@@ -620,6 +623,9 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
               </Button>
             </div>
           ) : (<>
+          <div className="board-container min-h-0 min-w-0 flex-1">
+            <div className={cn('board-workspace', showDetail && 'board-show-detail')}>
+              <div className="board-list workspace-card flex min-h-0 min-w-0 flex-col">
           {subsessions.length > 0 && (
             <div className="shrink-0 border-b border-border/70 px-4 py-2">
               <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -683,9 +689,6 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
             </Select>
           </div>
 
-          <div className="board-container min-h-0 min-w-0 flex-1">
-            <div className={cn('board-workspace', showDetail && 'board-show-detail')}>
-              <div className="board-list flex min-h-0 min-w-0 flex-col">
                 <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-4">
                   <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
                     {t('board.oracleListTitle')}
@@ -751,7 +754,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
                 )}
               </div>
 
-              <div className="board-detail min-h-0 min-w-0 flex-col">
+              <div className="board-detail workspace-card min-h-0 min-w-0 flex-col">
                 <div className="flex h-10 shrink-0 items-center gap-2 border-b border-border/60 px-3">
                   <Button type="button" variant="ghost" size="xs" onClick={() => setShowDetail(false)} className="board-back -ml-1 shrink-0 text-muted-foreground">
                     <ChevronLeft className="h-3.5 w-3.5" />
@@ -929,7 +932,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
           </>)}
         </div>
       ) : section === 'map' ? (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="workspace-card flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border/70 px-4 py-2">
             <div className="relative">
               <Search aria-hidden className="pointer-events-none absolute left-2.5 top-1/2 h-3.5 w-3.5 -translate-y-1/2 text-muted-foreground" />
@@ -1069,7 +1072,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
           )}
         </div>
       ) : (
-        <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+        <div className="workspace-card flex min-h-0 min-w-0 flex-1 flex-col">
           <div className="flex shrink-0 flex-wrap items-center gap-3 border-b border-border/70 px-4 py-2">
             <Select value={factKind || 'all'} onValueChange={(value) => setFactKind(value === 'all' ? '' : value as WebApiBoardFactKind)}>
               <SelectTrigger aria-label={t('board.factKind')} className="h-8 w-[150px] text-[12px]">

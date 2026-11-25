@@ -155,29 +155,32 @@ export default function WebApiUsagePanel({ task, onViewExecution }: Props) {
   const empty = !!report && report.totals.calls === 0 && sessions.length === 0 && models.length === 0 && days.length === 0
 
   return (
-    <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+    <div className="workspace-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       {report && (
-        <UsageTotalsRow
-          totals={report.totals}
-          skippedEvents={report.skipped_events}
-          onRefresh={() => void load()}
-          refreshing={loading}
-        />
+        <div className="workspace-card shrink-0">
+          <UsageTotalsRow
+            totals={report.totals}
+            skippedEvents={report.skipped_events}
+            onRefresh={() => void load()}
+            refreshing={loading}
+            bordered={false}
+          />
+        </div>
       )}
       <div className="min-h-0 flex-1 overflow-y-auto">
         {loading && !report ? (
           <div className="flex h-full items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
         ) : error ? (
-          <div className="flex flex-col items-center gap-2 px-3 py-6 text-center">
+          <div className="workspace-card flex flex-col items-center gap-2 px-3 py-6 text-center">
             <span className="text-sm text-destructive">{error}</span>
             <Button type="button" variant="outline" size="xs" onClick={() => void load()}>{t('webapi.usageRetry')}</Button>
           </div>
         ) : empty ? (
-          <div className="px-3 py-6 text-center text-sm text-muted-foreground">{t('webapi.usageEmpty')}</div>
+          <div className="workspace-card px-3 py-6 text-center text-sm text-muted-foreground">{t('webapi.usageEmpty')}</div>
         ) : report ? (
-          <div className="space-y-5 p-3">
-            <section aria-label={t('webapi.usageBySession')} className="space-y-1.5">
-              <h2 className="text-[13px] font-medium text-foreground">{t('webapi.usageBySession')}</h2>
+          <div className="flex flex-col gap-3 max-sm:gap-2">
+            <section aria-label={t('webapi.usageBySession')} className="workspace-card">
+              <h2 className="px-3 py-2.5 text-[13px] font-medium text-foreground">{t('webapi.usageBySession')}</h2>
               <table className="w-full border-separate border-spacing-0 text-left">
                 <thead>
                   <tr>
@@ -221,16 +224,16 @@ export default function WebApiUsagePanel({ task, onViewExecution }: Props) {
                 </tbody>
               </table>
             </section>
-            <div className="grid grid-cols-1 gap-4 min-[900px]:grid-cols-2">
-              <section aria-label={t('webapi.usageByModel')} className="space-y-1.5">
-                <h2 className="text-[13px] font-medium text-foreground">{t('webapi.usageByModel')}</h2>
+            <div className="grid grid-cols-1 gap-3 max-sm:gap-2 min-[900px]:grid-cols-2">
+              <section aria-label={t('webapi.usageByModel')} className="workspace-card">
+                <h2 className="px-3 py-2.5 text-[13px] font-medium text-foreground">{t('webapi.usageByModel')}</h2>
                 <UsageCompactTable
                   nameKey="webapi.usageModel"
                   rows={models.map((model) => compactRowFrom(model.model, model.model, model))}
                 />
               </section>
-              <section aria-label={t('webapi.usageByDate')} className="space-y-1.5">
-                <h2 className="text-[13px] font-medium text-foreground">{t('webapi.usageByDate')}</h2>
+              <section aria-label={t('webapi.usageByDate')} className="workspace-card">
+                <h2 className="px-3 py-2.5 text-[13px] font-medium text-foreground">{t('webapi.usageByDate')}</h2>
                 <UsageCompactTable
                   nameKey="webapi.usageDay"
                   rows={days.map((day) => compactRowFrom(day.day, day.day, day))}

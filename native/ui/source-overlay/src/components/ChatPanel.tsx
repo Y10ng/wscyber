@@ -519,6 +519,8 @@ export default function ChatPanel({
   // 原生控制流左侧有 Agent 列，composer 需要缩进对齐右侧对话区；时间线视图
   // （composerOnly）没有这一列，不加偏移，输入框与工作区内边距对齐。
   const inputFormClass = cn(!composerOnly && contentOffsetClass, hasIOARail && threadOffsetClass)
+  // 时间线视图的 composer 在灰底画布上，左右内边距与 .workspace-canvas（12px / 窄屏 8px）一致。
+  const composerWorkspaceClass = composerOnly ? 'mx-auto w-full max-w-[96rem] px-2 sm:px-3' : workspaceClass
   const composerRootRef = useRef<HTMLDivElement>(null)
   const [persist, setPersist] = useState(false)
   const activeSessionRef = useRef(activeSessionID)
@@ -770,9 +772,9 @@ export default function ChatPanel({
       />
       )}
 
-      <div className={cn('bg-background/95 pb-safe backdrop-blur-sm', composerOnly && 'shrink-0')}>
+      <div className={composerOnly ? 'shrink-0 bg-[hsl(var(--canvas))] pb-safe' : 'bg-background/95 pb-safe backdrop-blur-sm'}>
             {agentOffline && (
-              <div className={cn(workspaceClass, 'pt-2')}>
+              <div className={cn(composerWorkspaceClass, 'pt-2')}>
                 <div className={inputFormClass}>
                   <Callout
                     tone="warning"
@@ -784,11 +786,12 @@ export default function ChatPanel({
                 </div>
               </div>
             )}
-            <div className={workspaceClass}>
+            <div className={composerWorkspaceClass}>
               <div className={inputFormClass} ref={composerRootRef} data-session-id={activeSessionID || ''}>
                 <ViewerChatPanel.Input
                   key={activeSessionID || 'new-session'}
-                  className="!border-t-0 !bg-transparent !backdrop-blur-none"
+                  className={composerOnly ? '!border-0 !bg-transparent !backdrop-blur-none' : '!border-t-0 !bg-transparent !backdrop-blur-none'}
+                  canvasComposer={composerOnly}
                   leading={
                     <Tooltip>
                       <TooltipTrigger asChild>

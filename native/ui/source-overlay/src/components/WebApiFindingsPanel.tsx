@@ -375,10 +375,10 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
   const retestLaunchView = findingKey ? (retestLaunch[findingKey] ?? null) : null
 
   return (
-    <div ref={containerRef} className="findings-container min-h-0 min-w-0 flex-1">
+    <div ref={containerRef} className="findings-container workspace-canvas flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
       <div className={cn('findings-workspace', showDetail && 'findings-show-detail')}>
       {/* 候选列表与详情按工作区宽度分栏或切换。 */}
-      <div ref={listRegionRef} tabIndex={-1} className="findings-list flex min-h-0 min-w-0 flex-col border-border/60">
+      <div ref={listRegionRef} tabIndex={-1} className="findings-list workspace-card flex min-h-0 min-w-0 flex-col">
         <div className="flex h-10 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
           <span className="flex min-w-0 items-center gap-2 text-[13px] font-medium text-foreground">
             {t('webapi.findingsTitle')}
@@ -436,7 +436,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
         )}
       </div>
 
-      <div ref={detailRegionRef} className="findings-detail flex min-h-0 min-w-0 flex-col overflow-hidden">
+      <div ref={detailRegionRef} className="findings-detail workspace-card flex min-h-0 min-w-0 flex-col overflow-hidden">
         <div ref={backRef} className="findings-back shrink-0 border-b border-border/60 px-3 py-1.5">
           <Button type="button" variant="ghost" size="xs" onClick={returnToList}>
             {t('webapi.returnToFindings')}

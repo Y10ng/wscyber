@@ -132,6 +132,30 @@
   background-color: hsl(var(--background));
 }
 
+/* 任务工作区分区：灰底画布 + 白卡片（与漏洞详情页同款层次）。--background 在
+   .workspace-surface 已改为卡白色，所以画布底色用独立的 --canvas。 */
+.workspace-canvas {
+  background: hsl(var(--canvas));
+  padding: 12px;
+  gap: 12px;
+}
+
+@media (max-width: 639px) {
+  .workspace-canvas {
+    padding: 8px;
+    gap: 8px;
+  }
+}
+
+.workspace-card {
+  background: hsl(var(--card));
+  border: 1px solid hsl(var(--border));
+  border-radius: 8px;
+  overflow: hidden;
+  min-width: 0;
+  min-height: 0;
+}
+
 .webapi-task-nav {
   flex-basis: 168px;
 }
@@ -218,6 +242,7 @@
        white cards lift off it instead of dissolving into the background. */
     /* UI-A：映射到设计稿 Token（十六进制见上方 :root）。 */
     --background: 210 40% 98%;        /* --bg-canvas #F8FAFC */
+    --canvas: 210 40% 98%;            /* 工作区画布（灰底），卡片浮于其上 */
     --foreground: 222.2 47.4% 11.2%;  /* --text-primary #0F172A */
     --card: 0 0% 100%;                /* --bg-surface #FFFFFF */
     --card-foreground: 222.2 47.4% 11.2%;
@@ -271,6 +296,7 @@
     /* NIGHT — clean black. Neutral ink, no colour cast; blue is the only accent. */
     /* UI-A：映射到设计稿 Token（十六进制见上方 .dark）。 */
     --background: 240 10% 3.9%;        /* --bg-canvas #09090B */
+    --canvas: 240 10% 3.9%;            /* 工作区画布（深灰底），卡片浮于其上 */
     --foreground: 0 0% 98%;            /* --text-primary #FAFAFA */
     --card: 240 8.1% 7.3%;             /* --bg-surface #111114 */
     --card-foreground: 0 0% 98%;
