@@ -516,7 +516,9 @@ export default function ChatPanel({
     () => viewerTimeline.some((item) => describeIOAThreadItem(item, t) !== null),
     [t, viewerTimeline],
   )
-  const inputFormClass = cn(contentOffsetClass, hasIOARail && threadOffsetClass)
+  // 原生控制流左侧有 Agent 列，composer 需要缩进对齐右侧对话区；时间线视图
+  // （composerOnly）没有这一列，不加偏移，输入框与工作区内边距对齐。
+  const inputFormClass = cn(!composerOnly && contentOffsetClass, hasIOARail && threadOffsetClass)
   const composerRootRef = useRef<HTMLDivElement>(null)
   const [persist, setPersist] = useState(false)
   const activeSessionRef = useRef(activeSessionID)

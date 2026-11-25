@@ -36,13 +36,13 @@
 | 主会话 | 当前会话（`wangsu-o-latest`） | 需求理解、契约/接口决策、拆任务、派发、验收真实效果、维护 STATUS。**不写产品代码** |
 | 后端执行·核心 | `wangsu-o-latest` | 新功能/新接口、Cyber 扩展设计、数据契约落地等核心开发与创造性任务 |
 | 后端执行·一般 | `wangsu-kimi-latest` | Bug 修复、调试、测试补充、脚本/文档小改等低复杂度任务（主会话按任务包与验收严格监督） |
-| 前端执行 | `wangsu-ds-flash-latest` | 全部前端（含设计类改版与修复，`native/ui/source-overlay`）；主会话负责把设计规范写到尺寸/断点级 |
+| 前端执行 | `wangsu-chat-gemini-flash`（不可用时 `wangsu-ds-flash-latest`） | 全部前端（含设计类改版与修复，`native/ui/source-overlay`）；主会话负责把设计规范写到尺寸/断点级 |
 
 `wangsu-o-latest` 自 2026-11-23 起使用用户指定的专用网关与凭据，本机配置在 `~/.config/wscyber/wangsu-o-latest.settings.json`（0600，不入库），由执行脚本按型号自动加载；不要改回全局默认网关，也不要连带修改其它型号。
 
 启动执行会话：在项目根目录、新的可见终端中运行
 `scripts/claude-exec-loop.py <型号> <短名> var/<片名>`。它以 headless 方式运行 claude（空 MCP、禁用 Agent/Workflow），中断后自动 resume 续跑，直到 `var/<片名>/result.md` 出现；日志在同目录 `exec.log`，需要手动接管时用脚本打印的 `claude --resume <id>`。
-沿用当前 Wangsu 网关环境（11-20 起为 （见本机全局 settings，不入库），配置在用户全局 settings），不改全局或产品模型配置；型号不可用就报告，不静默换型。网关 ID 已核（11-20）：`wangsu-o-latest`、`wangsu-ds-flash-latest` 可用；前端不用 `wangsu-glm-latest`。`wangsu-kimi-latest`（11-24 用户定，取代已不可用的 gpt-6-astra 与短暂使用的 sonnet）与 `wangsu-o-latest` 同一专用网关，配置在本机 `~/.config/wscyber/wangsu-kimi-latest.settings.json`（0600，不入库），`claude-exec-loop.py` 按型号自动以 `--settings` 加载；11-24 已实测可用。
+沿用当前 Wangsu 网关环境（11-20 起为 （见本机全局 settings，不入库），配置在用户全局 settings），不改全局或产品模型配置；型号不可用就报告，不静默换型。网关 ID 已核（11-20）：`wangsu-o-latest`、`wangsu-ds-flash-latest` 可用；前端不用 `wangsu-glm-latest`。前端首选 `wangsu-chat-gemini-flash`（11-25 用户定），派发前先用一次 headless 调用确认可用，不可用则用 `wangsu-ds-flash-latest`；11-25 实测全局网关报型号不存在、专用网关返回非 Message 响应，当前仍用 ds-flash。`wangsu-kimi-latest`（11-24 用户定，取代已不可用的 gpt-6-astra 与短暂使用的 sonnet）与 `wangsu-o-latest` 同一专用网关，配置在本机 `~/.config/wscyber/wangsu-kimi-latest.settings.json`（0600，不入库），`claude-exec-loop.py` 按型号自动以 `--settings` 加载；11-24 已实测可用。
 
 ## 5. 开发流程
 

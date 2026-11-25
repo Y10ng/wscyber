@@ -137,7 +137,7 @@ interface Line {
   omitted?: boolean
 }
 
-function LineRow({ line }: { line: Line }) {
+function LineRow({ line, numWidth }: { line: Line; numWidth: string }) {
   const { t } = useTranslation('chat')
   if (line.omitted) {
     return (
@@ -154,7 +154,11 @@ function LineRow({ line }: { line: Line }) {
         borderLeft: '2.5px solid var(--code-hl-border)',
       } : undefined}
     >
-      <span aria-hidden className="w-6 shrink-0 select-none text-[10.5px] text-muted-foreground opacity-65">{line.num}</span>
+      <span
+        aria-hidden
+        style={{ width: numWidth }}
+        className="shrink-0 select-none whitespace-nowrap text-[10.5px] tabular-nums text-muted-foreground opacity-65"
+      >{line.num}</span>
       <span className="min-w-0">
         {line.text}
         {line.truncatedCount !== undefined && (
@@ -188,6 +192,11 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
   bodyCollapse?: ReactNode
   emptyText?: string
 }) {
+  // 行号列按本块最大行号位数定宽（至少 2 位）：4 位行号单行显示，块内所有行
+  // 宽度一致，正文左缘对齐。
+  const maxNum = [...headerLines, ...bodyLines].reduce((max, line) => (line.omitted ? max : Math.max(max, line.num)), 0)
+  const digits = Math.max(2, String(maxNum).length)
+  const numWidth = `${digits}ch`
   return (
     <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-[var(--bg-code-light)]">
       <div className="flex items-center justify-between gap-2 border-b border-border bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px]">
@@ -199,9 +208,9 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
           <div className="px-3 py-1.5 text-[11.5px] text-muted-foreground">{emptyText}</div>
         ) : (
           <>
-            {headerLines.map((line) => <LineRow key={line.num} line={line} />)}
+            {headerLines.map((line) => <LineRow key={line.num} line={line} numWidth={numWidth} />)}
             {headerCollapse}
-            {bodyLines.map((line, index) => <LineRow key={`body-${index}`} line={line} />)}
+            {bodyLines.map((line, index) => <LineRow key={`body-${index}`} line={line} numWidth={numWidth} />)}
             {bodyCollapse}
           </>
         )}

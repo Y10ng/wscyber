@@ -1,4 +1,4 @@
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Loader2, RefreshCw } from 'lucide-react'
 import type { TrafficFlow } from '@cyber/aop'
@@ -478,7 +478,7 @@ function RetestLaunchDialog({
 }
 
 // 原生复测 session 的紧凑上下文栏：只读展示固定来源与结论，并提供“返回原候选”。
-export function WebApiRetestBar({ retest, onReturnToFinding, onBack }: { retest: WebApiRetestDetail; onReturnToFinding: () => void; onBack: () => void }) {
+export function WebApiRetestBar({ retest, onReturnToFinding, onBack, modeTabs }: { retest: WebApiRetestDetail; onReturnToFinding: () => void; onBack: () => void; modeTabs?: ReactNode }) {
   const { t } = useTranslation('chat')
   const result = retest.result
   return (
@@ -501,6 +501,7 @@ export function WebApiRetestBar({ retest, onReturnToFinding, onBack }: { retest:
           <span className="shrink-0 text-muted-foreground">{t('webapi.retestNoResult')}</span>
         )}
       </div>
+      {modeTabs}
       <Button type="button" variant="outline" onClick={onReturnToFinding} className="h-8 shrink-0 gap-1 text-[12px]">
         <ArrowLeft className="h-3.5 w-3.5" />
         {t('webapi.retestReturnToFinding')}

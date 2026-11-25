@@ -339,13 +339,15 @@ function RetestErrorPanel({ message, sessionId, onOpenSession, onClose }: {
 }
 
 function StepBlock({
-  repro, step, index, masked, onScreenshot, onNotify, onReplay,
+  repro, step, index, masked, expanded, onToggle, onScreenshot, onNotify, onReplay,
   replayBusy, replayBlocked, replayCooldownSeconds,
 }: {
   repro: WebApiVulnCardRepro
   step: WebApiVulnCardStep
   index: number
   masked: boolean
+  expanded: boolean
+  onToggle: () => void
   onScreenshot: (url: string, filename: string) => void
   onNotify: (message: string) => void
   onReplay: (step: number) => void
@@ -355,6 +357,22 @@ function StepBlock({
 }) {
   const { t } = useTranslation('chat')
   const { view, loading, error, reload } = useEvidenceHttpView(repro.task_id, step.evidence_id, masked)
+  const headerRef = useRef<HTMLButtonElement>(null)
+  const contentRef = useRef<HTMLDivElement>(null)
+  // 展开内容超过 600px 时在该步末尾提供“收起第 N 步”（量的是实际渲染高度，
+  // 内部展开响应体/请求头后 ResizeObserver 会同步刷新）。
+  const [contentHeight, setContentHeight] = useState(0)
+  const stepNumber = index + 1
+
+  useEffect(() => {
+    const el = contentRef.current
+    if (!expanded || !el) { setContentHeight(0); return }
+    const measure = () => setContentHeight(el.offsetHeight)
+    measure()
+    const observer = new ResizeObserver(measure)
+    observer.observe(el)
+    return () => observer.disconnect()
+  }, [expanded])
 
   const copy = async () => {
     try {
@@ -373,16 +391,28 @@ function StepBlock({
   return (
     <div className="space-y-2">
       <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex min-w-0 flex-1 flex-wrap items-center gap-2">
+        <button
+          type="button"
+          ref={headerRef}
+          aria-expanded={expanded}
+          aria-label={expanded
+            ? t('vulnCard.collapseStep', { index: stepNumber })
+            : t('vulnCard.expandStep', { index: stepNumber })}
+          onClick={onToggle}
+          className="flex min-w-0 flex-1 flex-wrap items-center gap-2 rounded text-left focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+        >
+          {expanded
+            ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />
+            : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden />}
           <span className="flex h-5 w-5 shrink-0 items-center justify-center rounded-full bg-primary/15 text-[11px] font-semibold text-primary">
-            {index + 1}
+            {stepNumber}
           </span>
           <span className="min-w-0 break-words text-[12px] font-semibold text-foreground" title={step.title}>{step.title}</span>
           <span className="w-full shrink-0 break-all pl-7 font-mono text-[11px] text-muted-foreground sm:w-auto sm:pl-0">
             {step.method} {displayPath(step.url)}
             {step.status_code != null ? ` → ${step.status_code}` : ''}
           </span>
-        </div>
+        </button>
         <div className="flex items-center gap-1">
           <Button
             type="button"
@@ -390,7 +420,7 @@ function StepBlock({
             size="xs"
             className="gap-1"
             disabled={replayBusy || replayBlocked || replayCooldownSeconds > 0}
-            onClick={() => onReplay(index + 1)}
+            onClick={() => onReplay(stepNumber)}
           >
             {replayBusy ? <Loader2 className="h-3 w-3 animate-spin" /> : <Play className="h-3 w-3" />}
             {replayBusy
@@ -415,17 +445,35 @@ function StepBlock({
           </Button>
         </div>
       </div>
-      <HttpPairBlock
-        view={view}
-        loading={loading}
-        error={error}
-        retry={reload}
-        requestMarks={step.request_marks_found}
-        responseMarks={step.response_marks_found}
-        masked={masked}
-      />
-      {step.mark_missing && (
-        <p className="text-[11px] text-amber-600 dark:text-amber-400">{t('vulnCard.markMissing')}</p>
+      {expanded && (
+        <div ref={contentRef} className="space-y-2">
+          <HttpPairBlock
+            view={view}
+            loading={loading}
+            error={error}
+            retry={reload}
+            requestMarks={step.request_marks_found}
+            responseMarks={step.response_marks_found}
+            masked={masked}
+          />
+          {step.mark_missing && (
+            <p className="text-[11px] text-amber-600 dark:text-amber-400">{t('vulnCard.markMissing')}</p>
+          )}
+          {contentHeight > 600 && (
+            <div className="flex justify-end">
+              <button
+                type="button"
+                onClick={() => {
+                  onToggle()
+                  headerRef.current?.scrollIntoView({ block: 'nearest' })
+                }}
+                className="text-[11px] text-primary hover:underline"
+              >
+                {t('vulnCard.collapseStep', { index: stepNumber })}
+              </button>
+            </div>
+          )}
+        </div>
       )}
     </div>
   )
@@ -927,6 +975,8 @@ export default function VulnCardPage({
   const [notFound, setNotFound] = useState(false)
   const [error, setError] = useState('')
   const [masked, setMasked] = useState(true)
+  // 关键请求步骤折叠：Set 存已收起的步骤号（1 起），默认全部展开。
+  const [collapsedSteps, setCollapsedSteps] = useState<Set<number>>(new Set())
   const [toast, setToast] = useState('')
   const [shot, setShot] = useState<{ url: string; filename: string } | null>(null)
   const [curlBusy, setCurlBusy] = useState(false)
@@ -1291,6 +1341,21 @@ export default function VulnCardPage({
   ))
 
   const repro = card?.repro || null
+  // 切换漏洞卡（key 变）时清空折叠状态；默认全部展开。
+  useEffect(() => { setCollapsedSteps(new Set()) }, [vulnKey])
+  const toggleStep = useCallback((stepNumber: number) => {
+    setCollapsedSteps((current) => {
+      const next = new Set(current)
+      if (next.has(stepNumber)) next.delete(stepNumber)
+      else next.add(stepNumber)
+      return next
+    })
+  }, [])
+  const anyStepExpanded = Boolean(repro && repro.steps.some((_, index) => !collapsedSteps.has(index + 1)))
+  const toggleAllSteps = () => {
+    if (!repro) return
+    setCollapsedSteps(anyStepExpanded ? new Set(repro.steps.map((_, index) => index + 1)) : new Set())
+  }
   const missingReason = card?.repro_missing_reason || 'no_verification'
   const fixedAt = card?.lifecycle.find((event) => event.kind === 'fixed')?.at || null
   // 无期限且未修复时不渲染期限与分隔点；已修复（已闭环）、逾期、有期限时照常显示。
@@ -1612,10 +1677,23 @@ export default function VulnCardPage({
 
                     <Card className="space-y-3.5">
                       <SectionTitle actions={(
-                        <label className="flex select-none items-center gap-1.5 text-[12px] text-secondary-foreground">
-                          <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
-                          <span>{t('vulnCard.maskSensitive')}</span>
-                        </label>
+                        <div className="flex items-center gap-1.5">
+                          {repro.steps.length >= 2 && (
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="xs"
+                              className="h-6 px-1.5 text-[11px] text-muted-foreground hover:text-foreground"
+                              onClick={toggleAllSteps}
+                            >
+                              {anyStepExpanded ? t('vulnCard.collapseAllSteps') : t('vulnCard.expandAllSteps')}
+                            </Button>
+                          )}
+                          <label className="flex select-none items-center gap-1.5 text-[12px] text-secondary-foreground">
+                            <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
+                            <span>{t('vulnCard.maskSensitive')}</span>
+                          </label>
+                        </div>
                       )}>
                         {t('vulnCard.keyRequests', { count: repro.steps.length })}
                       </SectionTitle>
@@ -1628,6 +1706,8 @@ export default function VulnCardPage({
                               step={step}
                               index={index}
                               masked={masked}
+                              expanded={!collapsedSteps.has(index + 1)}
+                              onToggle={() => toggleStep(index + 1)}
                               onScreenshot={(url, filename) => setShot({ url, filename })}
                               onNotify={notify}
                               onReplay={(target) => void runReplay(target)}

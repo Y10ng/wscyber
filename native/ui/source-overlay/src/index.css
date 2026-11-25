@@ -123,6 +123,15 @@
   flex-direction: column;
 }
 
+/* 会话工作区没有白卡片，整块用卡片底色（亮 #FFFFFF / 暗 #111114），与列表页
+   白色卡片一致。覆盖 --background 并实际绘制底色（容器本身没有 bg 工具类，
+   否则透明处仍露出 body 的 #F8FAFC）。只在工作区容器上生效；弹层走 portal，
+   不受影响。 */
+.workspace-surface {
+  --background: var(--card);
+  background-color: hsl(var(--background));
+}
+
 .webapi-task-nav {
   flex-basis: 168px;
 }

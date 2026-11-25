@@ -1,0 +1,373 @@
+import { useState, useRef, useEffect, useCallback } from 'react'
+import { useTranslation } from 'react-i18next'
+import { AlertTriangle, Check, Copy, Download, Link, Loader2, RefreshCw } from 'lucide-react'
+import { Button, Dialog, DialogContent, DialogTrigger, Input, Tooltip, TooltipContent, TooltipTrigger } from '@cyber/ui'
+import { cn } from '@cyber/theme'
+import { copyToClipboard } from '../../cyber-ui/packages/template/src/clipboard'
+import { getAgentConnectToken } from '../api'
+import { nodeCommands, nodeDownloadURL, type OS, type Arch, type DownloadSource, type Distribution } from '../lib/node-bootstrap'
+import { DialogHeaderRow } from './ui-dialog'
+
+interface Platform {
+  os: OS
+  arch: Arch
+}
+
+const OS_OPTIONS: { value: OS; label: string }[] = [
+  { value: 'linux', label: 'Linux' },
+  { value: 'darwin', label: 'macOS' },
+  { value: 'windows', label: 'Windows' },
+]
+
+const ARCH_OPTIONS: { value: Arch; label: string; osFilter?: OS[] }[] = [
+  { value: 'amd64', label: 'x86_64' },
+  { value: 'arm64', label: 'ARM64' },
+]
+
+interface Props {
+  serverURL: string | undefined
+  version: string | undefined
+  profiles?: Array<{ id: string; title?: string }>
+}
+
+const DEFAULT_PROFILES = [
+  { id: 'cyber-scan', title: 'Cyber Scan' },
+  { id: 'cyber-audit', title: 'Cyber Audit' },
+]
+
+function detectPlatform(): Platform {
+  const ua = navigator.userAgent.toLowerCase()
+  let os: OS = 'linux'
+  if (ua.includes('win')) os = 'windows'
+  else if (ua.includes('mac')) os = 'darwin'
+
+  const arch: Arch = os === 'darwin' ? 'arm64' : 'amd64'
+  return { os, arch }
+}
+
+function archOptionsForOS(os: OS) {
+  return ARCH_OPTIONS.filter((a) => !a.osFilter || a.osFilter.includes(os))
+}
+
+type CopiedKey = string | null
+
+export default function QuickConnect({ serverURL, version, profiles }: Props) {
+  const { t } = useTranslation('app')
+  const [open, setOpen] = useState(false)
+  const [platform, setPlatform] = useState<Platform>(detectPlatform)
+  const [distribution, setDistribution] = useState<Distribution>('cyber-scan')
+  const [defaultNodeName] = useState(() => `node-${Math.random().toString(36).slice(2, 10)}`)
+  const [nodeName, setNodeName] = useState('')
+  const [downloadSource, setDownloadSource] = useState<DownloadSource>('global')
+  const [copied, setCopied] = useState<CopiedKey>(null)
+  const [copyError, setCopyError] = useState(false)
+  const copyResetTimer = useRef<ReturnType<typeof setTimeout> | null>(null)
+  const [accessToken, setAccessToken] = useState<string | null>(null)
+  const [tokenError, setTokenError] = useState(false)
+  const [tokenRequest, setTokenRequest] = useState(0)
+  const availableProfiles = profiles?.length ? profiles : DEFAULT_PROFILES
+
+  useEffect(() => {
+    if (availableProfiles.some((profile) => profile.id === distribution)) return
+    setDistribution(availableProfiles[0].id as Distribution)
+    setCopied(null)
+    setCopyError(false)
+  }, [availableProfiles, distribution])
+
+  const closePanel = useCallback(() => {
+    if (copyResetTimer.current) clearTimeout(copyResetTimer.current)
+    setOpen(false)
+    setAccessToken(null)
+    setTokenError(false)
+    setCopied(null)
+    setCopyError(false)
+  }, [])
+
+  const setOS = useCallback((os: OS) => {
+    setPlatform((prev) => {
+      const available = archOptionsForOS(os)
+      const arch = available.some((a) => a.value === prev.arch) ? prev.arch : 'amd64'
+      return { os, arch }
+    })
+    setCopied(null)
+    setCopyError(false)
+  }, [])
+
+  const setArch = useCallback((arch: Arch) => {
+    setPlatform((prev) => ({ ...prev, arch }))
+    setCopied(null)
+    setCopyError(false)
+  }, [])
+
+  const handleCopy = useCallback(async (key: string, text: string) => {
+    if (copyResetTimer.current) clearTimeout(copyResetTimer.current)
+    const success = await copyToClipboard(text)
+    if (!success) {
+      setCopied(null)
+      setCopyError(true)
+      return
+    }
+    setCopyError(false)
+    setCopied(key)
+    copyResetTimer.current = setTimeout(() => setCopied(null), 2000)
+  }, [])
+
+  useEffect(() => {
+    if (!open) return
+    let cancelled = false
+    setAccessToken(null)
+    setTokenError(false)
+    getAgentConnectToken()
+      .then((token) => {
+        if (!cancelled) {
+          setAccessToken(token)
+        }
+      })
+      .catch(() => {
+        if (!cancelled) setTokenError(true)
+      })
+    return () => { cancelled = true }
+  }, [open, tokenRequest])
+
+  // 弹层用 Dialog：Escape/遮罩关闭、焦点归还触发按钮都由 Radix 处理，
+  // 不再需要原先只为下拉服务的 panelRef 外部点击监听。
+  if (!serverURL) return null
+
+  const { os, arch } = platform
+  const availableArches = archOptionsForOS(os)
+  const downloadSources: { value: DownloadSource; label: string }[] = [
+    { value: 'global', label: t('quickConnectGlobal') },
+    { value: 'china', label: t('quickConnectChina') },
+  ]
+
+  const tokenReady = accessToken !== null
+  const options = { os, arch, distribution, source: downloadSource, version,
+    serverURL: new URL(serverURL, window.location.origin).toString(), accessToken: accessToken ?? '',
+    nodeName: nodeName.trim() || defaultNodeName }
+  const { install, connect } = tokenReady ? nodeCommands(options) : { install: '', connect: '' }
+  const downloadURL = nodeDownloadURL(options)
+
+  return (
+    <Dialog open={open} onOpenChange={(next) => { if (next) setOpen(true); else closePanel() }}>
+      <Tooltip>
+        <TooltipTrigger asChild>
+          <DialogTrigger asChild>
+            <Button
+              type="button"
+              variant="ghost"
+              size="icon-xs"
+              aria-label={t('quickConnect')}
+              className={cn('hover:text-foreground', open ? 'text-foreground' : 'text-muted-foreground')}
+            >
+              <Link className="h-3.5 w-3.5" />
+            </Button>
+          </DialogTrigger>
+        </TooltipTrigger>
+        <TooltipContent>{t('quickConnect')}</TooltipContent>
+      </Tooltip>
+
+      <DialogContent
+        closeLabel={t('quickConnectClose')}
+        aria-describedby={undefined}
+        className="flex w-[calc(100vw-2rem)] max-w-[calc(100vw-2rem)] flex-col gap-0 overflow-hidden p-0 sm:w-[36rem] sm:max-w-[36rem]"
+      >
+        <DialogHeaderRow
+          icon={<Link className="h-4 w-4" />}
+          title={t('quickConnectTitle')}
+          description={tokenReady ? (
+            <span className="inline-flex items-center gap-1 text-emerald-600 dark:text-emerald-400">
+              <span className="h-1.5 w-1.5 rounded-full bg-current" />
+              {t('quickConnectTokenReady')}
+            </span>
+          ) : undefined}
+        />
+        {/* 内容区自身滚动：390 宽也能看全命令与复制按钮。 */}
+        <div className="max-h-[calc(100dvh-8rem)] overflow-y-auto p-3">
+          <div className="mb-3 flex flex-wrap gap-1">
+            {OS_OPTIONS.map((o) => (
+              <button
+                key={o.value}
+                type="button"
+                onClick={() => setOS(o.value)}
+                className={cn(
+                  'rounded px-2 py-0.5 text-[11px] transition-colors',
+                  os === o.value
+                    ? 'bg-primary text-primary-foreground'
+                    : 'bg-secondary text-muted-foreground hover:text-foreground',
+                )}
+              >
+                {o.label}
+              </button>
+            ))}
+            <span className="mx-0.5 self-center text-border">|</span>
+            {availableArches.map((a) => (
+              <button
+                  key={a.value}
+                  type="button"
+                  onClick={() => setArch(a.value)}
+                  className={cn(
+                    'rounded px-2 py-0.5 text-[11px] transition-colors',
+                    arch === a.value
+                      ? 'bg-primary text-primary-foreground'
+                      : 'bg-secondary text-muted-foreground hover:text-foreground',
+                  )}
+                >
+                  {a.label}
+                </button>
+              ))}
+          </div>
+
+          <div role="group" aria-label={t('quickConnectProfile')} className="mb-3 flex items-center gap-2">
+            <span className="text-[11px] text-muted-foreground">{t('quickConnectProfile')}</span>
+            {availableProfiles.map((profile) => (
+              <Button key={profile.id} type="button" size="xs" variant={distribution === profile.id ? 'default' : 'outline'}
+                aria-label={profile.id} aria-pressed={distribution === profile.id}
+                onClick={() => { setDistribution(profile.id as Distribution); setCopied(null); setCopyError(false) }}>
+                {profile.title || profile.id}
+              </Button>
+            ))}
+          </div>
+
+          <label className="mb-3 flex items-center gap-2 text-[11px] text-muted-foreground">
+            <span className="shrink-0">{t('quickConnectNodeName')}</span>
+            <Input value={nodeName} placeholder={defaultNodeName} className="h-7 text-xs"
+              onChange={(event) => { setNodeName(event.target.value); setCopied(null); setCopyError(false) }} />
+          </label>
+
+          {!tokenReady && !tokenError && (
+            <div className="flex min-h-28 items-center justify-center gap-2 text-xs text-muted-foreground" role="status">
+              <Loader2 className="h-4 w-4 animate-spin text-primary" />
+              {t('quickConnectTokenLoading')}
+            </div>
+          )}
+
+          {tokenError && (
+            <div className="flex min-h-28 flex-col items-center justify-center gap-2 text-center" role="alert">
+              <AlertTriangle className="h-5 w-5 text-destructive" />
+              <span className="text-xs text-muted-foreground">{t('quickConnectTokenError')}</span>
+              <Button size="xs" variant="outline" className="gap-1.5" onClick={() => setTokenRequest((request) => request + 1)}>
+                <RefreshCw className="h-3 w-3" />
+                {t('quickConnectRetry')}
+              </Button>
+            </div>
+          )}
+
+          {tokenReady && (
+            <>
+              <div className="mb-2 flex items-center justify-between gap-2">
+                <span className="text-[11px] font-medium text-muted-foreground">{t('quickConnectDownloadSource')}</span>
+                <div
+                  role="group"
+                  aria-label={t('quickConnectDownloadSource')}
+                  className="inline-flex rounded-md bg-muted/60 p-0.5"
+                >
+                  {downloadSources.map((source) => (
+                    <button
+                      key={source.value}
+                      type="button"
+                      aria-pressed={downloadSource === source.value}
+                      onClick={() => {
+                        setDownloadSource(source.value)
+                        setCopied(null)
+                        setCopyError(false)
+                      }}
+                      className={cn(
+                        'rounded px-2 py-0.5 text-[10px] transition-colors',
+                        downloadSource === source.value
+                          ? 'bg-background text-foreground shadow-sm'
+                          : 'text-muted-foreground hover:text-foreground',
+                      )}
+                    >
+                      {source.label}
+                    </button>
+                  ))}
+                </div>
+              </div>
+
+              <CommandRow
+                label={t('quickConnectInstall')}
+                copyLabel={t('quickConnectCopy')}
+                commands={[
+                  { key: `install-${downloadSource}`, text: install },
+                ]}
+                copied={copied}
+                onCopy={handleCopy}
+              />
+
+              <a href={downloadURL} className="mt-2 inline-flex items-center gap-1 text-[11px] text-primary hover:underline">
+                <Download className="h-3 w-3" />{t('quickConnectDownload')}
+              </a>
+
+              <CommandRow
+                label={t('quickConnectOnly')}
+                copyLabel={t('quickConnectCopy')}
+                commands={[
+                  { key: 'connect', text: connect },
+                ]}
+                copied={copied}
+                onCopy={handleCopy}
+                className="mt-2"
+              />
+
+              {copyError && <p role="alert" className="mt-2 text-xs text-destructive">{t('quickConnectCopyError')}</p>}
+
+              <p className="mt-2 text-[10px] text-muted-foreground">
+                {t('quickConnectHint')}
+              </p>
+            </>
+          )}
+        </div>
+      </DialogContent>
+    </Dialog>
+  )
+}
+
+interface CmdEntry {
+  key: string
+  tag?: string
+  text: string
+}
+
+function CommandRow({ label, copyLabel, commands, copied, onCopy, className }: {
+  label: string
+  copyLabel: string
+  commands: CmdEntry[]
+  copied: CopiedKey
+  onCopy: (key: string, text: string) => void
+  className?: string
+}) {
+  return (
+    <div className={className}>
+      <span className="mb-1 block text-[11px] font-medium text-muted-foreground">{label}</span>
+      <div className="rounded-md bg-muted/50 p-2">
+        <pre className="overflow-x-auto whitespace-pre-wrap break-all font-mono text-[11px] leading-relaxed text-foreground/90 pr-1">
+          {commands[0].text}
+        </pre>
+        <div className="mt-1.5 flex gap-1.5 justify-end">
+          {commands.map((c) => (
+            <CopyButton key={c.key} tag={c.tag} label={`${copyLabel} — ${label}`} copied={copied === c.key} onClick={() => onCopy(c.key, c.text)} />
+          ))}
+        </div>
+      </div>
+    </div>
+  )
+}
+
+function CopyButton({ tag, label, copied, onClick }: { tag?: string; label: string; copied: boolean; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      aria-label={label}
+      className={cn(
+        'inline-flex items-center gap-1 rounded px-2 py-0.5 text-[10px] transition-colors',
+        copied
+          ? 'bg-emerald-500/10 text-emerald-500'
+          : 'bg-secondary text-muted-foreground hover:text-foreground',
+      )}
+    >
+      {copied ? <Check className="h-3 w-3" /> : <Copy className="h-3 w-3" />}
+      {tag && <span>{tag}</span>}
+    </button>
+  )
+}

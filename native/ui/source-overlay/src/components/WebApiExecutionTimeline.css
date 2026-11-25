@@ -1,7 +1,9 @@
 /* ── 执行时间线（R2）──────────────────────────────────────────────────────
-   版式按视口断点（UI-C ③ 规格）：≥1280 三栏（筛选 200 | 时间线 | 详情 380），
-   ≥1440 详情 440；1024–1279 单列 + 所选行下方原地展开；<1024 详情改为右侧
-   Sheet（由组件按 matchMedia 控制）。三栏各自滚动，整体撑满到 composer 上沿。 */
+   版式按容器宽度（.webapi-exec 容器查询，不再是视口断点）：
+   ≥880 两栏（时间线 | 详情 380），≥1180 详情 440；
+   <880 单列 + 所选行下方原地展开；视口 <1024 时详情仍用右侧 Sheet
+   （由组件按 matchMedia 控制，行内展开同步隐藏）。
+   类型筛选与轮次下拉在时间线内固定工具栏；三栏各自滚动，整体撑满到 composer 上沿。 */
 .webapi-exec {
   container: webapi-exec / inline-size;
 }
@@ -14,11 +16,9 @@
   overflow: hidden;
 }
 
-.webapi-exec-filters-top { display: flex; }
-.webapi-exec-filters-side { display: none; }
 .webapi-exec-detail-side { display: none; }
 
-/* 时间线行：34px 单行；窄屏隐藏耗时列（网格列同步收窄），宽屏恢复。 */
+/* 时间线行：34px 单行；窄容器隐藏耗时列（网格列同步收窄），容器 ≥880 恢复。 */
 .webapi-exec-row {
   display: grid;
   grid-template-columns: 72px 20px minmax(0, 1fr) auto;
@@ -30,16 +30,9 @@
   .webapi-exec-detail-inline { display: none; }
 }
 
-@media (min-width: 1280px) {
+@container webapi-exec (min-width: 880px) {
   .webapi-exec-layout {
     flex-direction: row;
-  }
-  .webapi-exec-filters-top { display: none; }
-  .webapi-exec-filters-side {
-    display: flex;
-    flex-basis: 200px;
-    flex-shrink: 0;
-    overflow-y: auto;
   }
   .webapi-exec-detail-side {
     display: flex;
@@ -51,10 +44,10 @@
     grid-template-columns: 72px 52px 20px minmax(0, 1fr) auto;
   }
   .webapi-exec .webapi-exec-dur-col { display: block; }
-  /* 三栏模式详情只在右栏展示；行内展开仅用于 1024–1279 的堆叠版式。 */
+  /* 两栏模式详情只在右栏展示；行内展开仅用于单栏版式。 */
   .webapi-exec-detail-inline { display: none; }
 }
 
-@media (min-width: 1440px) {
+@container webapi-exec (min-width: 1180px) {
   .webapi-exec-detail-side { flex-basis: 440px; }
 }

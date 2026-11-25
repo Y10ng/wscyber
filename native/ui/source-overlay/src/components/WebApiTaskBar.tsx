@@ -10,7 +10,7 @@ import { normalizeWebApiPolicy, useWebApiPolicySummary, WebApiPolicyFields, WebA
 import WebApiScenarioPicker, { normalizeWebApiScenario, scenarioDraftOf, type WebApiScenarioDraft } from './WebApiScenarioPicker'
 import WebApiTaskUsageTotal from './WebApiTaskUsageTotal'
 
-export type WebApiView = 'execution' | 'traffic' | 'board' | 'findings' | 'reports' | 'usage'
+export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'reports' | 'usage'
 
 interface Props {
   task: WebApiTask
@@ -35,7 +35,8 @@ interface Props {
 }
 
 const VIEW_TABS: { view: WebApiView; labelKey: string; countKey: 'traffic' | 'board' | 'findings' | 'reports' | null }[] = [
-  { view: 'execution', labelKey: 'webapi.execution', countKey: null },
+  { view: 'execution', labelKey: 'webapi.timeline', countKey: null },
+  { view: 'flow', labelKey: 'webapi.flow', countKey: null },
   { view: 'traffic', labelKey: 'webapi.traffic', countKey: 'traffic' },
   { view: 'board', labelKey: 'board.tab', countKey: 'board' },
   { view: 'findings', labelKey: 'webapi.findings', countKey: 'findings' },
@@ -126,8 +127,8 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
   }
 
   return (
-    <div className="flex shrink-0 flex-col overflow-hidden border-b border-border bg-background sm:h-12 sm:flex-row sm:items-center sm:gap-2 sm:px-3">
-      <div className="flex min-w-0 items-center gap-2 px-3 pt-2 sm:flex-1 sm:px-0 sm:pt-0">
+    <div className="flex shrink-0 flex-col overflow-hidden border-b border-border bg-background 2xl:h-12 2xl:flex-row 2xl:items-center 2xl:gap-2 2xl:px-3">
+      <div className="flex min-w-0 items-center gap-2 px-3 pt-2 2xl:flex-1 2xl:px-0 2xl:pt-0">
       <Button
         type="button"
         variant="ghost"
@@ -263,9 +264,9 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
         <WebApiTaskUsageTotal taskID={task.id} running={running} onOpenUsage={() => onViewChange('usage')} />
       </div>
       </div>
-      {/* 视图页签：执行 / 流量 / 候选 / 报告 / 用量（原左侧任务导航列）。
-          窄屏单独一行、横向滚动；sm 起回到右侧单行。 */}
-      <div role="group" aria-label={t('webapi.taskNav')} className="mt-1.5 flex w-full shrink-0 items-center gap-0.5 overflow-x-auto px-3 pb-2 sm:mt-0 sm:w-auto sm:rounded-md sm:border sm:border-border/60 sm:p-0.5">
+      {/* 视图页签：时间线 / 控制流 / 流量 / 黑板 / 候选 / 报告 / 用量（原左侧任务导航列）。
+          宽度不足时单独一行、横向滚动；2xl 起回到右侧单行（7 个页签需要足够宽度）。 */}
+      <div role="group" aria-label={t('webapi.taskNav')} className="mt-1.5 flex w-full shrink-0 items-center gap-0.5 overflow-x-auto px-3 pb-2 2xl:mt-0 2xl:w-auto 2xl:rounded-md 2xl:border 2xl:border-border/60 2xl:p-0.5">
         {VIEW_TABS.map((item) => {
           const active = view === item.view
           const count = item.countKey ? counts[item.countKey] : null

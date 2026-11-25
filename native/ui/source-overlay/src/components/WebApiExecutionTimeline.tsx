@@ -20,7 +20,7 @@ import {
   type LucideIcon,
 } from 'lucide-react'
 import { cn } from '@cyber/theme'
-import { Button, Sheet, SheetContent, SheetTitle, Switch } from '@cyber/ui'
+import { Button, DropdownMenu, DropdownMenuContent, DropdownMenuItem, DropdownMenuTrigger, Sheet, SheetContent, SheetTitle, Switch } from '@cyber/ui'
 import { MarkdownContent } from '@/markdown'
 import { formatClock, formatShortDateTime } from '../lib/time'
 import HttpPairBlock, { useEvidenceHttpView } from './HttpPairBlock'
@@ -28,7 +28,6 @@ import type {
   ExecutionApproval,
   ExecutionBiz,
   ExecutionEntry,
-  ExecutionSummary,
   ExecutionTimelineData,
   ExecutionTurn,
 } from '../lib/execution-timeline'
@@ -37,13 +36,11 @@ import './WebApiExecutionTimeline.css'
 // ── 执行时间线（R2）─────────────────────────────────────────────────────────
 // Web/API 任务/验证/报告/复测会话「执行」视图的默认视图。数据由 App 用
 // lib/execution-timeline.buildExecutionTimeline 从已加载 AOP 事件派生（纯函数）。
-// 版式：主内容宽 ≥1240 三栏（筛选 200 | 时间线 | 详情 420，容器查询驱动）；
-// <1240 筛选收为上方分段行、详情在所选行下方原地展开（<860 同，单列）。
-// 新事件追加：用户在底部自动跟随；上滚阅读不强制滚底，底部浮出「有 n 条新记录」。
+// 版式按容器宽度（.webapi-exec 容器查询）：≥880 两栏（时间线 | 详情 380），
+// ≥1180 详情 440；<880 单列、所选行下方原地展开（视口 <1024 仍用右侧 Sheet）。
+// 视图切换（时间线 | 控制流）由页面顶部页签承担，本组件只负责时间线本身。
 
-export type ExecutionViewMode = 'timeline' | 'flow'
-
-type FilterKey = 'all' | 'model' | 'tool' | 'http' | 'biz'
+type FilterKey = 'all' | 'model' | 'tool'
 
 interface TimelineProps {
   data: ExecutionTimelineData
@@ -58,9 +55,8 @@ interface TimelineProps {
 }
 
 interface HeaderProps {
-  mode: ExecutionViewMode
-  onModeChange: (mode: ExecutionViewMode) => void
-  summary: ExecutionSummary | null
+  view: 'execution' | 'flow'
+  onChange: (view: 'execution' | 'flow') => void
 }
 
 // ── 展示辅助 ────────────────────────────────────────────────────────────────
@@ -261,77 +257,63 @@ function entryStatus(entry: ExecutionEntry, t: TFunction<'chat'>): { text: strin
   return { text: t('webapi.execDone'), tone: 'text-emerald-600 dark:text-emerald-400', pending: false }
 }
 
-// ── 顶部一行：时间线 | 控制流 切换 + 计数 ──────────────────────────────────
+// ── 时间线 | 控制流 分段控件（验证/复测/报告会话栏内使用） ─────────────────
 
-export function ExecutionViewHeader({ mode, onModeChange, summary }: HeaderProps) {
+export function ExecutionModeTabs({ view, onChange }: HeaderProps) {
   const { t } = useTranslation('chat')
-  const modes: { key: ExecutionViewMode; label: string }[] = [
-    { key: 'timeline', label: t('webapi.timeline') },
+  const modes: { key: 'execution' | 'flow'; label: string }[] = [
+    { key: 'execution', label: t('webapi.timeline') },
     { key: 'flow', label: t('webapi.flow') },
   ]
   return (
-    <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 bg-background px-3">
-      <div role="group" aria-label={t('webapi.execution')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
-        {modes.map((item) => (
-          <button
-            key={item.key}
-            type="button"
-            aria-pressed={mode === item.key}
-            onClick={() => onModeChange(item.key)}
-            className={cn(
-              'h-6 rounded px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
-              mode === item.key ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
-            )}
-          >
-            {item.label}
-          </button>
-        ))}
-      </div>
-      {summary && (
-        <span className="ml-auto hidden min-w-0 truncate font-mono text-[11px] tabular-nums text-muted-foreground sm:inline" data-testid="execution-counts">
-          {t('webapi.countModel')} {summary.modelCount} · {t('webapi.countTools')} {summary.toolCount} · HTTP {summary.httpCount} · {t('webapi.countBiz')} {summary.bizCount}
-        </span>
-      )}
+    <div role="group" aria-label={t('webapi.execution')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
+      {modes.map((item) => (
+        <button
+          key={item.key}
+          type="button"
+          aria-pressed={view === item.key}
+          onClick={() => onChange(item.key)}
+          className={cn(
+            'h-6 rounded px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+            view === item.key ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+          )}
+        >
+          {item.label}
+        </button>
+      ))}
     </div>
   )
 }
 
-// ── 筛选（宽屏左侧栏 / 窄屏顶部分段共用） ─────────────────────────────────
+// ── 筛选（时间线内一行小筛选：全部 / 模型 / 工具） ─────────────────────────
 
-const FILTER_KEYS: FilterKey[] = ['all', 'model', 'tool', 'http', 'biz']
+const FILTER_KEYS: FilterKey[] = ['all', 'model', 'tool']
 
 function filterCount(key: FilterKey, data: ExecutionTimelineData): number {
   if (key === 'all') return data.entries.length
   if (key === 'model') return data.summary.modelCount
-  if (key === 'tool') return data.summary.toolCount
-  if (key === 'http') return data.summary.httpCount
-  return data.summary.bizCount
+  return data.summary.toolCount
 }
 
 function entryMatchesFilter(entry: ExecutionEntry, key: FilterKey): boolean {
   if (key === 'all') return true
   if (key === 'model') return entry.type === 'model'
-  if (key === 'tool') return entry.type === 'tool'
-  if (key === 'http') return entry.biz?.kind === 'http'
-  return !!entry.biz && entry.biz.kind !== 'http'
+  return entry.type === 'tool'
 }
 
-function FilterButtons({ filter, onFilter, data, layout }: {
+function FilterButtons({ filter, onFilter, data }: {
   filter: FilterKey
   onFilter: (key: FilterKey) => void
   data: ExecutionTimelineData
-  layout: 'side' | 'top'
 }) {
   const { t } = useTranslation('chat')
   const labels: Record<FilterKey, string> = {
     all: t('webapi.trafficFilterAll'),
     model: t('webapi.countModel'),
     tool: t('webapi.countTools'),
-    http: 'HTTP',
-    biz: t('webapi.countBiz'),
   }
   return (
-    <>
+    <div role="group" aria-label={t('webapi.execution')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
       {FILTER_KEYS.map((key) => {
         const active = filter === key
         return (
@@ -341,24 +323,16 @@ function FilterButtons({ filter, onFilter, data, layout }: {
             aria-pressed={active}
             onClick={() => onFilter(key)}
             className={cn(
-              'relative shrink-0 text-left text-[13px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset',
-              layout === 'side'
-                ? 'flex h-[34px] items-center gap-2 rounded-md px-3'
-                : 'flex h-7 items-center gap-1.5 rounded-md px-2',
-              active
-                ? 'bg-[var(--brand-soft)] font-medium text-[var(--brand-primary)]'
-                : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
+              'flex h-6 shrink-0 items-center gap-1 rounded px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+              active ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',
             )}
           >
-            {layout === 'side' && (
-              <span aria-hidden className={cn('absolute inset-y-1.5 left-0 w-0.5 rounded-full bg-[var(--brand-primary)] transition-opacity', active ? 'opacity-100' : 'opacity-0')} />
-            )}
             <span className="min-w-0 truncate">{labels[key]}</span>
-            <span className="ml-auto font-mono text-[11px] tabular-nums opacity-80">{filterCount(key, data)}</span>
+            <span className="font-mono text-[11px] tabular-nums opacity-80">{filterCount(key, data)}</span>
           </button>
         )
       })}
-    </>
+    </div>
   )
 }
 
@@ -685,13 +659,15 @@ function ApprovalRow({ approval }: { approval: ExecutionApproval }) {
   )
 }
 
-// ── 主组件：三栏 / 堆叠 ────────────────────────────────────────────────────
+// ── 主组件：两栏 / 单列 ────────────────────────────────────────────────────
 
 export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, onViewFinding, onResolveApproval, focusPendingTick = 0 }: TimelineProps) {
   const { t } = useTranslation('chat')
   const [filter, setFilter] = useState<FilterKey>('all')
   const [selectedId, setSelectedId] = useState<string | null>(null)
-  // <1024：详情改为右侧滑出 Sheet（与行内展开互斥）；1024–1279 行内展开。
+  // 当前可见区最上方的轮次（工具栏下拉按钮文字）。
+  const [visibleTurnKey, setVisibleTurnKey] = useState<string | null>(null)
+  // <1024：详情改为右侧滑出 Sheet（与行内展开互斥）；≥1024 且容器 <880 行内展开。
   const [narrow, setNarrow] = useState(() => typeof window !== 'undefined' && window.matchMedia('(max-width: 1023px)').matches)
   const [sheetOpen, setSheetOpen] = useState(false)
   const [newCount, setNewCount] = useState(0)
@@ -753,13 +729,29 @@ export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, 
     }
   }, [data.entries.length])
 
+  // 当前可见区最上方所属轮次：取视口顶部之上（含）的最后一个轮次头；没有则第一轮。
+  const updateVisibleTurn = useCallback(() => {
+    const el = scrollRef.current
+    if (!el) return
+    const headers = el.querySelectorAll<HTMLElement>('[data-turn-key]')
+    if (headers.length === 0) { setVisibleTurnKey(null); return }
+    const top = el.getBoundingClientRect().top
+    let key: string | null = null
+    for (const header of Array.from(headers)) {
+      if (header.getBoundingClientRect().top - top <= 2) key = header.getAttribute('data-turn-key')
+      else break
+    }
+    setVisibleTurnKey(key || headers[0].getAttribute('data-turn-key'))
+  }, [])
+
   const handleScroll = useCallback(() => {
     const el = scrollRef.current
     if (!el) return
     const atBottom = el.scrollTop + el.clientHeight >= el.scrollHeight - 40
     pinnedRef.current = atBottom
     if (atBottom) setNewCount(0)
-  }, [])
+    updateVisibleTurn()
+  }, [updateVisibleTurn])
 
   const jumpToBottom = useCallback(() => {
     const el = scrollRef.current
@@ -852,11 +844,23 @@ export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, 
     [data.turns, data.entries],
   )
 
+  // 筛选/条目变化后重新判断当前轮次（渲染完成后再量位置）。
+  useEffect(() => {
+    const frame = requestAnimationFrame(updateVisibleTurn)
+    return () => cancelAnimationFrame(frame)
+  }, [rows.length, filter, updateVisibleTurn])
+
+  const visibleTurnIndex = visibleTurnKey ? data.turnByKey[visibleTurnKey] : undefined
+  const currentTurnLabel = visibleTurnIndex
+    ? t('webapi.execTurn', { index: visibleTurnIndex })
+    : t('webapi.execTurns')
+
   const renderRow = (item: (typeof rows)[number]) => {
     if (item.kind === 'turn') {
       return (
         <div
           key={`turn:${item.key}`}
+          data-turn-key={item.key}
           ref={(el) => { if (el) turnRefs.current.set(item.key, el); else turnRefs.current.delete(item.key) }}
           className="flex h-7 items-center gap-2 border-b border-border/40 bg-muted/40 px-3 text-[11px] text-muted-foreground"
         >
@@ -959,34 +963,28 @@ export default function WebApiExecutionTimeline({ data, taskId, onViewEvidence, 
           ))}
         </div>
       )}
-      {/* 窄屏：筛选收为上方一行分段（宽屏由容器查询隐藏）。 */}
-      <div className="webapi-exec-filters-top flex shrink-0 items-center gap-1 overflow-x-auto border-b border-border/60 px-2 py-1" role="group" aria-label={t('webapi.execution')}>
-        <FilterButtons filter={filter} onFilter={setFilter} data={data} layout="top" />
+      {/* 时间线工具栏（所有宽度都显示）：类型筛选 全部/模型/工具 + 轮次下拉。 */}
+      <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 px-3">
+        <FilterButtons filter={filter} onFilter={setFilter} data={data} />
+        {turnsList.length > 1 && (
+          <DropdownMenu>
+            <DropdownMenuTrigger asChild>
+              <Button type="button" variant="ghost" className="h-6 shrink-0 gap-1 px-1.5 text-[12px] text-muted-foreground hover:text-foreground">
+                {currentTurnLabel} ▾
+              </Button>
+            </DropdownMenuTrigger>
+            <DropdownMenuContent align="start" className="max-h-[320px] overflow-y-auto">
+              {turnsList.map(({ turn, timestamp }) => (
+                <DropdownMenuItem key={turn.key} className="text-[12px]" onSelect={() => scrollToTurn(turn.key)}>
+                  {t('webapi.execTurn', { index: turn.index })} · {clockMinuteOf(timestamp)}
+                </DropdownMenuItem>
+              ))}
+            </DropdownMenuContent>
+          </DropdownMenu>
+        )}
       </div>
 
       <div className="webapi-exec-layout flex min-h-0 flex-1 overflow-hidden">
-        {/* 宽屏左筛选栏。 */}
-        <aside className="webapi-exec-filters-side min-h-0 flex-col overflow-y-auto border-r border-border/60 bg-background" aria-label={t('webapi.execution')}>
-          <div className="flex flex-col py-1" role="group">
-            <FilterButtons filter={filter} onFilter={setFilter} data={data} layout="side" />
-          </div>
-          <div className="mt-2 border-t border-border/60 px-3 pb-1 pt-2 text-[11px] font-medium text-muted-foreground">{t('webapi.execTurns')}</div>
-          <div className="flex flex-col pb-2">
-            {turnsList.map(({ turn, timestamp }) => (
-              <button
-                key={turn.key}
-                type="button"
-                onClick={() => scrollToTurn(turn.key)}
-                title={t('webapi.execJumpTurn', { index: turn.index })}
-                className="flex h-7 items-center gap-2 px-3 text-left text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 focus-visible:ring-inset"
-              >
-                <span className="truncate">{t('webapi.execTurn', { index: turn.index })}</span>
-                <span className="ml-auto shrink-0 font-mono text-[11px] tabular-nums">{clockMinuteOf(timestamp)}</span>
-              </button>
-            ))}
-          </div>
-        </aside>
-
         {/* 中间时间线。 */}
         <div className="relative flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
           <div ref={scrollRef} onScroll={handleScroll} className="min-h-0 flex-1 overflow-auto overscroll-contain" data-testid="execution-timeline">

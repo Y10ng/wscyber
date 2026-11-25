@@ -1,11 +1,12 @@
 import { useTranslation } from 'react-i18next'
+import type { ReactNode } from 'react'
 import { ArrowLeft, FileText } from 'lucide-react'
 import { Button } from '@cyber/ui'
 import type { WebApiReportDetail } from '../api'
 
 // 原生报告 session 的紧凑上下文栏：只读展示报告固定条目与草稿状态，并提供「返回报告」。
 // 报告不确认漏洞、不裁定严重度，草稿只是报告会话模型的撰写。
-export default function WebApiReportBar({ report, onReturnToReport, onBack }: { report: WebApiReportDetail; onReturnToReport: () => void; onBack: () => void }) {
+export default function WebApiReportBar({ report, onReturnToReport, onBack, modeTabs }: { report: WebApiReportDetail; onReturnToReport: () => void; onBack: () => void; modeTabs?: ReactNode }) {
   const { t } = useTranslation('chat')
   const title = report.draft?.payload.title?.trim()
   return (
@@ -25,6 +26,7 @@ export default function WebApiReportBar({ report, onReturnToReport, onBack }: { 
           <span className="shrink-0 text-muted-foreground">{t('webapi.reportNoDraft')}</span>
         )}
       </div>
+      {modeTabs}
       <Button type="button" variant="outline" onClick={onReturnToReport} className="h-8 shrink-0 gap-1 text-[12px]">
         <ArrowLeft className="h-3.5 w-3.5" />
         {t('webapi.reportReturnToReports')}

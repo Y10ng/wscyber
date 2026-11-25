@@ -1,6 +1,6 @@
 import { useState, useEffect, useLayoutEffect, useCallback, useMemo, useRef } from 'react'
 import { useTranslation } from 'react-i18next'
-import { AlertTriangle, ArrowLeft, HelpCircle } from 'lucide-react'
+import { AlertTriangle, ArrowLeft, HelpCircle, Loader2 } from 'lucide-react'
 import AppSidebar from './components/AppSidebar'
 import OverviewPage from './components/OverviewPage'
 import TasksPage from './components/TasksPage'
@@ -17,7 +17,7 @@ import WebApiEvidencePanel from './components/WebApiEvidencePanel'
 import WebApiBoardPanel from './components/WebApiBoardPanel'
 import WebApiFindingsPanel from './components/WebApiFindingsPanel'
 import WebApiTaskBar, { type WebApiView } from './components/WebApiTaskBar'
-import WebApiExecutionTimeline, { ExecutionViewHeader, type ExecutionViewMode } from './components/WebApiExecutionTimeline'
+import WebApiExecutionTimeline, { ExecutionModeTabs } from './components/WebApiExecutionTimeline'
 import { buildExecutionTimeline } from './lib/execution-timeline'
 import type { ExecutionApproval } from './lib/execution-timeline'
 import { WebApiVerificationBar } from './components/WebApiVerification'
@@ -143,8 +143,6 @@ export default function App({ services }: { services: HubServices }) {
   const activeToolPanel = panelSelection?.id ?? null
   const [sidebarOpen, setSidebarOpen] = useState(getInitialSidebarOpen)
   const [sidebarCollapsed, setSidebarCollapsed] = useState(getInitialSidebarCollapsed)
-  // 进入任务工作区前的展开状态：离开工作区时恢复（手动折叠的保持折叠）。
-  const collapsedBeforeWorkspaceRef = useRef(false)
   const [page, setPage] = useState<AppPage>(getInitialPage)
   // K1 漏洞卡：?page=vulns&vuln=<key>；null 时显示漏洞列表。
   const [vulnCardKey, setVulnCardKey] = useState<string | null>(getInitialVulnKey)
@@ -170,6 +168,9 @@ export default function App({ services }: { services: HubServices }) {
   const [webApiCountsRevision, setWebApiCountsRevision] = useState(0)
   const bumpWebApiCountsRevision = useCallback(() => setWebApiCountsRevision((n) => n + 1), [])
   const [webApiTaskError, setWebApiTaskError] = useState('')
+  // 会话业务类型（任务/验证/复测/报告）异步解析中：只显示 Loader2，避免先闪原生
+  // ChatPanel 控制流与通用会话标题栏。普通对话在解析链全部 404 后落回 false。
+  const [sessionResolving, setSessionResolving] = useState(false)
   // 侧栏导航计数失效信号：任务归档/取消归档成功后 bump，侧栏感知后立即重取。
   const [sidebarCountsRevision, setSidebarCountsRevision] = useState(0)
   const [activeWebApiVerification, setActiveWebApiVerification] = useState<WebApiVerificationDetail | null>(null)
@@ -186,9 +187,6 @@ export default function App({ services }: { services: HubServices }) {
   const pendingReportIdRef = useRef<{ sessionID: string; reportID: string } | null>(null)
   // 漏洞卡“在流量中查看”：先按 task 解析初始会话，任务加载后切流量视图并定位证据。
   const pendingEvidenceIdRef = useRef<{ sessionID: string; evidenceID: string } | null>(null)
-  // 执行视图内部：时间线（默认）| 控制流。不在 WebApiView 枚举里 —— 切到流量/候选
-  // 再回来仍落回时间线，与任务导航语义一致。
-  const [executionMode, setExecutionMode] = useState<ExecutionViewMode>('timeline')
   const activeSessionIDRef = useRef(chat.activeSessionID)
   activeSessionIDRef.current = chat.activeSessionID
   const extensionRevision = useObservable(services.slots.revision)
@@ -204,6 +202,12 @@ export default function App({ services }: { services: HubServices }) {
   } : null, [capabilityManifest, capabilityIDs])
   const scanEnabled = capabilityIDs.includes('scan')
   const webapiEnabled = capabilityIDs.includes('webapi')
+  // 会话切换在绘制前标记解析中（layout effect 同步重渲染，首帧就不渲染控制流）。
+  useLayoutEffect(() => {
+    if (webapiEnabled && chat.activeSessionID) setSessionResolving(true)
+    else setSessionResolving(false)
+  }, [webapiEnabled, chat.activeSessionID])
+
   // 选中/刷新已有原生会话后按 session 查询恢复业务 Task；非 Web/API 会话不显示
   // 假流量，也不根据聊天文本/标题猜 TaskID。
   useEffect(() => {
@@ -224,6 +228,8 @@ export default function App({ services }: { services: HubServices }) {
     if (pendingReportIdRef.current && pendingReportIdRef.current.sessionID !== id) pendingReportIdRef.current = null
     if (pendingEvidenceIdRef.current && pendingEvidenceIdRef.current.sessionID !== id) pendingEvidenceIdRef.current = null
     let cancelled = false
+    // 解析链任一终点落回 false（取消的旧解析不落，由新 effect 继续持有解析态）。
+    const settle = () => { if (!cancelled) setSessionResolving(false) }
     // 报告 session：taskForSession 与验证/复测反查都不解析，只能经 reports?session_id= 反查；
     // 只有真实 404 算无报告，网络/服务端错误可见。
     const resolveReport = async () => {
@@ -237,6 +243,7 @@ export default function App({ services }: { services: HubServices }) {
           setWebApiTaskError(rerr instanceof Error ? rerr.message : String(rerr))
         }
       }
+      settle()
     }
     // 复测 session：taskForSession 回父任务 200，验证反查 404 后先试复测再落报告。
     const resolveRetest = async () => {
@@ -247,6 +254,7 @@ export default function App({ services }: { services: HubServices }) {
           setActiveWebApiRetest(retest)
           setWorkspaceView('execution')
         }
+        settle()
       } catch (rterr: unknown) {
         if (cancelled) return
         setActiveWebApiRetest(null)
@@ -254,6 +262,7 @@ export default function App({ services }: { services: HubServices }) {
         // 只有真实 404 算无复测；网络/服务端错误可见，不静默吞掉。无复测时再试报告。
         if (!(rterr instanceof APIError) || rterr.status !== 404) {
           setWebApiTaskError(rterr instanceof Error ? rterr.message : String(rterr))
+          settle()
           return
         }
         await resolveReport()
@@ -267,6 +276,7 @@ export default function App({ services }: { services: HubServices }) {
           setActiveWebApiVerification(verification)
           setWorkspaceView('execution')
         }
+        settle()
       } catch (verr: unknown) {
         if (cancelled) return
         setActiveWebApiVerification(null)
@@ -274,6 +284,7 @@ export default function App({ services }: { services: HubServices }) {
         // 只有真实 404 算无验证；网络/服务端错误可见，不静默吞掉。无验证时再试复测/报告。
         if (!(verr instanceof APIError) || verr.status !== 404) {
           setWebApiTaskError(verr instanceof Error ? verr.message : String(verr))
+          settle()
           return
         }
         await resolveRetest()
@@ -298,6 +309,7 @@ export default function App({ services }: { services: HubServices }) {
             setWorkspaceView('traffic')
             pendingEvidenceIdRef.current = null
           }
+          settle()
         } else {
           // 验证/复测 session 被后端 taskForSession 回父 Task 200：只读查回该记录显示 Bar，不再等 404。
           void resolveVerification()
@@ -308,6 +320,7 @@ export default function App({ services }: { services: HubServices }) {
         // 只有真实 404 才当普通会话/验证/复测/报告会话；其它错误可见，不全 catch 静默隐藏。
         if (err instanceof APIError && err.status !== 404) {
           setWebApiTaskError(err instanceof Error ? err.message : String(err))
+          settle()
           return
         }
         if (err instanceof APIError && err.status === 404) {
@@ -317,6 +330,7 @@ export default function App({ services }: { services: HubServices }) {
         }
         // 网络/超时等非 APIError 不吞掉，保持可见。
         setWebApiTaskError(err instanceof Error ? err.message : String(err))
+        settle()
       })
     return () => { cancelled = true }
   }, [webapiEnabled, chat.activeSessionID])
@@ -416,7 +430,7 @@ export default function App({ services }: { services: HubServices }) {
     return () => window.removeEventListener('popstate', applyPage)
   }, [])
 
-  // 用户手动折叠/展开：持久化到 localStorage；自动折叠不进持久化值。
+  // 用户手动折叠/展开：持久化到 localStorage。进入/离开会话不改变侧栏状态。
   const toggleSidebarCollapsed = useCallback(() => {
     setSidebarCollapsed((prev) => {
       const next = !prev
@@ -425,19 +439,7 @@ export default function App({ services }: { services: HubServices }) {
     })
   }, [])
 
-  // 进入任务工作区自动折叠，离开时恢复进入前状态。
   const workspaceActive = !!chat.activeSessionID
-  const prevWorkspaceRef = useRef(workspaceActive)
-  useEffect(() => {
-    if (workspaceActive === prevWorkspaceRef.current) return
-    prevWorkspaceRef.current = workspaceActive
-    if (workspaceActive) {
-      collapsedBeforeWorkspaceRef.current = sidebarCollapsed
-      setSidebarCollapsed(true)
-    } else {
-      setSidebarCollapsed(collapsedBeforeWorkspaceRef.current)
-    }
-  }, [workspaceActive, sidebarCollapsed])
 
   // Sources for the chat composer's "@" picker: CSTX assets, plus IOA
   // nodes/messages. Both refresh when the timeline advances — a finished scan or
@@ -729,7 +731,6 @@ export default function App({ services }: { services: HubServices }) {
   // 顶栏“待审批 N”：切到执行视图（时间线）并发出定位信号，由时间线滚到第一条待审批。
   const handleLocatePendingApproval = useCallback(() => {
     setWorkspaceView('execution')
-    setExecutionMode('timeline')
     setPendingApprovalFocusTick((tick) => tick + 1)
   }, [])
 
@@ -853,8 +854,15 @@ export default function App({ services }: { services: HubServices }) {
           onOpenUsage={() => setUsageDialogOpen(true)}
         />
 
-        <main className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        <main className={chat.activeSessionID
+          ? 'workspace-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
+          : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'}>
           {chat.activeSessionID ? (
+            webapiEnabled && sessionResolving ? (
+              <div className="flex flex-1 items-center justify-center">
+                <Loader2 className="h-5 w-5 animate-spin text-muted-foreground" />
+              </div>
+            ) : (
             <>
             {webApiTaskError && (
               <div className="flex shrink-0 items-center gap-2 border-b border-warning/40 bg-warning/10 px-4 py-1.5 text-xs text-warning">
@@ -878,13 +886,28 @@ export default function App({ services }: { services: HubServices }) {
               />
             )}
             {webApiVerificationActive && activeWebApiVerification && (
-              <WebApiVerificationBar verification={activeWebApiVerification} onReturnToFinding={handleReturnToFinding} onBack={handleBackToParentTask} />
+              <WebApiVerificationBar
+                verification={activeWebApiVerification}
+                onReturnToFinding={handleReturnToFinding}
+                onBack={handleBackToParentTask}
+                modeTabs={<ExecutionModeTabs view={workspaceView === 'flow' ? 'flow' : 'execution'} onChange={setWorkspaceView} />}
+              />
             )}
             {webApiReportActive && activeWebApiReport && (
-              <WebApiReportBar report={activeWebApiReport} onReturnToReport={handleReturnToReport} onBack={handleBackToParentTask} />
+              <WebApiReportBar
+                report={activeWebApiReport}
+                onReturnToReport={handleReturnToReport}
+                onBack={handleBackToParentTask}
+                modeTabs={<ExecutionModeTabs view={workspaceView === 'flow' ? 'flow' : 'execution'} onChange={setWorkspaceView} />}
+              />
             )}
             {webApiRetestActive && activeWebApiRetest && (
-              <WebApiRetestBar retest={activeWebApiRetest} onReturnToFinding={handleReturnToFindingFromRetest} onBack={handleBackToParentTask} />
+              <WebApiRetestBar
+                retest={activeWebApiRetest}
+                onReturnToFinding={handleReturnToFindingFromRetest}
+                onBack={handleBackToParentTask}
+                modeTabs={<ExecutionModeTabs view={workspaceView === 'flow' ? 'flow' : 'execution'} onChange={setWorkspaceView} />}
+              />
             )}
             {!executionSessionActive && (
               <div className="flex h-12 shrink-0 items-center gap-2 border-b border-border bg-background px-3">
@@ -942,11 +965,39 @@ export default function App({ services }: { services: HubServices }) {
               />
             ) : webApiTaskActive && activeWebApiTask && workspaceView === 'usage' ? (
               <WebApiUsagePanel task={activeWebApiTask} onViewExecution={chat.selectSession} />
+            ) : executionSessionActive && workspaceView === 'flow' ? (
+              <ChatPanel
+                resolveExtension={services.slots.resolve}
+                extensionRevision={extensionRevision}
+                timeline={chat.timeline}
+                guardrailUnavailable={guardrails.unavailable[chat.activeSessionID || ''] === true}
+                guardrailReviews={guardrails.bySession[chat.activeSessionID || ''] || []}
+                onResolveGuardrail={(review, approve) => guardrails.resolve(chat.activeSessionID!, review, approve)}
+                aopEvents={chat.aopEvents}
+                isThinking={chat.isThinking}
+                isBusy={chat.busy}
+                canPause={chat.canPause}
+                error={chat.error}
+                activeSessionID={chat.activeSessionID}
+                hasActiveSession={chat.activeSessionID !== null}
+                agentOffline={activeAgentOffline}
+                agentName={activeSession?.agentName}
+                agents={chat.agents.map((a) => ({ nodeID: a.hello?.nodeId || '', name: a.hello?.name || '' }))}
+                onCreateSession={handleCreateSession}
+                onOpenTerminal={handleOpenTerminal}
+                onOpenIOA={openIOAConsole}
+                mentionables={mentionables}
+                renderMentionPopup={renderMentionPopup}
+                injectText={composerSeed}
+                onSend={chat.sendMessage}
+                ensureSession={chat.ensureSession}
+                onPause={chat.cancelMessage}
+                onClearError={chat.clearError}
+                localModelActive={activeNodeIsLocalModel}
+              />
             ) : executionSessionActive ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-                <ExecutionViewHeader mode={executionMode} onModeChange={setExecutionMode} summary={executionData?.summary ?? null} />
-                {executionMode === 'timeline' ? (
-                  executionData && executionData.entries.length > 0 ? (
+                {executionData && executionData.entries.length > 0 ? (
                     <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                       <WebApiExecutionTimeline
                         data={executionData}
@@ -1023,37 +1074,6 @@ export default function App({ services }: { services: HubServices }) {
                         localModelActive={activeNodeIsLocalModel}
                       />
                     </div>
-                  )
-                ) : (
-                  <ChatPanel
-                    resolveExtension={services.slots.resolve}
-                    extensionRevision={extensionRevision}
-                    timeline={chat.timeline}
-                    guardrailUnavailable={guardrails.unavailable[chat.activeSessionID || ''] === true}
-                    guardrailReviews={guardrails.bySession[chat.activeSessionID || ''] || []}
-                    onResolveGuardrail={(review, approve) => guardrails.resolve(chat.activeSessionID!, review, approve)}
-                    aopEvents={chat.aopEvents}
-                    isThinking={chat.isThinking}
-                    isBusy={chat.busy}
-                    canPause={chat.canPause}
-                    error={chat.error}
-                    activeSessionID={chat.activeSessionID}
-                    hasActiveSession={chat.activeSessionID !== null}
-                    agentOffline={activeAgentOffline}
-                    agentName={activeSession?.agentName}
-                    agents={chat.agents.map((a) => ({ nodeID: a.hello?.nodeId || '', name: a.hello?.name || '' }))}
-                    onCreateSession={handleCreateSession}
-                    onOpenTerminal={handleOpenTerminal}
-                    onOpenIOA={openIOAConsole}
-                    mentionables={mentionables}
-                    renderMentionPopup={renderMentionPopup}
-                    injectText={composerSeed}
-                    onSend={chat.sendMessage}
-                    ensureSession={chat.ensureSession}
-                    onPause={chat.cancelMessage}
-                    onClearError={chat.clearError}
-                    localModelActive={activeNodeIsLocalModel}
-                  />
                 )}
               </div>
             ) : (
@@ -1089,6 +1109,7 @@ export default function App({ services }: { services: HubServices }) {
             )}
             </div>
             </>
+            )
           ) : (
             <>
               {page === 'overview' && (
