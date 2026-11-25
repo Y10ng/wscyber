@@ -5,7 +5,7 @@ import {
   RefreshCw, WifiOff,
 } from 'lucide-react'
 import { Button, Tooltip, TooltipContent, TooltipTrigger } from '@cyber/ui'
-import { cn } from '@cyber/theme'
+import { cn, useTheme } from '@cyber/theme'
 import { Page, PageHeader } from './PageFrame'
 import { SeverityBadge } from './ui-badges'
 import { usePolling } from '../hooks/usePolling'
@@ -63,9 +63,18 @@ const SEVERITY_META = [
 ] as const
 
 const TREND_SERIES = [
-  { key: 'new' as const, labelKey: 'overview.trendNew', color: '#E11D48', fill: 'rgba(225, 29, 72, 0.09)' },
-  { key: 'present' as const, labelKey: 'overview.trendPresent', color: '#D97706', fill: 'rgba(217, 119, 6, 0.08)' },
-  { key: 'fixed' as const, labelKey: 'overview.trendFixed', color: '#059669', fill: 'rgba(5, 150, 105, 0.08)' },
+  {
+    key: 'new' as const, labelKey: 'overview.trendNew', color: '#E11D48',
+    fill: 'rgba(225, 29, 72, 0.09)', fillDark: 'rgba(225, 29, 72, 0.14)',
+  },
+  {
+    key: 'present' as const, labelKey: 'overview.trendPresent', color: '#D97706',
+    fill: 'rgba(217, 119, 6, 0.08)', fillDark: 'rgba(217, 119, 6, 0.12)',
+  },
+  {
+    key: 'fixed' as const, labelKey: 'overview.trendFixed', color: '#059669',
+    fill: 'rgba(5, 150, 105, 0.08)', fillDark: 'rgba(5, 150, 105, 0.12)',
+  },
 ]
 
 function getInitialDays(): Days {
@@ -234,14 +243,34 @@ function GridLines() {
   )
 }
 
-function XAxisLabels({ dates }: { dates: string[] }) {
+function XAxisLabels({ dates, centered = false }: { dates: string[]; centered?: boolean }) {
   if (dates.length === 0) return null
-  const middle = dates[Math.floor((dates.length - 1) / 2)]
+  const middleIndex = Math.floor((dates.length - 1) / 2)
+  const labels = [
+    shortDate(dates[0]),
+    shortDate(dates[middleIndex]),
+    shortDate(dates[dates.length - 1]),
+  ]
+  const indexes = [0, middleIndex, dates.length - 1]
+  if (centered) {
+    // 与分类轴数据点/柱子对齐：标签中心落在每日区间中心，而不是贴容器两端。
+    return (
+      <div className="relative h-4 text-[11px] tabular-nums text-muted-foreground">
+        {labels.map((label, position) => (
+          <span
+            key={`${position}-${indexes[position]}`}
+            className="absolute -translate-x-1/2 whitespace-nowrap"
+            style={{ left: `${((indexes[position] + 0.5) / dates.length) * 100}%` }}
+          >
+            {label}
+          </span>
+        ))}
+      </div>
+    )
+  }
   return (
     <div className="flex justify-between text-[11px] tabular-nums text-muted-foreground">
-      <span>{shortDate(dates[0])}</span>
-      <span>{shortDate(middle)}</span>
-      <span>{shortDate(dates[dates.length - 1])}</span>
+      {labels.map((label, position) => <span key={`${position}-${indexes[position]}`}>{label}</span>)}
     </div>
   )
 }
@@ -261,37 +290,89 @@ function TrendLegend() {
 }
 
 /**
+ * 单调三次插值（Fritsch–Carlson，与 d3 curveMonotoneX 同算法）：
+ * 曲线在相邻数据点之间保持单调，不会冲出数据范围，面积上下沿因此与折线完全重合。
+ * 1 个点输出 M；2 个点输出直线；其余为 M 加若干 C 段。
+ */
+function smoothPath(points: Array<[number, number]>): string {
+  const n = points.length
+  if (n === 0) return ''
+  const move = `M${points[0][0].toFixed(2)},${points[0][1].toFixed(2)}`
+  if (n === 1) return move
+  if (n === 2) return `${move} L${points[1][0].toFixed(2)},${points[1][1].toFixed(2)}`
+  const dx: number[] = []
+  const slope: number[] = []
+  for (let i = 0; i < n - 1; i++) {
+    const h = points[i + 1][0] - points[i][0]
+    dx.push(h)
+    slope.push(h === 0 ? 0 : (points[i + 1][1] - points[i][1]) / h)
+  }
+  // 每个点处的切线：端点取相邻段斜率；中间在两侧斜率异号时取 0，
+  // 否则取按区间长度加权的调和平均（Fritsch–Carlson）。
+  const tangent: number[] = new Array(n)
+  tangent[0] = slope[0]
+  tangent[n - 1] = slope[n - 2]
+  for (let i = 1; i < n - 1; i++) {
+    const s0 = slope[i - 1]
+    const s1 = slope[i]
+    if (s0 * s1 <= 0) {
+      tangent[i] = 0
+    } else {
+      const w0 = 2 * dx[i] + dx[i - 1]
+      const w1 = dx[i] + 2 * dx[i - 1]
+      tangent[i] = (w0 + w1) / (w0 / s0 + w1 / s1)
+    }
+  }
+  let d = move
+  for (let i = 0; i < n - 1; i++) {
+    const [x0, y0] = points[i]
+    const [x1, y1] = points[i + 1]
+    const h = dx[i]
+    const c1x = x0 + h / 3
+    const c1y = y0 + (tangent[i] * h) / 3
+    const c2x = x1 - h / 3
+    const c2y = y1 - (tangent[i + 1] * h) / 3
+    d += ` C${c1x.toFixed(2)},${c1y.toFixed(2)} ${c2x.toFixed(2)},${c2y.toFixed(2)} ${x1.toFixed(2)},${y1.toFixed(2)}`
+  }
+  return d
+}
+
+/**
  * 堆叠折线/面积图（设计稿 Chart.js line + stacked 的等价实现，无新依赖）：
  * 三条线为累计值（新发现 / +仍存在 / +已修复），线与线之间填半透明面积。
+ * 点为单调平滑曲线；数据点画在 SVG 外层，避免 preserveAspectRatio="none" 拉伸失真。
  */
 function TrendChart({ data }: { data: WebApiOverviewVulnDay[] }) {
   const { t } = useTranslation('chat')
+  const { isDark } = useTheme()
+  const [hoverIndex, setHoverIndex] = useState<number | null>(null)
   const W = 720
   const H = 200
   const dates = data.map((item) => item.date)
   const levels = data.map((item) => [item.new, item.new + item.present, item.new + item.present + item.fixed])
   const max = Math.max(1, ...levels.flat())
-  const point = (index: number, value: number) => {
-    const x = data.length > 1 ? (index / (data.length - 1)) * W : W / 2
-    const y = H - (value / max) * H
-    return [x, y] as const
-  }
-  const linePath = (series: number) => levels.map((values, index) => {
-    const [x, y] = point(index, values[series])
-    return `${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`
-  }).join(' ')
+  const point = (index: number, value: number): [number, number] => [
+    // 与 Chart.js 分类轴一致：点落在每日区间的中心，悬停列中心与点、竖线对齐。
+    ((index + 0.5) / Math.max(1, data.length)) * W,
+    H - (value / max) * H,
+  ]
+  const seriesPoints = (series: number) => levels.map((values, index) => point(index, values[series]))
+  const linePath = (series: number) => smoothPath(seriesPoints(series))
   const bandPath = (upper: number, lower: number | null) => {
-    const top = levels.map((values, index) => {
-      const [x, y] = point(index, values[upper])
-      return `${index === 0 ? 'M' : 'L'}${x.toFixed(2)},${y.toFixed(2)}`
-    }).join(' ')
-    const bottom = lower === null
-      ? `L${W},${H} L0,${H}`
-      : levels.map((values, index) => {
-        const [x, y] = point(index, values[lower])
-        return `L${x.toFixed(2)},${y.toFixed(2)}`
-      }).reverse().join(' ')
-    return `${top} ${bottom} Z`
+    const top = smoothPath(seriesPoints(upper))
+    if (lower === null) {
+      const firstX = point(0, 0)[0]
+      const lastX = point(Math.max(0, data.length - 1), 0)[0]
+      return `${top} L${lastX.toFixed(2)},${H} L${firstX.toFixed(2)},${H} Z`
+    }
+    // 下沿反向绘制同一曲线，去掉开头的 M 用 L 接上，保证与折线边缘逐点重合。
+    const bottom = smoothPath([...seriesPoints(lower)].reverse())
+    return `${top} L${bottom.slice(1)} Z`
+  }
+  const showPoints = data.length > 0 && data.length <= 45
+  const hoverX = hoverIndex === null ? null : point(hoverIndex, 0)[0]
+  const clearHover = (index: number) => () => {
+    setHoverIndex((current) => (current === index ? null : current))
   }
 
   return (
@@ -312,7 +393,7 @@ function TrendChart({ data }: { data: WebApiOverviewVulnDay[] }) {
                 <path
                   key={TREND_SERIES[index].key}
                   d={bandPath(index, index === 0 ? null : index - 1)}
-                  fill={TREND_SERIES[index].fill}
+                  fill={isDark ? TREND_SERIES[index].fillDark : TREND_SERIES[index].fill}
                   stroke="none"
                 />
               ))}
@@ -329,14 +410,47 @@ function TrendChart({ data }: { data: WebApiOverviewVulnDay[] }) {
               ))}
             </svg>
           )}
+          {hoverX !== null && (
+            <div
+              aria-hidden
+              className="pointer-events-none absolute inset-y-0 w-px bg-border"
+              style={{ left: `${(hoverX / W) * 100}%` }}
+            />
+          )}
+          {showPoints && (
+            <div aria-hidden className="pointer-events-none absolute inset-0">
+              {levels.map((values, dayIndex) => values.map((value, seriesIndex) => {
+                const [x, y] = point(dayIndex, value)
+                const active = hoverIndex === dayIndex
+                return (
+                  <span
+                    key={`${dayIndex}-${seriesIndex}`}
+                    className={cn(
+                      'absolute -translate-x-1/2 -translate-y-1/2 rounded-full',
+                      active ? 'h-[9px] w-[9px]' : 'h-[5px] w-[5px]',
+                    )}
+                    style={{
+                      left: `${(x / W) * 100}%`,
+                      top: `${(y / H) * 100}%`,
+                      background: TREND_SERIES[seriesIndex].color,
+                    }}
+                  />
+                )
+              }))}
+            </div>
+          )}
           {data.length > 0 && (
             <div className="absolute inset-0 flex">
-              {data.map((day) => (
+              {data.map((day, index) => (
                 <Tooltip key={day.date}>
                   <TooltipTrigger asChild>
                     <div
                       tabIndex={0}
                       aria-label={t('overview.trendTooltip', { date: day.date, new: day.new, present: day.present, fixed: day.fixed })}
+                      onMouseEnter={() => setHoverIndex(index)}
+                      onMouseLeave={clearHover(index)}
+                      onFocus={() => setHoverIndex(index)}
+                      onBlur={clearHover(index)}
                       className="min-w-0 flex-1 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
                     />
                   </TooltipTrigger>
@@ -361,7 +475,7 @@ function TrendChart({ data }: { data: WebApiOverviewVulnDay[] }) {
       <div className="mt-1 flex gap-2">
         <div className="w-10 shrink-0" />
         <div className="min-w-0 flex-1">
-          <XAxisLabels dates={dates} />
+          <XAxisLabels dates={dates} centered />
         </div>
       </div>
     </div>
@@ -987,7 +1101,7 @@ export default function OverviewPage({
                       <div className="mt-1 flex gap-2">
                         <div className="w-10 shrink-0" />
                         <div className="min-w-0 flex-1">
-                          <XAxisLabels dates={data.tokens.by_day.map((day) => day.date)} />
+                          <XAxisLabels dates={data.tokens.by_day.map((day) => day.date)} centered />
                         </div>
                       </div>
                     </div>

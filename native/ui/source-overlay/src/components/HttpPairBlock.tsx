@@ -183,7 +183,7 @@ function CollapseButton({ children, onClick }: { children: ReactNode; onClick: (
   )
 }
 
-function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCollapse, emptyText }: {
+function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCollapse, emptyText, fillHeight = false }: {
   title: 'Request' | 'Response'
   header: ReactNode
   headerLines: Line[]
@@ -191,6 +191,8 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
   bodyLines: Line[]
   bodyCollapse?: ReactNode
   emptyText?: string
+  /** 并排且由父级给定高度时，正文区内部滚动（根与正文需允许收缩）。 */
+  fillHeight?: boolean
 }) {
   // 行号列按本块最大行号位数定宽（至少 2 位）：4 位行号单行显示，块内所有行
   // 宽度一致，正文左缘对齐。
@@ -198,12 +200,18 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
   const digits = Math.max(2, String(maxNum).length)
   const numWidth = `${digits}ch`
   return (
-    <div className="flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-[var(--bg-code-light)]">
+    <div className={cn(
+      'flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-[var(--bg-code-light)]',
+      fillHeight && 'min-h-0',
+    )}>
       <div className="flex items-center justify-between gap-2 border-b border-border bg-[var(--bg-subtle)] px-3 py-1.5 text-[11px]">
         <div className="flex min-w-0 items-center gap-1.5 font-mono font-semibold">{header}</div>
         <span className="shrink-0 text-muted-foreground">{title}</span>
       </div>
-      <div className="min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[12px] leading-[1.65]">
+      <div className={cn(
+        'min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[12px] leading-[1.65]',
+        fillHeight && 'min-h-0 min-[769px]:overflow-auto',
+      )}>
         {headerLines.length === 0 && bodyLines.length === 0 ? (
           <div className="px-3 py-1.5 text-[11.5px] text-muted-foreground">{emptyText}</div>
         ) : (
@@ -222,6 +230,7 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
 /** 漏洞卡“关键请求”的请求/响应并排代码块（行号、高亮、折叠与遮盖）。 */
 export default function HttpPairBlock({
   view, loading, error, retry, requestMarks, responseMarks, masked, foldHeaders = true, stacked = false,
+  fillHeight = false,
 }: {
   view: TrafficHttpView | null
   loading: boolean
@@ -234,6 +243,8 @@ export default function HttpPairBlock({
   foldHeaders?: boolean
   /** 窄栏内强制上下堆叠（默认按视口宽度在 ≥769px 并排）。 */
   stacked?: boolean
+  /** 并排时占满父级给定高度，两框正文各自滚动；堆叠或窄屏时无效。 */
+  fillHeight?: boolean
 }) {
   const { t } = useTranslation('chat')
   const [headersExpanded, setHeadersExpanded] = useState(false)
@@ -461,7 +472,11 @@ export default function HttpPairBlock({
   ) : null
 
   return (
-    <div className={cn('grid grid-cols-1 items-start gap-3', !stacked && 'min-[769px]:grid-cols-2')}>
+    <div className={cn(
+      'grid grid-cols-1 items-stretch gap-3',
+      !stacked && 'min-[769px]:grid-cols-2',
+      fillHeight && !stacked && 'min-[769px]:h-full min-[769px]:min-h-0 min-[769px]:grid-rows-1',
+    )}>
       <HttpBox
         title="Request"
         header={requestHeader}
@@ -469,6 +484,7 @@ export default function HttpPairBlock({
         headerCollapse={headerToggle}
         bodyLines={requestBodyRows}
         bodyCollapse={requestBodyToggle}
+        fillHeight={fillHeight}
       />
       <HttpBox
         title="Response"
@@ -477,6 +493,7 @@ export default function HttpPairBlock({
         bodyLines={responseBodyRows}
         bodyCollapse={responseBodyToggle}
         emptyText={t('vulnCard.noResponse')}
+        fillHeight={fillHeight}
       />
     </div>
   )
