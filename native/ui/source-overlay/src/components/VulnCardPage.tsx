@@ -408,9 +408,9 @@ function StepBlock({
             {stepNumber}
           </span>
           <span className="min-w-0 break-words text-[12px] font-semibold text-foreground" title={step.title}>{step.title}</span>
-          <span className="w-full shrink-0 break-all pl-7 font-mono text-[11px] text-muted-foreground sm:w-auto sm:pl-0">
-            {step.method} {displayPath(step.url)}
-            {step.status_code != null ? ` → ${step.status_code}` : ''}
+          <span className="w-full shrink-0 pl-7 font-mono text-[11px] text-muted-foreground sm:w-auto sm:pl-0">
+            <span className="[overflow-wrap:anywhere]">{step.method} {displayPath(step.url)}</span>
+            {step.status_code != null ? <span className="whitespace-nowrap"> → {step.status_code}</span> : ''}
           </span>
         </button>
         <div className="flex items-center gap-1">

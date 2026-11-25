@@ -332,7 +332,7 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
 
         <div ref={containerRef} className="assets-container min-h-0 min-w-0 flex-1">
           <div className={cn('assets-workspace', showDetail && 'assets-show-detail')}>
-            <div className="assets-list flex min-h-0 min-w-0 flex-col border-border">
+            <div className="assets-list workspace-card flex min-h-0 min-w-0 flex-col">
               <div className="shrink-0 border-b border-border/60 px-3 py-2.5">
                 <Input
                   value={search}

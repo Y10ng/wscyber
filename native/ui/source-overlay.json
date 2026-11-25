@@ -92,7 +92,7 @@
     },
     "src/components/VulnCardPage.tsx": {
       "source_sha256": null,
-      "sha256": "d56fd7528a8eeaffea0e18dd0f8f443dd9d72ef98ceb60a279f1a3d78e2bd945"
+      "sha256": "cffa600279f1e3ac4d6539c5adbd833115ac4d31f71577caf0519120d342b9f8"
     },
     "src/components/VulnNotifyDialog.tsx": {
       "source_sha256": null,
@@ -124,11 +124,11 @@
     },
     "src/components/WebApiAssetsPanel.css": {
       "source_sha256": null,
-      "sha256": "4350256f1ec53b3f9901772c41ad3f4373aa021fb4340f5d51f6fd96a5517054"
+      "sha256": "2657acd565a3185e7cbdb87381f19ade80c0db84ef99e68dada664ac085b0479"
     },
     "src/components/WebApiAssetsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "412a82e626d929fb0d1228866c216bfef9ea05bdd8b9cdd49e3b0b90d066c3f8"
+      "sha256": "2694d1eacff6cafb3d561b2d341bb2145f9e19470e2d4e745f7b36e4364b91fb"
     },
     "src/components/WebApiBoardPanel.css": {
       "source_sha256": null,
@@ -292,7 +292,7 @@
     },
     "src/index.css": {
       "source_sha256": "d9969beea0941f5713b124b7606e5781e0ce53004f2dca66fbf85d817d99a670",
-      "sha256": "74606d30fb9064651ec8802d303386874c03cbc79774c12d34678afd2727dbdb"
+      "sha256": "c812049ed9f8aea6c75e421f2e482c56b17e128f9e777e3bc141e801d0ff34b7"
     },
     "src/lib/credential-message.ts": {
       "source_sha256": null,

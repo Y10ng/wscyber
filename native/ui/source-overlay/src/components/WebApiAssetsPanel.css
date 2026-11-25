@@ -5,6 +5,7 @@
 .assets-workspace {
   display: grid;
   grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
   height: 100%;
   min-height: 0;
   overflow: hidden;
@@ -57,7 +58,7 @@
   }
 }
 
-/* 主区宽 ≥1100px：320px 列表 | 详情，中间 1px 竖线。 */
+/* 主区宽 ≥1100px：320px 列表卡 | 详情，两者间隔 12px。 */
 @container (min-width: 1100px) {
   .assets-workspace {
     grid-template-columns: 320px minmax(0, 1fr);
@@ -68,10 +69,6 @@
   .assets-workspace .assets-detail,
   .assets-workspace.assets-show-detail .assets-detail {
     display: flex;
-  }
-
-  .assets-list {
-    border-right-width: 1px;
   }
 
   .assets-back {

@@ -156,6 +156,16 @@
   min-height: 0;
 }
 
+/* 弹层走 portal，不在 .workspace-surface 内，--background 仍为画布灰，导致 Dialog /
+   Sheet 内容层（@cyber/ui 用 bg-background）整块偏灰。弹层根节点上换成卡片色，
+   与工作区白卡一致；下拉 / Select 等 popper 面板本身用 bg-popover（已等于卡片色），
+   这里一并覆盖以保持弹层内部变量一致。 */
+[role="dialog"],
+[role="alertdialog"],
+[data-radix-popper-content-wrapper] > * {
+  --background: var(--card);
+}
+
 .webapi-task-nav {
   flex-basis: 168px;
 }
