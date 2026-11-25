@@ -321,7 +321,7 @@ export default function IntegrationsPage({ onOpenSession, onOpenMenu, presetFilt
                     </Button>
                   </span>
                 </TooltipTrigger>
-                <TooltipContent>{configured ? t('shell.integrationsSendTest') : t('shell.integrationsSendTestHint')}</TooltipContent>
+                {!configured && <TooltipContent>{t('shell.integrationsSendTestHint')}</TooltipContent>}
               </Tooltip>
             </div>
           </div>

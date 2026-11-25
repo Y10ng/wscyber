@@ -10,6 +10,7 @@ import {
   getWebApiFinding,
   listWebApiFindings,
   listWebApiSubsessions,
+  listWebApiVerifications,
   type WebApiEvidenceDetail,
   type WebApiFindingDetail,
   type WebApiFindingSummary,
@@ -20,7 +21,7 @@ import WebApiVerificationSection, { type StartVerification } from './WebApiVerif
 import WebApiRetestSection, { type StartRetest } from './WebApiRetest'
 import type { VerificationLaunchView, RetestLaunchView } from '../hooks/useChatSession'
 import { buildFindingDraft } from '../lib/finding-draft'
-import { OracleNumber } from './ui-badges'
+import { OracleNumber, VerdictBadge } from './ui-badges'
 import './WebApiFindingsPanel.css'
 
 interface Props {
@@ -50,12 +51,17 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingList, setLoadingList] = useState(false)
   const [listError, setListError] = useState('')
+  // 列表行右侧显示最近一次独立验证判读；无判读仍显示“候选”。失败静默忽略。
+  const [verdictByFinding, setVerdictByFinding] = useState<Map<string, string>>(() => new Map())
+  const verdictSeq = useRef(0)
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<WebApiFindingDetail | null>(null)
   const [detailLoading, setDetailLoading] = useState(false)
   const [detailError, setDetailError] = useState('')
   const [showDetail, setShowDetail] = useState(false)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const autoSelectEvaluated = useRef(false)
   const listScrollRef = useRef<HTMLDivElement>(null)
   const detailScrollRef = useRef<HTMLDivElement>(null)
   const listRegionRef = useRef<HTMLDivElement>(null)
@@ -104,6 +110,23 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
 
   const evidenceView = useMemo(() => (evidenceFlow ? aopFlowToHttpView(evidenceFlow) : null), [evidenceFlow])
 
+  const loadVerdicts = useCallback(async (list: WebApiFindingSummary[]) => {
+    if (list.length === 0) return
+    const seq = ++verdictSeq.current
+    const results = await Promise.allSettled(
+      list.map((item) => listWebApiVerifications(task.id, item.finding_id, 1)),
+    )
+    if (seq !== verdictSeq.current) return
+    const next = new Map<string, string>()
+    results.forEach((result, index) => {
+      if (result.status !== 'fulfilled') return
+      const verdict = result.value.items[0]?.verdict
+      if (verdict) next.set(list[index].finding_id, verdict)
+    })
+    if (next.size === 0) return
+    setVerdictByFinding((prev) => new Map([...prev, ...next]))
+  }, [task.id])
+
   const loadList = useCallback(async (cursor?: string) => {
     const seq = ++listSeq.current
     setLoadingList(true)
@@ -114,13 +137,14 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
       setItems((current) => (cursor ? [...current, ...result.items] : result.items))
       setHasMore(result.has_more)
       setNextCursor(result.next_cursor)
+      void loadVerdicts(result.items)
     } catch (err) {
       if (seq !== listSeq.current) return
       setListError(err instanceof Error ? err.message : String(err))
     } finally {
       if (seq === listSeq.current) setLoadingList(false)
     }
-  }, [task.id])
+  }, [task.id, loadVerdicts])
 
   const loadDetail = useCallback(async (findingId: string) => {
     const seq = ++detailSeq.current
@@ -179,9 +203,12 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     listSeq.current++
     detailSeq.current++
     evidenceSeq.current++
+    verdictSeq.current++
+    autoSelectEvaluated.current = false
     setItems([])
     setHasMore(false)
     setNextCursor(null)
+    setVerdictByFinding(new Map())
     setSelectedId(null)
     setDetail(null)
     setDetailError('')
@@ -192,7 +219,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     void loadList()
   }, [loadList])
 
-  useEffect(() => () => { listSeq.current++; detailSeq.current++; evidenceSeq.current++ }, [])
+  useEffect(() => () => { listSeq.current++; detailSeq.current++; evidenceSeq.current++; verdictSeq.current++ }, [])
 
   // 只记录真实滚动面板；隐藏导致的归零及原件内部滚动不能覆盖阅读位置。
   const rememberScroll = useCallback((panel: 'list' | 'detail', event: UIEvent<HTMLDivElement>) => {
@@ -234,14 +261,15 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     }
   }, [showDetail, detail, detailLoading, detailError, restoreVisiblePanels])
 
-  const select = useCallback((item: WebApiFindingSummary) => {
+  const select = useCallback((item: WebApiFindingSummary, focusDetail = true) => {
     manualSelectionRef.current = true
     const sameRevision = detail?.task_id === task.id && detail.finding_id === item.finding_id && detail.revision_id === item.revision_id
     if (!sameRevision) {
       scrollPositions.current.detail = 0
       if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0
     }
-    pendingViewFocus.current = 'detail'
+    // 自动选中首项时不把焦点移入详情（focusDetail=false），也不滚动页面。
+    if (focusDetail) pendingViewFocus.current = 'detail'
     setShowDetail(true)
     setSelectedId(item.finding_id)
     if (!sameRevision) void loadDetail(item.finding_id)
@@ -270,13 +298,27 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     onFocusConsumed()
   }, [focusFindingId, loadDetail, onFocusConsumed])
 
+  // 宽屏（与 .findings-container 的 860px 并排断点一致）首次列表加载完成后自动选中
+  // 第一项，避免右侧空着；窄屏、外部定位（focusFindingId）或已有选中时不介入。
+  useEffect(() => {
+    if (autoSelectEvaluated.current) return
+    if (loadingList || listError || items.length === 0) return
+    autoSelectEvaluated.current = true
+    if (selectedId || focusFindingId) return
+    const container = containerRef.current
+    if (!container || container.clientWidth < 860) return
+    select(items[0], false)
+  }, [loadingList, listError, items, selectedId, focusFindingId, select])
+
   const refresh = useCallback(() => {
     listSeq.current++
     detailSeq.current++
     evidenceSeq.current++
+    verdictSeq.current++
     setItems([])
     setHasMore(false)
     setNextCursor(null)
+    setVerdictByFinding(new Map())
     setSelectedId(null)
     setDetail(null)
     setDetailError('')
@@ -333,7 +375,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
   const retestLaunchView = findingKey ? (retestLaunch[findingKey] ?? null) : null
 
   return (
-    <div className="findings-container min-h-0 min-w-0 flex-1">
+    <div ref={containerRef} className="findings-container min-h-0 min-w-0 flex-1">
       <div className={cn('findings-workspace', showDetail && 'findings-show-detail')}>
       {/* 候选列表与详情按工作区宽度分栏或切换。 */}
       <div ref={listRegionRef} tabIndex={-1} className="findings-list flex min-h-0 min-w-0 flex-col border-border/60">
@@ -371,7 +413,13 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
                 >
                   <span className="flex w-full items-center justify-between gap-2">
                     <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{item.number}</span>
-                    <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
+                    {verdictByFinding.get(item.finding_id) ? (
+                      <span className="shrink-0" title={t('webapi.verdictModelLabel')}>
+                        <VerdictBadge verdict={verdictByFinding.get(item.finding_id)} showModelLabel={false} className="text-[11px]" />
+                      </span>
+                    ) : (
+                      <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
+                    )}
                   </span>
                   <span className="findings-list-title text-[13px] leading-[1.4] text-foreground" title={item.title}>{item.title}</span>
                 </button>
@@ -428,7 +476,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
             launchView={launchView}
             onDismissLaunch={() => { if (findingKey) onDismissVerificationLaunch(findingKey) }}
             onResetLaunch={() => { if (findingKey && detail) { onResetVerificationLaunch(findingKey); void loadDetail(detail.finding_id) } }}
-            onVerificationStarted={onVerificationStarted}
+            onVerificationStarted={() => { onVerificationStarted?.(); void loadVerdicts(items) }}
             retestLaunchView={retestLaunchView}
             onDismissRetestLaunch={() => { if (findingKey) onDismissRetestLaunch(findingKey) }}
             onResetRetestLaunch={() => { if (findingKey && detail) { onResetRetestLaunch(findingKey); void loadDetail(detail.finding_id) } }}

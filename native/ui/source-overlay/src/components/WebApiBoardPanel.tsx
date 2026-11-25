@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type FormEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronLeft, Loader2, Plus, PlusCircle, RefreshCw, Search, X } from 'lucide-react'
+import { ChevronLeft, Lightbulb, Loader2, Plus, PlusCircle, RefreshCw, Search, X } from 'lucide-react'
 import { cn } from '@cyber/theme'
 import {
   Badge,
@@ -608,6 +608,18 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
 
       {section === 'oracles' ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">
+          {!!counts && totalOracles === 0 ? (
+            <div className="flex flex-1 flex-col items-center justify-center gap-3 px-4 py-12 text-center">
+              <div className="flex h-12 w-12 items-center justify-center rounded-full bg-muted">
+                <Lightbulb className="h-5 w-5 text-muted-foreground" aria-hidden />
+              </div>
+              <div className="text-sm font-semibold text-foreground">{t('board.oracleEmptyTitle')}</div>
+              <Button type="button" size="sm" className="gap-1.5" onClick={() => openPropose()}>
+                <Plus className="h-3.5 w-3.5" />
+                {t('board.propose')}
+              </Button>
+            </div>
+          ) : (<>
           {subsessions.length > 0 && (
             <div className="shrink-0 border-b border-border/70 px-4 py-2">
               <div className="mb-1.5 flex items-center justify-between gap-2">
@@ -914,6 +926,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
               </div>
             </div>
           </div>
+          </>)}
         </div>
       ) : section === 'map' ? (
         <div className="flex min-h-0 min-w-0 flex-1 flex-col">

@@ -60,15 +60,15 @@
     },
     "src/components/HttpPairBlock.tsx": {
       "source_sha256": null,
-      "sha256": "58b1078a348c87044622fa2fa986b62d05d8938e684f9c0f0bfe3f6254cfbacd"
+      "sha256": "bbad875e6b712cdd216f29f7792b462b3531aa47fa1084c766b86bc57f00745b"
     },
     "src/components/IntegrationsPage.tsx": {
       "source_sha256": null,
-      "sha256": "5565d3646eb6661b1420e66fd24039baab3b3f505bd831608bf57788afdf6225"
+      "sha256": "b0d9452d3e9fe9f495124fd25e112f57c350d97956cbea06b66f7039a4af0d61"
     },
     "src/components/OverviewPage.tsx": {
       "source_sha256": null,
-      "sha256": "18d2d760f2bf52f58ebebd750a423825554c23652c8d3b3a4d56e7c1bd2f3f0c"
+      "sha256": "ad2158ef46e8f40e87115f7d53f427fad7e76ba15a35b4a46562e19ff7117f59"
     },
     "src/components/PageFrame.tsx": {
       "source_sha256": null,
@@ -84,11 +84,11 @@
     },
     "src/components/TasksPage.tsx": {
       "source_sha256": null,
-      "sha256": "550dd9901ce4678bac7a89bf84cfd03e5cd4445e5139b6b788f38ee38077a4c5"
+      "sha256": "e9e572a51764de8d519478209cf49b2a3adb525725c2aa2f179a57bfca7e2ba8"
     },
     "src/components/VulnCardPage.tsx": {
       "source_sha256": null,
-      "sha256": "1257a15f22c4435d8fdf72c8f287e3b685c2086c09b17aa68ea0755e5f6c9f97"
+      "sha256": "d56fd7528a8eeaffea0e18dd0f8f443dd9d72ef98ceb60a279f1a3d78e2bd945"
     },
     "src/components/VulnNotifyDialog.tsx": {
       "source_sha256": null,
@@ -108,7 +108,7 @@
     },
     "src/components/VulnsPage.tsx": {
       "source_sha256": null,
-      "sha256": "9abbf5dcb3b605498d44e9e5a3d6c96c0f2ae4e5df331181a8cf295dbea23581"
+      "sha256": "6eb738c7f84193af24c61a0a512b5e242046298b60ae4db7cdb4615173764928"
     },
     "src/components/WebApiAssetLaunchDialog.tsx": {
       "source_sha256": null,
@@ -124,7 +124,7 @@
     },
     "src/components/WebApiAssetsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "50638a4bd4afd5bc8df5215ad3fc458b6694a2380e12c9ec3a2bfa605d929677"
+      "sha256": "412a82e626d929fb0d1228866c216bfef9ea05bdd8b9cdd49e3b0b90d066c3f8"
     },
     "src/components/WebApiBoardPanel.css": {
       "source_sha256": null,
@@ -132,7 +132,7 @@
     },
     "src/components/WebApiBoardPanel.tsx": {
       "source_sha256": null,
-      "sha256": "4a97becbc5cc33de0719a3ee496babe948c67330570e90dd6ac421b9be1614b3"
+      "sha256": "f784d24d72a31fee4177d0503d9c20d92ca5792762e7306375e01288d6e43aa0"
     },
     "src/components/WebApiEvidenceImageDialog.tsx": {
       "source_sha256": null,
@@ -140,7 +140,7 @@
     },
     "src/components/WebApiEvidencePanel.tsx": {
       "source_sha256": null,
-      "sha256": "51cd0d7ece7250f90be3f5b47366ec6a739ecc020a16ade669537e05c509c40f"
+      "sha256": "7688e6a91b59e3f9af32cf0a8e4cbacbf40a1d74fbac3af5a38435c26a895baa"
     },
     "src/components/WebApiEvidenceReference.tsx": {
       "source_sha256": null,
@@ -160,7 +160,7 @@
     },
     "src/components/WebApiFindingsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "97d46e4c459df73f27d0b64276dceca4a723932f3352a0b3ea66033ed1494672"
+      "sha256": "d5138a730633d26b757cc977997a8813e6c5587463d31541ac3abf4bb8c785f2"
     },
     "src/components/WebApiPendingApprovals.tsx": {
       "source_sha256": null,
@@ -184,7 +184,7 @@
     },
     "src/components/WebApiReportsPanel.tsx": {
       "source_sha256": null,
-      "sha256": "f3fb3af59ff067b06f56af6350c9c2d3364f1896bfaaf8e34879166ad87a0d0f"
+      "sha256": "db34710998a6468e26dd08a0c10c1395d9d589a686be1a14e6d326a493fd2630"
     },
     "src/components/WebApiRetest.tsx": {
       "source_sha256": null,
@@ -264,7 +264,7 @@
     },
     "src/i18n/locales/en/chat.ts": {
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b",
-      "sha256": "904703d5d07b5d4ad1af20405c5191aef70722ae3604dedcebbba223decc6a1e"
+      "sha256": "fe00ab1a63722f45d348c24ae36cd272841ff06d2d21dbe8ddd9c16a7e9374b9"
     },
     "src/i18n/locales/en/config.ts": {
       "source_sha256": "8bed45bc34424b7eafc871e03e6b23e9930629607fad058d58a61f633295b769",
@@ -280,7 +280,7 @@
     },
     "src/i18n/locales/zh/chat.ts": {
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d",
-      "sha256": "d510cae0f453bd1b0356ae8d39079cc779547839a61e88dd672316ae7145b8ca"
+      "sha256": "71a7479abb91d7ee1353fd2a0543782a928b1cb0d4d9b0ee5d0fcb9f73f33d16"
     },
     "src/i18n/locales/zh/config.ts": {
       "source_sha256": "e95bacc61beafab4a9dc94765c876b872e76be22b0310b6b03185fbdf6ab35c9",

@@ -167,6 +167,8 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
   const [detailTab, setDetailTab] = useState<AssetDetailTab>('info')
   const loadSeq = useRef(0)
   const focusHandled = useRef<string | null>(null)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const autoSelectEvaluated = useRef(false)
 
   const load = useCallback(async (archived: boolean) => {
     const seq = ++loadSeq.current
@@ -238,6 +240,19 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
     setCreatingId('')
     setShowDetail(true)
   }, [])
+
+  // 宽屏（与 .assets-container 的 1100px 并排断点一致）首次列表加载完成后自动选中
+  // 第一项；窄屏、新建中、外部定位（focusAssetId）或已有选中时不介入。
+  useEffect(() => {
+    if (autoSelectEvaluated.current) return
+    if (loading || listError || visibleAssets.length === 0) return
+    if (focusAssetId) return
+    autoSelectEvaluated.current = true
+    if (selected || creatingId) return
+    const container = containerRef.current
+    if (!container || container.clientWidth < 1100) return
+    selectAsset(visibleAssets[0])
+  }, [loading, listError, visibleAssets, selected, creatingId, focusAssetId, selectAsset])
 
   const startCreate = useCallback(() => {
     setCreatingId(newID())
@@ -315,7 +330,7 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
           </Tooltip>
         </PageHeader>
 
-        <div className="assets-container min-h-0 min-w-0 flex-1">
+        <div ref={containerRef} className="assets-container min-h-0 min-w-0 flex-1">
           <div className={cn('assets-workspace', showDetail && 'assets-show-detail')}>
             <div className="assets-list flex min-h-0 min-w-0 flex-col border-border">
               <div className="shrink-0 border-b border-border/60 px-3 py-2.5">

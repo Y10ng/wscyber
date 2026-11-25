@@ -148,7 +148,7 @@ function LineRow({ line, numWidth }: { line: Line; numWidth: string }) {
   }
   return (
     <div
-      className={cn('flex items-baseline whitespace-pre-wrap break-all px-[10px]', line.highlight && 'pl-[7.5px] font-medium')}
+      className={cn('flex items-baseline whitespace-pre-wrap break-normal [overflow-wrap:anywhere] px-[10px]', line.highlight && 'pl-[7.5px] font-medium')}
       style={line.highlight ? {
         background: 'var(--code-hl-bg)',
         borderLeft: '2.5px solid var(--code-hl-border)',
@@ -156,7 +156,7 @@ function LineRow({ line, numWidth }: { line: Line; numWidth: string }) {
     >
       <span
         aria-hidden
-        style={{ width: numWidth }}
+        style={{ width: numWidth, marginRight: '1ch' }}
         className="shrink-0 select-none whitespace-nowrap text-[10.5px] tabular-nums text-muted-foreground opacity-65"
       >{line.num}</span>
       <span className="min-w-0">

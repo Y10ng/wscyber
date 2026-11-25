@@ -85,6 +85,8 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
 
   const listSeq = useRef(0)
   const detailSeq = useRef(0)
+  const containerRef = useRef<HTMLDivElement>(null)
+  const autoSelectEvaluated = useRef(false)
   const listScrollRef = useRef<HTMLDivElement>(null)
   const detailScrollRef = useRef<HTMLDivElement>(null)
   const listRegionRef = useRef<HTMLDivElement>(null)
@@ -173,6 +175,7 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
   useEffect(() => {
     listSeq.current++
     detailSeq.current++
+    autoSelectEvaluated.current = false
     setItems([])
     setHasMore(false)
     setNextCursor(null)
@@ -219,13 +222,14 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
     if (target === 'list') listRegionRef.current?.focus({ preventScroll: true })
   }, [showDetail, detail, detailLoading, detailError, restoreVisiblePanels])
 
-  const select = useCallback((item: WebApiReportSummary) => {
+  const select = useCallback((item: WebApiReportSummary, focusDetail = true) => {
     const same = detail?.task_id === task.id && detail.report_id === item.report_id
     if (!same) {
       scrollPositions.current.detail = 0
       if (detailScrollRef.current) detailScrollRef.current.scrollTop = 0
     }
-    pendingViewFocus.current = 'detail'
+    // 自动选中首项时不把焦点移入详情（focusDetail=false）。
+    if (focusDetail) pendingViewFocus.current = 'detail'
     setShowDetail(true)
     setSelectedId(item.report_id)
     if (!same) void loadDetail(item.report_id)
@@ -235,6 +239,18 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
     pendingViewFocus.current = 'list'
     setShowDetail(false)
   }, [])
+
+  // 宽屏（与 .reports-container 的 1200px 并排断点一致）首次列表加载完成后自动选中
+  // 第一项；窄屏、外部定位（focusReportId）或已有选中时不介入。
+  useEffect(() => {
+    if (autoSelectEvaluated.current) return
+    if (loadingList || listError || items.length === 0) return
+    autoSelectEvaluated.current = true
+    if (selectedId || focusReportId) return
+    const container = containerRef.current
+    if (!container || container.clientWidth < 1200) return
+    select(items[0], false)
+  }, [loadingList, listError, items, selectedId, focusReportId, select])
 
   // 「返回报告」定位：按 ID 直接选中/加载；404/错误由 loadDetail 就地显示。
   useEffect(() => {
@@ -333,7 +349,7 @@ export default function WebApiReportsPanel({ task, onStartReport, onViewExecutio
   }, [reportLaunch, launching, onStartReport, task.id])
 
   return (
-    <div className="reports-container min-h-0 min-w-0 flex-1">
+    <div ref={containerRef} className="reports-container min-h-0 min-w-0 flex-1">
       <div className={cn('reports-workspace', showDetail && 'reports-show-detail')}>
         <div ref={listRegionRef} tabIndex={-1} className="reports-list flex min-h-0 min-w-0 flex-col border-border/60">
           <div className="flex shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">

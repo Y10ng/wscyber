@@ -1341,6 +1341,8 @@ export default function VulnCardPage({
   ))
 
   const repro = card?.repro || null
+  // 一键重放与复制 curl 只在没有最小复现（缺前置条件）时禁用并提示；忙碌/冷却不提示。
+  const missingRepro = !repro || repro.steps.length === 0
   // 切换漏洞卡（key 变）时清空折叠状态；默认全部展开。
   useEffect(() => { setCollapsedSteps(new Set()) }, [vulnKey])
   const toggleStep = useCallback((stepNumber: number) => {
@@ -1520,13 +1522,13 @@ export default function VulnCardPage({
                 <div className="flex w-full shrink-0 flex-wrap items-center gap-2 sm:w-auto">
                   <Tooltip>
                     <TooltipTrigger asChild>
-                      <span tabIndex={repro ? -1 : 0}>
+                      <span tabIndex={missingRepro ? 0 : -1} className="inline-flex">
                         <Button
                           type="button"
                           variant="outline"
                           size="sm"
                           className="h-8 gap-1"
-                          disabled={!repro || repro.steps.length === 0 || anyReplayBusy || replayCooldownSeconds > 0}
+                          disabled={missingRepro || anyReplayBusy || replayCooldownSeconds > 0}
                           onClick={() => void runReplay(1)}
                         >
                           {stepReplays[1]?.busy
@@ -1540,21 +1542,30 @@ export default function VulnCardPage({
                         </Button>
                       </span>
                     </TooltipTrigger>
-                    {(!repro || repro.steps.length === 0) && (
-                      <TooltipContent>{t('vulnCard.replayNoRepro')}</TooltipContent>
+                    {missingRepro && (
+                      <TooltipContent>{t('vulnCard.needReproHint')}</TooltipContent>
                     )}
                   </Tooltip>
-                  <Button
-                    type="button"
-                    variant="outline"
-                    size="sm"
-                    className="h-8 gap-1"
-                    disabled={!repro || repro.steps.length === 0 || curlBusy}
-                    onClick={() => void copyCurl()}
-                  >
-                    {curlBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
-                    {t('vulnCard.copyCurl')}
-                  </Button>
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span tabIndex={missingRepro ? 0 : -1} className="inline-flex">
+                        <Button
+                          type="button"
+                          variant="outline"
+                          size="sm"
+                          className="h-8 gap-1"
+                          disabled={missingRepro || curlBusy}
+                          onClick={() => void copyCurl()}
+                        >
+                          {curlBusy ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <ClipboardCopy className="h-3.5 w-3.5" />}
+                          {t('vulnCard.copyCurl')}
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    {missingRepro && (
+                      <TooltipContent>{t('vulnCard.needReproHint')}</TooltipContent>
+                    )}
+                  </Tooltip>
                   <Button
                     type="button"
                     variant="outline"

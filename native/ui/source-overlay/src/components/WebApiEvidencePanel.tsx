@@ -841,10 +841,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                               selected && 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]',
                             )}
                           >
-                            <td className="border-b border-border/40 px-3 font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
+                            <td className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
                               {formatClock(item.created_at)}
                             </td>
-                            <td className="border-b border-border/40 px-1">
+                            <td className="border-b border-border/40 px-1 align-middle">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span className={cn('font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
                                 {subagentOracleBySession.has(item.session_id) && (
@@ -858,13 +858,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                 )}
                               </span>
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 font-mono text-[12px] text-foreground" title={host}>
+                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
                               {host || '—'}
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 font-mono text-[12px] text-foreground" title={item.url}>
+                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
                               {path}
                             </td>
-                            <td className="border-b border-border/40 px-3">
+                            <td className="border-b border-border/40 px-3 align-middle text-[12px]">
                               {completed ? (
                                 <span className={cn('font-mono text-[12px] tabular-nums', httpStatusTone(item.http_status!))}>{item.http_status}</span>
                               ) : (
@@ -913,10 +913,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                               selected && 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]',
                             )}
                           >
-                            <td className="border-b border-border/40 px-3 font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
+                            <td className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
                               {formatClock(item.created_at)}
                             </td>
-                            <td className="border-b border-border/40 px-1">
+                            <td className="border-b border-border/40 px-1 align-middle">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span className={cn('font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
                                 {item.tool ? <EgressToolTag tool={item.tool} /> : null}
@@ -925,13 +925,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                 )}
                               </span>
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 font-mono text-[12px] text-foreground" title={host}>
+                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
                               {host || '—'}
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 font-mono text-[12px] text-foreground" title={item.url}>
+                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
                               {path}
                             </td>
-                            <td className="border-b border-border/40 px-3">
+                            <td className="border-b border-border/40 px-3 align-middle text-[12px]">
                               {item.decision === 'denied' ? (
                                 <span className="text-[12px] font-medium text-destructive">{t('webapi.egressIntercepted')}</span>
                               ) : item.http_status != null ? (

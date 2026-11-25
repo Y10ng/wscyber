@@ -404,7 +404,7 @@ export default function VulnsPage({
               onChange={(event) => setSearchInput(event.target.value)}
               placeholder={t('shell.searchVulns')}
               aria-label={t('shell.searchVulns')}
-              className="h-9 w-[220px] bg-card sm:w-[240px]"
+              className="h-9 w-full bg-card sm:w-[240px]"
             />
           </div>
         </div>
@@ -479,7 +479,8 @@ export default function VulnsPage({
           ) : items.length === 0 ? (
             <EmptyState title={filtered ? t('shell.vulnsFilterEmpty') : t('shell.vulnsEmpty')} />
           ) : (
-            <div className="overflow-x-auto">
+            <>
+            <div className="hidden overflow-x-auto md:block">
               <table className="w-full min-w-[1120px] table-fixed border-collapse text-[13px] min-[1440px]:min-w-0">
                 <colgroup>
                   <col className="w-[40px]" />
@@ -602,6 +603,41 @@ export default function VulnsPage({
                 </tbody>
               </table>
             </div>
+            {/* <768px：行列表替代表格；省略复选框与行内操作，整行点击打开漏洞。 */}
+            <div className="divide-y divide-border/70 md:hidden">
+              {items.map((item) => {
+                const triage = item.triage
+                const falsePositive = (triage?.disposition || 'open') === 'false_positive'
+                const endpoint = endpointDisplay(item.endpoint_key)
+                return (
+                  <button
+                    key={item.id}
+                    type="button"
+                    onClick={() => openVuln(item)}
+                    className={cn(
+                      'flex w-full min-w-0 flex-col gap-1 px-3 py-2.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+                      falsePositive && 'ws-row-muted',
+                    )}
+                  >
+                    <span className="flex min-w-0 items-center gap-2">
+                      <StatusBadge status={item.status} />
+                      <span className="shrink-0">
+                        {triage?.severity
+                          ? <SeverityBadge severity={triage.severity} />
+                          : item.suggested_severity
+                            ? <SeverityBadge severity={item.suggested_severity} suggested compact />
+                            : <SeverityBadge severity="" />}
+                      </span>
+                      <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={item.title}>{item.title}</span>
+                    </span>
+                    <span className="block min-w-0 truncate font-mono text-[11px] text-muted-foreground">
+                      {item.code} · {item.asset?.name || t('shell.vulnsNoAsset')} · {endpoint}
+                    </span>
+                  </button>
+                )
+              })}
+            </div>
+            </>
           )}
         </TableCard>
       </Page>

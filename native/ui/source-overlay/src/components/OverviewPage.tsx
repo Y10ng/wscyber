@@ -701,7 +701,7 @@ export default function OverviewPage({
               actions={<CardLink label={t('overview.viewAll')} onClick={() => onNavigate('vulns')} />}
               bodyClassName="flex flex-col gap-4"
             >
-              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-4">
+              <div className="grid grid-cols-2 gap-2.5 sm:grid-cols-5">
                 {SEVERITY_META.map((severity) => (
                   <div
                     key={severity.key}
@@ -717,6 +717,19 @@ export default function OverviewPage({
                     </div>
                   </div>
                 ))}
+                {/* 未定级：与漏洞页“待定级的新漏洞”同口径，仅展示不可点（其它严重度卡不可点）。 */}
+                <div
+                  className="rounded-md border border-border border-l-[3px] bg-muted/30 px-3 py-2.5"
+                  style={{ borderLeftColor: 'hsl(var(--muted-foreground))' }}
+                >
+                  <div className="flex items-center gap-1.5 text-[11px] font-medium text-muted-foreground">
+                    <span aria-hidden className="h-1.5 w-1.5 rounded-full" style={{ background: 'hsl(var(--muted-foreground))' }} />
+                    <span className="truncate">{t('shell.triageSeverityNone')}</span>
+                  </div>
+                  <div className="mt-0.5 text-xl font-bold tabular-nums text-foreground">
+                    {data.vulns.open_by_severity?.none || 0}
+                  </div>
+                </div>
               </div>
               {trendEmpty ? (
                 <p className="py-10 text-center text-xs text-muted-foreground">{t('overview.trendEmpty')}</p>

@@ -302,7 +302,7 @@ export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onO
                 onChange={(event) => setSearchInput(event.target.value)}
                 placeholder={t('shell.searchTasks')}
                 aria-label={t('shell.searchTasks')}
-                className="ml-auto h-9 w-[240px] bg-card"
+                className="ml-auto h-9 w-full bg-card sm:w-[240px]"
               />
             </div>
             {error && <p role="status" className="text-[12px] text-warning">{t('shell.loadFailed')}：{error}</p>}
@@ -330,7 +330,8 @@ export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onO
                   action={<Button type="button" size="sm" className="gap-1.5" onClick={onCreateTask}><Plus className="h-4 w-4" />{t('shell.newTask')}</Button>}
                 />
               ) : (
-                <div className="overflow-x-auto">
+                <>
+                <div className="hidden overflow-x-auto md:block">
                   <table className="w-full min-w-[1080px] table-fixed border-collapse text-[13px] min-[1440px]:min-w-0">
                     <colgroup>
                       <col className="w-10" />
@@ -444,6 +445,73 @@ export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onO
                     </tbody>
                   </table>
                 </div>
+                {/* <768px：行列表替代表格，保留标题、资产、状态、候选/已支持、Token 与最近活动。 */}
+                <div className="divide-y divide-border/70 md:hidden">
+                  {items.map((item) => (
+                    <div key={item.task_id} className="relative">
+                      <button
+                        type="button"
+                        onClick={() => onOpenTask(item.initial_session_id)}
+                        className="flex w-full min-w-0 flex-col gap-1.5 px-3 py-2.5 pr-11 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        <span className="flex min-w-0 items-start gap-1.5">
+                          {item.asset && <Badge variant="muted" size="sm" className="mt-px shrink-0 max-w-[8rem] truncate">{item.asset.name}</Badge>}
+                          {item.scheduled && <Badge variant="outline" size="sm" className="mt-px shrink-0">{t('shell.scheduled')}</Badge>}
+                          <span className="line-clamp-2 min-w-0 flex-1 text-[13px] font-medium text-foreground">{item.title || item.task_id.slice(0, 8)}</span>
+                        </span>
+                        <span className="flex flex-wrap items-center gap-x-1.5 gap-y-0.5 text-[11.5px] text-muted-foreground">
+                          <TaskStateBadge status={item.status} />
+                          {item.archived && <span className="ws-st-badge ws-st-unconfirmed">{t('shell.archiveFilter')}</span>}
+                          <span aria-hidden>·</span>
+                          <span>{t('shell.taskCandidateSupported', { findings: item.finding_count, supported: item.supported_count })}</span>
+                          <span aria-hidden>·</span>
+                          <span>{t('shell.colTokens')} {formatTokens(item.total_tokens)}</span>
+                          <span aria-hidden>·</span>
+                          <span>{relativeTime(item.last_activity_at)}</span>
+                        </span>
+                      </button>
+                      <div className="absolute right-1 top-1.5">
+                        <DropdownMenu>
+                          <DropdownMenuTrigger asChild>
+                            <Button
+                              type="button"
+                              variant="ghost"
+                              size="icon-xs"
+                              aria-label={t('shell.colActions')}
+                              title={t('shell.colActions')}
+                              disabled={archivingId === item.task_id}
+                              className="text-muted-foreground"
+                            >
+                              <MoreHorizontal className="h-3.5 w-3.5" />
+                            </Button>
+                          </DropdownMenuTrigger>
+                          <DropdownMenuContent align="end">
+                            <DropdownMenuItem disabled={archivingId === item.task_id} onSelect={() => void toggleArchive(item)}>
+                              {item.archived
+                                ? <ArchiveRestore className="mr-2 h-3.5 w-3.5" />
+                                : <Archive className="mr-2 h-3.5 w-3.5" />}
+                              {t(item.archived ? 'shell.unarchiveTask' : 'shell.archiveTask')}
+                            </DropdownMenuItem>
+                            <DropdownMenuSeparator />
+                            <DropdownMenuItem
+                              aria-disabled={item.status === 'running' || undefined}
+                              title={item.status === 'running' ? t('shell.deleteTaskRunning') : undefined}
+                              className={cn('text-destructive focus:text-destructive', item.status === 'running' && 'opacity-50')}
+                              onSelect={(event) => {
+                                if (item.status === 'running') { event.preventDefault(); return }
+                                openDelete(item)
+                              }}
+                            >
+                              <Trash2 className="mr-2 h-3.5 w-3.5" />
+                              {t('shell.deleteTask')}
+                            </DropdownMenuItem>
+                          </DropdownMenuContent>
+                        </DropdownMenu>
+                      </div>
+                    </div>
+                  ))}
+                </div>
+                </>
               )}
             </TableCard>
           </>
