@@ -396,6 +396,7 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/tasks/{id}/board/oracles", Handler: http.HandlerFunc(c.handleBoardOracles)},
 		{Pattern: "POST /api/webapi/tasks/{id}/board/oracles", Handler: http.HandlerFunc(c.handleBoardOracleCreate)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/board/oracles/{number}", Handler: http.HandlerFunc(c.handleBoardOracleUpdate)},
+		{Pattern: "GET /api/webapi/tasks/{id}/activity", Handler: http.HandlerFunc(c.handleTaskActivity)},
 		{Pattern: "GET /api/webapi/tasks/{id}/findings", Handler: http.HandlerFunc(c.handleFindingList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/findings/{finding_id}", Handler: http.HandlerFunc(c.handleFindingCurrent)},
 		{Pattern: "GET /api/webapi/tasks/{id}/findings/{finding_id}/history", Handler: http.HandlerFunc(c.handleFindingHistory)},
