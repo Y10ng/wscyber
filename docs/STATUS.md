@@ -134,6 +134,8 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 
 **B-R3 真实任务复盘遗留（11-25，o-latest，一次通过）：** ① `webapi_http` 工具结果与证据详情 `capture` 增加 `response_body_bytes`（实际保存的响应体字节数）与可选 `content_length`（响应头声明值），从已存 Flow 现算不加列，工具描述写明 `preview_truncated` 只指预览截取——针对复盘 P3（正文异常短时模型误以为被截断、转用终端 curl 绕开证据）。② 持续探索评估调用计入用量：正式模型节点包一层 Provider 识别上游 verdict 评估调用，按认领原文唯一匹配归属研究会话，写新表 `webapi_eval_usage`（迁移 0003，schema 3），任务/全局/任务列表/总览同口径，用量“按会话”新增角色 `evaluator`；归属不唯一只计全局。主会话复跑定向测试与 pgschema 通过。预览已于 11-26 03:19 UTC 升级到 f8b056d（schema 3，kimi 部署，用户授权；备份 `var/preview-upgrade-br3/backup-20261126T031928Z/`〔旧二进制、在线/停机 state 与 PG dump〕）。
 
+**11-26 三片（主会话验收，均已提交）：** ① UI-T1（470d4c4，ds-flash）任务流量页两张表改 Burp 式可拖动列宽（`useResizableColumns`：拖动/双击贴合/键盘 ±16/localStorage 按来源分键/重置按钮，路径列弹性），HTTP 来源加方法筛选。主会话演示环境亲自拖动 Host 240→540、刷新保持、重置回 240 且清键、行点击选中与详情正常、390 宽表格横向滚动（372/922）doc=390。② B-A1（d850b21，o-latest + kimi 修 stopped 映射）只读聚合接口 `GET /api/webapi/tasks/{id}/activity`（契约 `native/ACTIVITY.md`）：Oracle 事件/事实/候选/验证/复测/报告/研究会话模型最终文字/会话结束统一成 ActivityItem，`at` 倒序 + 不透明游标分页 + 整任务 counts，RLS 同现有读接口；主会话复跑 Activity/Board/Usage/TaskList/Overview/Capability 定向测试通过，vet 仅旧 copylocks 两条；演示 Hub（当前源码构建 `var/demo/wscyber-hub-ba1`，`demo-stack.py up --hub`）实调返回 20 条、按 kind/lane/severity 计数正确、limit=0 与不存在任务 400/404。原把上游 `stopped`（MaxTurns 正常收尾）记为 interrupted 的问题已改（kimi，B-A1f）。③ UI-T2（ab8f56d，ds-flash）任务顶栏 7 页签收为控制流/时间线/黑板/工作区，工作区 188px 二级导航（结果/可观测/统计，带计数，<1024 转顶部横条），记住上次子视图，计数 hook 提到 App 单次请求，删除 WebApiTaskNav。主会话复核 1440 工作区/候选、子视图记忆、token 合计→工作区·用量、768 横条（528×852→navH 42）、390 无溢出（doc=390）、深色。记下：演示数据 4 候选未覆盖已定级人工项；`var/demo/wscyber-hub` 旧二进制仍为 11-23 构建，本日演示用 `wscyber-hub-ba1`。
+
 ## 下一步
 
 1. **（11-22 用户定顺序）先把平台做好，部署更新与登录放后**：P1 ∥ D1（进行中，做完即停部署线）→ P2 → P3（Hub 接 PG，演示全链）→ P4 删 SQLite → **平台功能与打磨**（真实模型验证新能力〔用户自测〕、真实任务复盘遗留 B-R3、E 阶段按需；审批记录与通知登记持久化已由 R2 b112762 完成，R1 遗留的报告列表标题与工具拒绝文案已由 U2e/F2/7fd5bbd 修复，U2b 遗留缺口已由 U2e/U2g 补齐）→ 之后再做 D2–D4 部署更新与 P5–P7 租户/RLS/登录/管理界面。D3 SDL 需接口文档。
@@ -148,4 +150,4 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 
 ## 执行会话
 
-- 无
+- UI-A1 活动流前端（ds-flash，`var/ui-a1-activity`）：任务“时间线”改为业务活动流（lane 分组、详情、待审批置顶、引用跳转），任务包见该目录 `task.md`；验收后提交。
