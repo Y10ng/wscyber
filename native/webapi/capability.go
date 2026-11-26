@@ -338,6 +338,8 @@ type Capability struct {
 	scheduleLoc *time.Location
 	// egressCADir 是全工具出口 MITM CA 目录：state-dir 下 egress-ca/，不在节点工作区内。
 	egressCADir string
+	// egressToolDir 是终端出口包装（proxychains）每令牌配置的私有目录：state-dir 下 egress-tools/。
+	egressToolDir string
 	// notify 是企业微信推送 goroutine（Routes 拿到原生管理 API 时启动，Close 停止）与发送频率窗口。
 	notify notifyRuntime
 	// replays 是一键重放的进行中占位与按条目限频（进程内存，见 replay.go）。
@@ -362,7 +364,8 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 	}
 	capability := &Capability{store: store, approvals: newApprovalRuntime(), instance: "hub_" + newSessionID() + newSessionID(),
 		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName),
-		evalClaims: newEvalClaimRegistry()}
+		egressToolDir: egressToolDir(stateDir),
+		evalClaims:    newEvalClaimRegistry()}
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }

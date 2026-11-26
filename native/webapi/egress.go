@@ -51,6 +51,37 @@ type egressRoute struct {
 type egressRouteUsage struct {
 	mu     sync.Mutex
 	byAddr map[string]egressDialUse
+	// connects：已授权、尚未拨号的 CONNECT（按 host:port 计数）。上游对 CONNECT 先鉴权后拨号（同一 goroutine），
+	// dialUpstream 据此认出隧道拨号（原始 TCP 直通的记录只针对隧道）。随路由释放。
+	connects map[string]int
+}
+
+func (u *egressRouteUsage) markConnect(address string) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.connects == nil {
+		u.connects = map[string]int{}
+	}
+	u.connects[egressAddrKey(address)]++
+}
+
+func (u *egressRouteUsage) takeConnect(address string) bool {
+	if u == nil {
+		return false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	key := egressAddrKey(address)
+	if u.connects[key] == 0 {
+		return false
+	}
+	if u.connects[key]--; u.connects[key] == 0 {
+		delete(u.connects, key)
+	}
+	return true
 }
 
 type egressDialUse struct {
@@ -76,8 +107,35 @@ func (u *egressRouteUsage) lookup(address string) (egressDialUse, bool) {
 	}
 	u.mu.Lock()
 	defer u.mu.Unlock()
-	use, ok := u.byAddr[egressAddrKey(address)]
-	return use, ok
+	key := egressAddrKey(address)
+	if use, ok := u.byAddr[key]; ok {
+		return use, true
+	}
+	// 隧道内明文 HTTP 的 flow URL 取自 Host 头（可能不带端口，与 CONNECT 的 host:port 不同）：
+	// 同主机的拨号记录只有一种出口时按它标注。
+	host := tunnelHost(key)
+	var found *egressDialUse
+	for addr, use := range u.byAddr {
+		if tunnelHost(addr) != host {
+			continue
+		}
+		if found != nil && (markID(found.proxy) != markID(use.proxy) || found.failure != use.failure) {
+			return egressDialUse{}, false
+		}
+		use := use
+		found = &use
+	}
+	if found == nil {
+		return egressDialUse{}, false
+	}
+	return *found, true
+}
+
+func markID(mark *EgressProxyMark) string {
+	if mark == nil {
+		return ""
+	}
+	return mark.ID
 }
 
 func egressAddrKey(address string) string {
@@ -110,6 +168,8 @@ type egressEndpoint struct {
 	store   *taskStore
 	secrets *secretBox
 	now     func() time.Time
+	// toolDir/toolLib：终端令牌的 proxychains 包装（egress_wrapper.go）；toolLib 为空＝库缺失，只注入代理变量。
+	toolDir, toolLib string
 
 	mu          sync.RWMutex
 	byToken     map[string]egressRoute
@@ -152,11 +212,18 @@ func (e *egressEndpoint) egressFor(ctx context.Context, tool string) (string, st
 		e.byOperation[info.OperationID] = route
 	}
 	e.mu.Unlock()
+	var unwrap func()
+	if tool == egressToolName {
+		unwrap = terminalWrapper(e.toolDir, e.toolLib, proxyURL)
+	}
 	var once sync.Once
 	return proxyURL, caPath, func() {
 		once.Do(func() {
 			if release != nil {
 				release() // 上游等待本令牌在途 flow 完成后才返回。
+			}
+			if unwrap != nil {
+				unwrap() // 进程已结束：删除本令牌的 proxychains 配置。
 			}
 			e.mu.Lock()
 			delete(e.byToken, token)
@@ -275,9 +342,17 @@ func egressTargetAllowed(req *http.Request, target egressTarget, origins []strin
 // authorize 是 ProxyHub.SetProxyAuth 回调：在转发 HTTP 或建立 CONNECT 隧道之前执行，
 // 返回错误即 407、不连目标。策略每次读库（保存即生效），读失败按拒绝。
 func (e *egressEndpoint) authorize(req *http.Request) error {
-	ctx := context.WithoutCancel(req.Context())
 	target := egressTargetOf(req)
 	route, ok := e.routeForToken(proxyAuthUser(req.Header.Get("Proxy-Authorization")))
+	err := e.authorizeRoute(req, target, route, ok)
+	if err == nil && ok && target.connect {
+		route.usage.markConnect(target.url)
+	}
+	return err
+}
+
+func (e *egressEndpoint) authorizeRoute(req *http.Request, target egressTarget, route egressRoute, ok bool) error {
+	ctx := context.WithoutCancel(req.Context())
 	if !ok {
 		return e.deny(ctx, "", route, req, target, "无出口令牌或令牌已失效（未经终端出口登记的请求）")
 	}
@@ -309,12 +384,17 @@ func (e *egressEndpoint) dialUpstream(ctx context.Context, network, address stri
 	if !ok {
 		return nil, errEgressNoRoute
 	}
+	tunnel := route.usage.takeConnect(address) // CONNECT 隧道的上游拨号（见 authorize）
+	startedAt := e.now().UTC()
 	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
 	defer cancel()
 	taskID := ""
 	task, err := e.store.egressTaskForSession(lookup, route.sessionID)
 	if err != nil {
 		route.usage.record(address, egressDialUse{failure: egressConfigUnavailable})
+		if tunnel {
+			e.recordTunnelFailure(route, "", address, nil, proxyFailureReason(egressConfigUnavailable), startedAt)
+		}
 		return nil, &egressProxyError{category: egressConfigUnavailable}
 	}
 	if task != nil {
@@ -323,20 +403,36 @@ func (e *egressEndpoint) dialUpstream(ctx context.Context, network, address stri
 	decision, err := e.store.resolveEgress(lookup, e.secrets, taskID)
 	if err != nil {
 		route.usage.record(address, egressDialUse{failure: egressConfigUnavailable})
+		if tunnel {
+			e.recordTunnelFailure(route, taskID, address, nil, proxyFailureReason(egressConfigUnavailable), startedAt)
+		}
 		return nil, &egressProxyError{category: egressConfigUnavailable}
 	}
+	var conn net.Conn
+	use := egressDialUse{}
 	if decision.Proxy == nil {
-		route.usage.record(address, egressDialUse{})
-		return directDialer.DialContext(ctx, network, address)
-	}
-	conn, err := dialViaProxy(ctx, decision.Proxy, network, address, directDialTimeout, nil)
-	use := egressDialUse{proxy: decision.Proxy.mark()}
-	var proxyErr *egressProxyError
-	if errors.As(err, &proxyErr) {
-		use.failure = proxyErr.category
+		conn, err = directDialer.DialContext(ctx, network, address)
+	} else {
+		conn, err = dialViaProxy(ctx, decision.Proxy, network, address, directDialTimeout, nil)
+		use.proxy = decision.Proxy.mark()
+		var proxyErr *egressProxyError
+		if errors.As(err, &proxyErr) {
+			use.failure = proxyErr.category
+		}
 	}
 	route.usage.record(address, use)
-	return conn, err
+	if !tunnel {
+		return conn, err
+	}
+	if err != nil {
+		reason := tunnelDialFailureReason(err)
+		if use.failure != "" {
+			reason = proxyFailureReason(use.failure)
+		}
+		e.recordTunnelFailure(route, taskID, address, use.proxy, reason, startedAt)
+		return nil, err
+	}
+	return newEgressTunnelConn(e, conn, route, taskID, address, use.proxy, startedAt), nil
 }
 
 var errEgressNoRoute = errors.New("出口令牌已失效，不连接上游")
@@ -472,6 +568,7 @@ type egressExtension struct {
 	store    *taskStore
 	secrets  *secretBox
 	caDir    string
+	toolDir  string
 	resource *proxytool.Resource
 	sub      *corehooks.Subscription
 	endpoint *egressEndpoint
@@ -480,7 +577,7 @@ type egressExtension struct {
 // EgressExtension 返回节点用的全工具出口扩展，替代 harness.NoEgress()。
 // CA 放 state-dir 下 egress-ca/（0700），不在节点工作区内。
 func (c *Capability) EgressExtension() extension.Extension {
-	return &egressExtension{store: c.store, secrets: c.secrets, caDir: c.egressCADir}
+	return &egressExtension{store: c.store, secrets: c.secrets, caDir: c.egressCADir, toolDir: c.egressToolDir}
 }
 
 func (x *egressExtension) Load(scope *extension.Scope) error {
@@ -500,6 +597,10 @@ func (x *egressExtension) Load(scope *extension.Scope) error {
 	x.resource = proxytool.NewProxyHub(proxytool.NewState(""), proxytool.NewFlowStore(egressFlowRing), x.caDir, true, registry)
 	hub := x.resource.ProxyHub
 	x.endpoint = newEgressEndpoint(hub, x.store, x.secrets)
+	x.endpoint.toolDir, x.endpoint.toolLib = x.toolDir, proxychainsLibrary()
+	if x.endpoint.toolLib == "" {
+		warnToolWrapperMissing()
+	}
 	hub.SetProxyAuth(x.endpoint.authorize)
 	// 上游拨号按连接现查出口生效值（PX1）：上游 hub.dial 对本扩展登记的令牌（租约无专用 dial）走 State 当前 Dial。
 	hub.State().SetAutoDial(egressAutoDialLabel, x.endpoint.dialUpstream)

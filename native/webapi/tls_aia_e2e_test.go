@@ -79,16 +79,13 @@ func TestWebAPIHTTPAIAIncompleteEndToEnd(t *testing.T) {
 	if elapsed := time.Since(start); elapsed >= httpTimeout || elapsed > 5*time.Second {
 		t.Fatalf("send took %s", elapsed)
 	}
-	if !result.IsError || item.Status != requestUnknown || item.Sent != nil {
-		t.Fatalf("unknown semantics changed: %+v", item)
+	// PX1b：补链预算耗尽但握手仍在预算内 → 按不校验继续发送，证据标注 tls_unknown_authority。
+	if result.IsError || item.Status != requestCompleted || item.HTTPStatus != 200 {
+		t.Fatalf("补链未完成应继续发送: %+v", item)
 	}
-	model, err := capability.store.evidenceByID(t.Context(), task.ID, item.EvidenceID)
-	if err != nil || model == nil {
-		t.Fatalf("missing evidence: %v", err)
-	}
-	want := "发送或接收响应头失败（tls_chain_incomplete：证书链补全未完成），目标结果未知；不自动重试"
-	if model.Reason != want {
-		t.Fatalf("reason = %q, want %q", model.Reason, want)
+	warnings, err := capability.store.recordTLSWarnings(t.Context(), []string{item.EvidenceID})
+	if err != nil || warnings[item.EvidenceID] == nil || warnings[item.EvidenceID].Category != tlsWarnUnknownAuthority {
+		t.Fatalf("证书标注 %v %v", warnings, err)
 	}
 	rows := auditByAction(auditRows(t, capability), "tls.aia_fetch")
 	if len(rows) == 0 {

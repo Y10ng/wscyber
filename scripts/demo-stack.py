@@ -16,9 +16,9 @@
   python3 scripts/demo-stack.py browser-demo      浏览器/爬虫出口记录与 Chromium 清理断言
   python3 scripts/demo-stack.py down
 
-端口：模拟目标 18080、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083。
+端口：模拟目标 18080（HTTPS 自签同内容 18443）、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083。
 演示代理账号 demo / demo-proxy-pass（演示用，非秘密），只放行虚构域名 inventory.lab.example
-（任意端口 → 127.0.0.1:18080），其它目标拒绝；该域名本机无法解析，只能经演示代理到达。
+（443 → 127.0.0.1:18443 自签 HTTPS，其它端口 → 127.0.0.1:18080），其它目标拒绝；该域名本机无法解析，只能经演示代理到达。
 连接日志 var/demo/proxy.log（不记口令）。
 
 只用 Python 标准库。不读写 var/preview，不连接真实模型、真实代理或真实目标。
@@ -29,6 +29,7 @@ wscyber_demo，以该角色 DROP DATABASE IF EXISTS wscyber_demo WITH (FORCE) + 
 以 --database-url-file 启动 Hub；down 不删库（便于事后排查），下次 up 重建。准备见 native/POSTGRES.md §7.2。
 """
 import argparse
+import ssl
 import base64
 import json
 import math
@@ -74,6 +75,11 @@ PROXY_PORTS = {'proxy_socks5': PROXY_SOCKS_PORT, 'proxy_http': PROXY_HTTP_PORT}
 DEMO_PROXY_USER, DEMO_PROXY_PASS = 'demo', 'demo-proxy-pass'
 LAB_DOMAIN = 'inventory.lab.example'  # 虚构域名：本机无法解析，只有经演示代理才能到达模拟目标
 LAB_ORIGIN = f'http://{LAB_DOMAIN}'
+LAB_HTTPS_ORIGIN = f'https://{LAB_DOMAIN}'
+# PX1b：同内容的自签 HTTPS 演示目标（证书首次运行时用 openssl 生成到 var/demo/，CN/SAN=inventory.lab.example），
+# 演示代理把 inventory.lab.example:443 映射到这里；不注入任何信任根，路径 A 照常发送并标注 tls_warning。
+TLS_TARGET_PORT = 18443
+TLS_CERT_FILE, TLS_KEY_FILE = DEMO / 'tls-target.crt', DEMO / 'tls-target.key'
 PROXY_LOG = DEMO / 'proxy.log'
 
 
@@ -240,11 +246,30 @@ class TargetHandler(BaseHTTPRequestHandler):
     do_PUT = do_PATCH = do_OPTIONS = _method_not_allowed
 
 
+def ensure_tls_cert():
+    """首次运行时用 openssl 生成自签证书（CN/SAN=inventory.lab.example，10 年）；已有则复用。"""
+    if TLS_CERT_FILE.exists() and TLS_KEY_FILE.exists():
+        return
+    DEMO.mkdir(parents=True, exist_ok=True)
+    subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
+                    '-subj', f'/CN={LAB_DOMAIN}', '-addext', f'subjectAltName=DNS:{LAB_DOMAIN}',
+                    '-keyout', str(TLS_KEY_FILE), '-out', str(TLS_CERT_FILE)],
+                   check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    os.chmod(TLS_KEY_FILE, 0o600)
+    log(f'已生成演示自签证书 {TLS_CERT_FILE.relative_to(ROOT)}（CN={LAB_DOMAIN}）')
+
+
 def serve_target(fix_flag):
     TargetHandler.fix_flag = Path(fix_flag)
     server = ThreadingHTTPServer((HOST, TARGET_PORT), TargetHandler)
     server.daemon_threads = True
-    log(f'target listening {ORIGIN}')
+    tls_server = ThreadingHTTPServer((HOST, TLS_TARGET_PORT), TargetHandler)
+    tls_server.daemon_threads = True
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(TLS_CERT_FILE), str(TLS_KEY_FILE))
+    tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
+    threading.Thread(target=tls_server.serve_forever, daemon=True).start()
+    log(f'target listening {ORIGIN} 与 https://{HOST}:{TLS_TARGET_PORT}（自签，同内容）')
     server.serve_forever()
 
 
@@ -264,9 +289,11 @@ def proxy_log(kind, client, target, auth, result):
         handle.write(line)
 
 
-def lab_upstream(host):
-    """虚构域名映射到模拟目标；其它目标返回 None（拒绝）。"""
-    return (HOST, TARGET_PORT) if host.lower().rstrip('.') == LAB_DOMAIN else None
+def lab_upstream(host, port):
+    """虚构域名映射到模拟目标（443 → 自签 HTTPS 18443，其它端口 → 18080）；其它目标返回 None（拒绝）。"""
+    if host.lower().rstrip('.') != LAB_DOMAIN:
+        return None
+    return (HOST, TLS_TARGET_PORT) if int(port) == 443 else (HOST, TARGET_PORT)
 
 
 def relay(left, right, initial=b''):
@@ -345,7 +372,7 @@ class Socks5Handler(socketserver.BaseRequestHandler):
             if command != 1:
                 sock.sendall(b'\x05\x07\x00\x01' + bytes(6))
                 return proxy_log('socks5', client, target, auth, 'denied(只支持 CONNECT)')
-            upstream_addr = lab_upstream(host)
+            upstream_addr = lab_upstream(host, port)
             if upstream_addr is None:
                 sock.sendall(b'\x05\x02\x00\x01' + bytes(6))  # 0x02 规则不允许
                 return proxy_log('socks5', client, target, auth, 'denied(目标不在演示代理白名单)')
@@ -416,7 +443,7 @@ class HTTPConnectHandler(socketserver.BaseRequestHandler):
                 self._reply(405, 'Method Not Allowed', 'Allow: CONNECT\r\n')
                 return proxy_log('http', client, target, auth, f'denied(405 只支持 CONNECT，收到 {method[:16]})')
             host, _, port = target.rpartition(':')
-            upstream_addr = lab_upstream(host.strip('[]')) if port.isdigit() else None
+            upstream_addr = lab_upstream(host.strip('[]'), port) if port.isdigit() else None
             if upstream_addr is None:
                 self._reply(403, 'Forbidden')
                 return proxy_log('http', client, target, auth, 'denied(403 目标不在演示代理白名单)')
@@ -443,7 +470,7 @@ class DemoProxyServer(socketserver.ThreadingTCPServer):
 def serve_proxy(kind):
     port, handler = {'socks5': (PROXY_SOCKS_PORT, Socks5Handler), 'http': (PROXY_HTTP_PORT, HTTPConnectHandler)}[kind]
     server = DemoProxyServer((HOST, port), handler)
-    log(f'{kind} demo proxy listening {HOST}:{port}（只放行 {LAB_DOMAIN} → {HOST}:{TARGET_PORT}）')
+    log(f'{kind} demo proxy listening {HOST}:{port}（只放行 {LAB_DOMAIN}：443 → {HOST}:{TLS_TARGET_PORT}，其它端口 → {HOST}:{TARGET_PORT}）')
     server.serve_forever()
 
 
@@ -699,6 +726,37 @@ def script_egress(conv, origin):
 # 代理演示（proxy-demo）可选剧本标记：首条消息或同一会话后续用户消息含标记时触发；默认剧本不受影响。
 PROXY_SINGLE_MARK = '代理演示·单请求'  # 一次 GET /api/health，然后据工具结果小结
 PROXY_TERMINAL_MARK = '代理演示·终端'  # 复用“出口演示”的两条终端 curl（授权 origin / 未授权 18089）
+PROXY_TOOLS_MARK = '代理演示·工具'  # PX1b：终端里不读代理变量的原始 TCP（python socket）+ curl -sk https
+PROXY_HTTPS_MARK = '代理演示·HTTPS'  # PX1b：webapi_http 访问自签 HTTPS 目标 /api/health（证据 tls_warning）
+# 原始 TCP：python3 -I 原始 socket（不读代理变量，经 proxychains）连 inventory.lab.example:80 发一行非 HTTP 字节，打印回包首行。
+RAW_TCP_COMMAND = ("python3 -I -c 'import socket; s=socket.create_connection((\"" + LAB_DOMAIN + "\",80),timeout=15); "
+                   "s.sendall(b\"PING demo\\r\\n\\r\\n\"); "
+                   "print(\"RAW_TCP_REPLY \"+s.recv(200).decode(\"latin-1\").splitlines()[0])'")
+TOOLS_CURL_COMMAND = f"curl -sk --max-time 15 {LAB_HTTPS_ORIGIN}/api/health"
+
+
+def script_proxy_tools(conv):
+    results = conv.of('bash')
+    if not results:
+        return {'text': f'{PROXY_TOOLS_MARK}：终端里先用不读代理变量的原始 socket 访问 {LAB_DOMAIN}:80，再用 curl 访问自签 HTTPS。',
+                'calls': [('bash', {'command': RAW_TCP_COMMAND}), ('bash', {'command': TOOLS_CURL_COMMAND})]}
+    lines = [f'{PROXY_TOOLS_MARK}结束：']
+    for result in results:
+        command = (result['args'] or {}).get('command', '?')
+        lines.append(f'- 命令 {command[:80]}…：{(result["raw"] or "（无输出）")[:240]}')
+    return {'text': '\n'.join(lines)}
+
+
+def script_proxy_https(conv, origins):
+    origin = next((o for o in origins if o.startswith('https://')), None)
+    if origin is None:
+        return {'text': f'{PROXY_HTTPS_MARK}：授权范围内没有 https origin，不发送。'}
+    results = conv.of('webapi_http')
+    if not results:
+        return {'text': f'{PROXY_HTTPS_MARK}：对 {origin} 发一次 GET /api/health（自签证书）。',
+                'calls': [http_call(origin, 'GET', '/api/health')]}
+    raw = results[-1]['raw'] or ''
+    return {'text': f'{PROXY_HTTPS_MARK}结束：' + raw[:300]}
 
 
 def script_proxy_single(conv, origin):
@@ -720,7 +778,7 @@ def proxy_followup(conv):
         if message.get('role') != 'user':
             continue
         text = content_text(message.get('content'))
-        found = next((m for m in (PROXY_SINGLE_MARK, PROXY_TERMINAL_MARK) if m in text), None)
+        found = next((m for m in (PROXY_SINGLE_MARK, PROXY_TERMINAL_MARK, PROXY_TOOLS_MARK, PROXY_HTTPS_MARK) if m in text), None)
         if found:
             index, mark = position, found
     first = next((i for i, m in enumerate(conv.messages) if m.get('role') == 'user'), -1)
@@ -921,6 +979,10 @@ def script_research(conv):
         return script_proxy_single(scoped, origin)
     if mark == PROXY_TERMINAL_MARK:
         return script_egress(scoped, origin)
+    if mark == PROXY_TOOLS_MARK:
+        return script_proxy_tools(scoped)
+    if mark == PROXY_HTTPS_MARK:
+        return script_proxy_https(scoped, origins)
     if PROXY_SINGLE_MARK in conv.first_user:
         return script_proxy_single(conv, origin)
     if AUTHZ_MARK in conv.first_user:
@@ -1374,7 +1436,7 @@ def cmd_up(args):
     live = {name: pid for name, pid in load_pids().items() if isinstance(pid, int) and pid_alive(pid)}
     if live:
         sys.exit(f'演示环境已有进程在运行：{live}；先执行 down')
-    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
+    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
     if busy:
         sys.exit(f'端口已被占用：{busy}')
     dsn, pg_env = demo_database_url()
@@ -1385,6 +1447,7 @@ def cmd_up(args):
     write_database_url_file(dsn)
     log(f'演示库 {DEMO_DATABASE} 已重建（{pg_env["PGUSER"]}@{pg_env["PGHOST"]}:{pg_env["PGPORT"]}）')
     FIX_FLAG.unlink(missing_ok=True)
+    ensure_tls_cert()
     state = DEMO / ('state-' + time.strftime('%Y%m%d-%H%M%S'))
     script = str(Path(__file__).resolve())
     pids = {'state_dir': str(state), 'hub_binary': str(hub), 'database': DEMO_DATABASE}
@@ -1392,7 +1455,7 @@ def cmd_up(args):
     pids['model'] = spawn([sys.executable, '-I', script, '_model'], 'model.log')
     spawn_proxies(pids)
     PIDS_FILE.write_text(json.dumps(pids, indent=2))
-    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(MODEL_PORT)
+    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(TLS_TARGET_PORT) and port_open(MODEL_PORT)
                     and all(port_open(p) for p in PROXY_PORTS.values()), 10):
         cmd_down(None)
         sys.exit('模拟目标、模拟模型或演示代理未能启动，见 var/demo/target.log、model.log、proxy-*.log')
@@ -1449,7 +1512,7 @@ def cmd_down(_args):
     pids = load_pids()
     for name in ('hub', 'model', 'target', *PROXY_PORTS):
         stop_process(name, pids.get(name))
-    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
+    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
     PIDS_FILE.unlink(missing_ok=True)
     FIX_FLAG.unlink(missing_ok=True)
     log('端口已全部释放' if not busy else f'仍在监听的端口：{busy}（不属于本脚本记录的进程？）')
@@ -1490,7 +1553,7 @@ def cmd_status(_args):
     for name in ('target', 'model', 'hub', *PROXY_PORTS):
         pid = pids.get(name)
         log(f'{name:12} pid={pid} alive={bool(isinstance(pid, int) and pid_alive(pid))}')
-    for name, port in (('target', TARGET_PORT), ('model', MODEL_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
+    for name, port in (('target', TARGET_PORT), ('target_tls', TLS_TARGET_PORT), ('model', MODEL_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
         log(f'{name:12} port {port} listening={port_open(port)}')
     log(f'fixed mode={FIX_FLAG.exists()}  state={pids.get("state_dir")}  database={pids.get("database")}')
     if port_open(HUB_PORT) and KEY_FILE.exists():
@@ -2065,6 +2128,19 @@ def turn_ended_events(session_id):
     return [d['event']['turnEnded'] or {} for d in events if 'turnEnded' in d.get('event', {})]
 
 
+def tool_results(session_id):
+    """会话内全部工具结果（按事件顺序）：[{name, text, is_error}]。"""
+    events = rpc('cyber.rpc.chat.SessionService/ListEvents', {'sessionId': session_id, 'limit': 1000}).get('events', [])
+    out = []
+    for d in events:
+        result = d.get('event', {}).get('toolResult')
+        if result is None:
+            continue
+        text = ''.join(p.get('text', {}).get('text', '') for p in result.get('output', []))
+        out.append({'name': result.get('name', ''), 'text': text, 'is_error': bool(result.get('isError'))})
+    return out
+
+
 def research_message(task):
     return '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
                       'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']], '',
@@ -2125,7 +2201,7 @@ def cmd_proxy_demo(_args):
         task = api('PUT', f'/api/webapi/tasks/{task_id}', {
             'known_info': f'虚构域名靶场 {LAB_ORIGIN}（演示库存 API，全部为测试数据），本机无法解析，只能经演示代理到达。',
             'objective': '经出口代理摸底公开接口，找出鉴权、错误处理与输入限制方面的问题。',
-            'authorization': {'confirmed': True, 'origins': [LAB_ORIGIN]},
+            'authorization': {'confirmed': True, 'origins': [LAB_ORIGIN, LAB_HTTPS_ORIGIN]},
             'egress_proxy': {'mode': 'proxy', 'proxy_id': socks['id']}})['task']
         policy = api('PUT', f'/api/webapi/tasks/{task_id}/policy', {'scope': 'origins', 'approval': 'off'})['policy']
         log(f'[任务·代理] task={task_id} origins={task["origins"]} 出口={egress_effective_text(task)} '
@@ -2167,6 +2243,49 @@ def cmd_proxy_demo(_args):
               '；'.join(f'{f.get("decision")}/{proxy_label(f.get("egress_proxy"))}' for f in outside) or '无记录',
               outside and all(f.get('decision') == 'denied' and not f.get('egress_proxy') for f in outside))
 
+        # g. 终端工具全部经出口（PX1b）：不读代理变量的原始 TCP + curl -sk 自签 HTTPS（仍走 演示 HTTP）
+        settings = api('GET', '/api/webapi/settings/egress')
+        log(f'[终端工具] tool_wrapper={settings.get("tool_wrapper")}')
+        before_flows = {f['id'] for f in flows}
+        run, ended = follow_up(session_id, f'{PROXY_TOOLS_MARK}：终端里用不读代理变量的原始 socket 访问靶场 80 端口，再 curl 自签 HTTPS。',
+                               3, '终端工具·经 HTTP')
+        tool_outputs = [r for r in tool_results(session_id) if r['name'] == 'bash'][-2:]
+        for output in tool_outputs:
+            log(f'- bash 输出：{output["text"][:200]!r}')
+        flows = wait_for(lambda: (lambda fs: fs if any(f.get('method') == 'CONNECT' and f.get('completed_at') for f in fs) else None)(
+            [f for f in list_all(f'/api/webapi/tasks/{task_id}/egress') if f['id'] not in before_flows]), 15, 0.5) or \
+            [f for f in list_all(f'/api/webapi/tasks/{task_id}/egress') if f['id'] not in before_flows]
+        log(f'[终端工具·经 HTTP] 新出口记录 {len(flows)} 条：')
+        for flow in flows:
+            log(f'- decision={flow.get("decision")} method={flow.get("method")} url={flow.get("url")} sent={flow.get("sent")} '
+                f'http_status={flow.get("http_status", "-")} egress_proxy={proxy_label(flow.get("egress_proxy"))} error={flow.get("error") or "-"}')
+        raw_flows = [f for f in flows if f.get('method') == 'CONNECT' and f.get('url') == f'tcp://{LAB_DOMAIN}:80']
+        https_flows = [f for f in flows if (f.get('url') or '').startswith(LAB_HTTPS_ORIGIN + '/')]
+        outputs = ' '.join(o['text'] for o in tool_outputs)
+        check('g 原始 TCP 经代理成功（CONNECT 记录带标注）', f'回包 RAW_TCP_REPLY；CONNECT tcp://{LAB_DOMAIN}:80 allowed/sent=true 标注 {http_proxy["name"]}',
+              f'输出含回包={"RAW_TCP_REPLY" in outputs}；' + ('；'.join(f'{f.get("decision")}/sent={f.get("sent")}/{proxy_label(f.get("egress_proxy"))}' for f in raw_flows) or '无 CONNECT 记录'),
+              'RAW_TCP_REPLY' in outputs and raw_flows and all(f.get('decision') == 'allowed' and f.get('sent') is True
+                                                              and (f.get('egress_proxy') or {}).get('name') == http_proxy['name'] for f in raw_flows))
+        check('g curl -sk 自签 HTTPS 经代理', f'输出含 demo-inventory；记录 allowed/200 标注 {http_proxy["name"]}',
+              f'输出含={"demo-inventory" in outputs}；' + ('；'.join(f'{f.get("decision")}/{f.get("http_status")}/{proxy_label(f.get("egress_proxy"))}' for f in https_flows) or '无记录'),
+              'demo-inventory' in outputs and https_flows and all(f.get('decision') == 'allowed' and f.get('http_status') == 200
+                                                                 and (f.get('egress_proxy') or {}).get('name') == http_proxy['name'] for f in https_flows)
+              and run['stop_reason'] == 'completed')
+
+        # h. 路径 A 访问自签 HTTPS：照常发送，证据 tls_warning=tls_unknown_authority
+        before_evidence = {e['evidence_id'] for e in list_all(f'/api/webapi/tasks/{task_id}/evidence')}
+        run, ended = follow_up(session_id, f'{PROXY_HTTPS_MARK}：webapi_http 访问自签 HTTPS 的 /api/health。', 4, 'HTTPS 自签·经 HTTP')
+        fresh = [e for e in list_all(f'/api/webapi/tasks/{task_id}/evidence') if e['evidence_id'] not in before_evidence]
+        for item in fresh:
+            log(f'- {item["method"]} {item["url"]} status={item["status"]}/{item.get("http_status", "-")} '
+                f'egress_proxy={proxy_label(item.get("egress_proxy"))} tls_warning={item.get("tls_warning")}')
+        https_results = [r for r in tool_results(session_id) if r['name'] == 'webapi_http'][-1:]
+        note_ok = bool(https_results) and https_results[0]['text'].startswith('注意：目标证书未通过校验')
+        check('h webapi_http 自签 HTTPS 成功并标注', 'completed/200、tls_warning=tls_unknown_authority、工具结果首行提示',
+              '；'.join(f'{i["status"]}/{i.get("http_status")}/{(i.get("tls_warning") or {}).get("category")}' for i in fresh) + f'；首行提示={note_ok}',
+              len(fresh) == 1 and fresh[0]['status'] == 'completed' and fresh[0].get('http_status') == 200
+              and (fresh[0].get('tls_warning') or {}).get('category') == 'tls_unknown_authority' and note_ok)
+
         # d. 对照：全局默认设为 演示 SOCKS5，任务显式直连（任务覆盖全局）
         setting = api('PUT', '/api/webapi/settings/egress', {'default_proxy_id': socks['id']})
         log(f'[全局默认] 设为 {proxy_label(setting.get("proxy"))}（演示任务级“直连”覆盖全局）')
@@ -2195,7 +2314,7 @@ def cmd_proxy_demo(_args):
         cmd_proxy(argparse.Namespace(mode='off'))
         try:
             started = time.time()
-            run, ended = follow_up(session_id, f'{PROXY_SINGLE_MARK}：代理宕机后再发一次最小请求。', 3, '代理宕机')
+            run, ended = follow_up(session_id, f'{PROXY_SINGLE_MARK}：代理宕机后再发一次最小请求。', 5, '代理宕机')
             elapsed = time.time() - started
         finally:
             cmd_proxy(argparse.Namespace(mode='on'))
@@ -2502,10 +2621,10 @@ def run_subagent_demo(args):
 def main():
     parser = argparse.ArgumentParser(
         description='wscyber 本地演示环境（测试数据）', formatter_class=argparse.RawDescriptionHelpFormatter,
-        epilog=(f'端口：模拟目标 {TARGET_PORT}、模拟模型 {MODEL_PORT}、Hub {HUB_PORT}、'
+        epilog=(f'端口：模拟目标 {TARGET_PORT}（自签 HTTPS {TLS_TARGET_PORT}）、模拟模型 {MODEL_PORT}、Hub {HUB_PORT}、'
                 f'演示代理 SOCKS5 {PROXY_SOCKS_PORT} / HTTP CONNECT {PROXY_HTTP_PORT}。\n'
                 f'演示代理账号 {DEMO_PROXY_USER} / {DEMO_PROXY_PASS}（演示用，非秘密），只放行 {LAB_DOMAIN}'
-                f'（→ {HOST}:{TARGET_PORT}），日志 var/demo/proxy.log。'))
+                f'（443 → {HOST}:{TLS_TARGET_PORT}，其它端口 → {HOST}:{TARGET_PORT}），日志 var/demo/proxy.log。'))
     sub = parser.add_subparsers(dest='command', required=True)
     up = sub.add_parser('up')
     up.add_argument('--hub', help='Hub 二进制（默认 var/demo/wscyber-hub，否则 var/wscyber-hub）')

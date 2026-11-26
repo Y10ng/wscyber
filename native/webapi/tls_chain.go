@@ -22,8 +22,10 @@ import (
 //   - 信任锚只来自 roots（nil = 本机系统根库），补取的证书只作 untrusted intermediates；
 //   - 域名取自拨号地址（不是 SNI：IP 目标不发 SNI），有效期、serverAuth 用途、签名链由 x509.Verify 校验；
 //   - 握手签名（CertificateVerify 等）仍由 tls 包用叶证书公钥校验。
-// 只在首次校验为 UnknownAuthorityError 时才补取；补链走完仍不可信返回 tls_certificate，补链未完成
-// （预算耗尽/单次超时/上层截止）返回 tlsChainIncompleteError（tls_chain_incomplete）；都不重试目标请求。
+// 只在首次校验为 UnknownAuthorityError 时才补取；verify 本身仍是严格结果：补链走完仍不可信返回证书错误，
+// 补链未完成（预算耗尽/单次超时/上层截止）返回 tlsChainIncompleteError。dialTLSAt 按 PX1b 放宽：证书错误
+// 与“补链未完成但握手上下文仍有效”都继续握手并标注 tls_warning（tls_warning.go）；上层已截止/取消时
+// 仍按 tls_chain_incomplete / context_canceled 失败。都不重试目标请求。
 // 每次实际出网的补取登记 tls.aia_fetch 审计（见 tls_trace.go）。
 
 // 时间预算（directClient.Timeout = httpTimeout = 30s，覆盖拨号到读完响应体）：
@@ -92,10 +94,20 @@ func (v *tlsChainVerifier) dialTLSAt(ctx context.Context, network, addr, host st
 	}
 	conn := tls.Client(raw, &tls.Config{
 		ServerName: host,
-		// 内建校验无法加入补取的中间证书；校验由下面的 VerifyConnection 完整执行，失败即中止握手。
+		// 内建校验无法加入补取的中间证书；校验由下面的 VerifyConnection 完整执行（含 AIA 补链）。
+		// PX1b 放宽：证书不受信/过期/主机名不符时不中止握手，问题记进本次发送的 trace（证据 tls_warning）。
 		InsecureSkipVerify: true,
 		VerifyConnection: func(cs tls.ConnectionState) error {
-			return v.verify(ctx, host, cs.PeerCertificates)
+			warning, err := lenientVerify(ctx, v.verify(ctx, host, cs.PeerCertificates), cs.PeerCertificates)
+			if err != nil {
+				return err
+			}
+			if warning != nil {
+				trace := tlsTraceFrom(ctx)
+				trace.setPhase(aiaFinished) // 补链未完成但已按不校验继续：之后的超时不再归为补链未完成
+				trace.setWarning(warning)
+			}
+			return nil
 		},
 	})
 	if err := conn.HandshakeContext(ctx); err != nil {

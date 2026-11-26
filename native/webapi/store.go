@@ -56,7 +56,7 @@ type requestModel struct {
 func SchemaModule() webservice.SchemaModule {
 	return webservice.SchemaModule{
 		Name:   "webapi",
-		Models: []any{(*taskModel)(nil), (*requestModel)(nil), (*findingModel)(nil), (*findingRevisionModel)(nil), (*verificationModel)(nil), (*verificationResultModel)(nil), (*reportModel)(nil), (*reportDraftModel)(nil), (*retestModel)(nil), (*retestResultModel)(nil), (*taskPolicyModel)(nil), (*taskPolicyEventModel)(nil), (*assetModel)(nil), (*assetCredentialModel)(nil), (*assetTaskModel)(nil), (*assetScheduleModel)(nil), (*scheduleRunModel)(nil), (*scheduleOptionsModel)(nil), (*scheduleRunFollowupModel)(nil), (*scheduleFollowupModel)(nil), (*assetVulnModel)(nil), (*assetVulnMemberModel)(nil), (*egressFlowModel)(nil), (*notifySettingsModel)(nil), (*notificationModel)(nil), (*auditEventModel)(nil), (*vulnTriageModel)(nil), (*vulnSLAModel)(nil), (*boardEndpointModel)(nil), (*boardIngestModel)(nil), (*boardFactModel)(nil), (*boardOracleModel)(nil), (*boardOracleEventModel)(nil), (*taskScenarioModel)(nil), (*assetScenarioModel)(nil), (*taskExploreModel)(nil), (*assetExploreModel)(nil), (*replayModel)(nil), (*subagentReservationModel)(nil), (*taskSubsessionModel)(nil), (*subsessionUsageModel)(nil), (*authzCompareModel)(nil), (*notifyOpsSettingsModel)(nil), (*notificationOpsModel)(nil), (*approvalModel)(nil), (*notifyRegistrationModel)(nil), (*evalUsageModel)(nil), (*proxyModel)(nil), (*egressSettingsModel)(nil), (*assetEgressModel)(nil), (*taskEgressModel)(nil), (*recordEgressProxyModel)(nil)},
+		Models: []any{(*taskModel)(nil), (*requestModel)(nil), (*findingModel)(nil), (*findingRevisionModel)(nil), (*verificationModel)(nil), (*verificationResultModel)(nil), (*reportModel)(nil), (*reportDraftModel)(nil), (*retestModel)(nil), (*retestResultModel)(nil), (*taskPolicyModel)(nil), (*taskPolicyEventModel)(nil), (*assetModel)(nil), (*assetCredentialModel)(nil), (*assetTaskModel)(nil), (*assetScheduleModel)(nil), (*scheduleRunModel)(nil), (*scheduleOptionsModel)(nil), (*scheduleRunFollowupModel)(nil), (*scheduleFollowupModel)(nil), (*assetVulnModel)(nil), (*assetVulnMemberModel)(nil), (*egressFlowModel)(nil), (*notifySettingsModel)(nil), (*notificationModel)(nil), (*auditEventModel)(nil), (*vulnTriageModel)(nil), (*vulnSLAModel)(nil), (*boardEndpointModel)(nil), (*boardIngestModel)(nil), (*boardFactModel)(nil), (*boardOracleModel)(nil), (*boardOracleEventModel)(nil), (*taskScenarioModel)(nil), (*assetScenarioModel)(nil), (*taskExploreModel)(nil), (*assetExploreModel)(nil), (*replayModel)(nil), (*subagentReservationModel)(nil), (*taskSubsessionModel)(nil), (*subsessionUsageModel)(nil), (*authzCompareModel)(nil), (*notifyOpsSettingsModel)(nil), (*notificationOpsModel)(nil), (*approvalModel)(nil), (*notifyRegistrationModel)(nil), (*evalUsageModel)(nil), (*proxyModel)(nil), (*egressSettingsModel)(nil), (*assetEgressModel)(nil), (*taskEgressModel)(nil), (*recordEgressProxyModel)(nil), (*recordTLSWarningModel)(nil)},
 		Tables: map[string][]string{
 			"webapi_tasks":                  {"id", "known_info", "objective", "origins_json", "initial_session_id", "created_at"},
 			"webapi_requests":               {"id", "task_id", "session_id", "turn_id", "call_id", "fingerprint", "method", "url", "status", "reason", "sent", "status_code", "preview", "preview_truncated", "capture_truncated", "flow_pb", "created_at", "completed_at"},
@@ -110,6 +110,7 @@ func SchemaModule() webservice.SchemaModule {
 			"webapi_asset_egress":           {"asset_id", "mode", "proxy_id", "updated_at"},
 			"webapi_task_egress":            {"task_id", "mode", "proxy_id", "updated_at"},
 			"webapi_record_egress_proxy":    {"record_kind", "record_id", "task_id", "proxy_id", "proxy_name", "proxy_type", "created_at"},
+			"webapi_record_tls_warning":     {"record_id", "task_id", "category", "subject", "issuer", "not_after", "created_at"},
 		},
 		Indexes: []webservice.SchemaIndex{
 			{Model: (*requestModel)(nil), Name: "webapi_requests_call", Columns: []string{"task_id", "turn_id", "call_id"}, Unique: true},
@@ -163,6 +164,7 @@ func SchemaModule() webservice.SchemaModule {
 			{Model: (*assetEgressModel)(nil), Name: "webapi_asset_egress_proxy", Columns: []string{"proxy_id"}},
 			{Model: (*taskEgressModel)(nil), Name: "webapi_task_egress_proxy", Columns: []string{"proxy_id"}},
 			{Model: (*recordEgressProxyModel)(nil), Name: "webapi_record_egress_proxy_task", Columns: []string{"task_id"}},
+			{Model: (*recordTLSWarningModel)(nil), Name: "webapi_record_tls_warning_task", Columns: []string{"task_id"}},
 		},
 	}
 }

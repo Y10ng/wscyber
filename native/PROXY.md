@@ -7,7 +7,7 @@
 | 路径 | 覆盖的流量 | 现在怎么连 | 接代理的位置 |
 |---|---|---|---|
 | A. Hub 进程直发 | `webapi_http` 工具（研究/验证/复测/子 Agent）、`webapi_authz_compare` 越权对比、漏洞卡一键重放 | 全部经 `requestRecorder.send` → `directClient`（`directDialer` + `tls_chain.go` 自定义握手） | 只换**拨号**：`DialContext`/`dialTLSAt` 里把 `net.Dialer` 换成代理拨号器；TLS 握手、证书严格校验、AIA 补链、截取、存证都不变 |
-| B. 全工具出口 MITM 代理（B2） | 终端（bash/tmux 里的 curl、python 等读代理变量的程序）、浏览器 playwright、爬虫 katana | 工具 → 本机 ProxyHub（鉴权、按任务策略放行、记录）→ 上游直连 | 只换 ProxyHub 的**上游拨号**：上游 `State.SetProxyURL`/按租约 dial 已支持 socks/http 代理且按连接生效 |
+| B. 全工具出口 MITM 代理（B2） | 终端（bash/tmux 里的全部动态链接程序：读代理变量的 curl 等直接用代理；nc、`/dev/tcp`、python socket 等经 proxychains 注入，PX1b）、浏览器 playwright、爬虫 katana | 工具 → 本机 ProxyHub（鉴权、按任务策略放行、记录）→ 上游直连 | 只换 ProxyHub 的**上游拨号**：上游 `State.SetProxyURL`/按租约 dial 已支持 socks/http 代理且按连接生效 |
 
 不经过这两条路的出网**不走代理**：模型 API（`modeltransport` 固定直连模型网关）、企业微信推送、AIA 证书补链（公网 CA 地址）。理由：这些是平台自己的出网，不是对测试目标的访问，混进目标代理既无必要又会让模型/推送依赖跳板可用性。
 
@@ -46,14 +46,17 @@
 - **失败分类**（`httpFailureReason` 新增固定类别，不含底层错误原文/口令）：`proxy_connect_failed`（连不上代理）、`proxy_auth_failed`（代理认证失败）、`proxy_target_refused`（代理拒绝或连不上目标）、`proxy_timeout`。这几类发生在**目标请求字节发出之前**，记为“未发送”（`sent=false`，不是 `unknown`），因此**不会触发未决 HTTP 保护**卡住模型下一步；模型拿到的工具结果写明“经代理连接失败，请求未发送”。
 - **范围检查不变**：origins / 测试策略按**目标 URL** 判断，与是否走代理无关；B2 代理照旧在连上游前做放行/拒绝。
 - **DNS**：`socks5` / `socks4a` / `http(s)` CONNECT 由代理端解析目标域名（满足“本机解析不了靶场内网域名”）；`socks4` 协议本身只能传 IP，需本机解析——界面选 socks4 时提示。IPv6 目标经 socks4 不支持，如实报错。
-- **TLS**：代理只是 TCP 隧道，平台到目标的 TLS 端到端不变：证书严格校验、AIA 补链照旧；`https` / `socks5_tls` 指“到代理这一段”再套 TLS（校验代理证书，系统根库）。
+- **TLS**：代理只是 TCP 隧道，平台到目标的 TLS 端到端不变：按系统根库校验、AIA 补链照旧；校验不通过（自签/不受信/过期/主机名不符）时**照常发送并在证据上标注 `tls_warning`**（PX1b，见 `native/RUNNING.md` §6）；`https` / `socks5_tls` 指“到代理这一段”再套 TLS（校验代理证书，系统根库，不放宽）。
 - **明文 HTTP 目标**：一律经代理建隧道（HTTP 代理用 CONNECT）后原样发请求，保证存证的请求字节就是实际发出的字节。少数 HTTP 代理禁止对非 443 端口 CONNECT——由“测试连通”提前暴露。
 - **证据标注**：每条 `webapi_http`/越权对比/重放记录和每条出口流量记录带 `egress_proxy`（代理档 id+名称快照，“直连”为空），流量详情、证据详情显示“经代理：靶场跳板（socks5）”。不记口令。
 - **超时预算**：沿用现有 30s 总预算；连代理+握手计入原拨号预算（10s）。
 - **测试连通**：代理档上“测试”按钮：填一个目标 URL（默认取当前资产/任务的第一个 origin），经该代理发一次 `GET`（不跟随跳转、只读 4KiB），返回分阶段结果：连代理 / 代理认证 / 代理连目标 / TLS / HTTP 状态 + 耗时。人工动作，登记审计，不进任务证据。
 
 ## 4. 已知边界（如实）
-- 终端里**不读代理变量**的程序（`nmap`、`nc`、原始 socket、DNS 查询工具等）不会走代理——这与 B2 现有限制一致；目标只能经代理到达时，它们就是连不上（不会绕到别处）。需要时后续可考虑在终端注入 proxychains 类包装，本期不做。
+- **终端工具全部经 ProxyHub（PX1b）**：每个终端进程（bash 与 tmux 共用）在注入代理变量的同一时机、同一令牌下再注入 `LD_PRELOAD=<libproxychains>`、`PROXYCHAINS_CONF_FILE=<本令牌配置>`、`PROXYCHAINS_QUIET_MODE=1`。配置在 `--state-dir/egress-tools/`（目录 0700、文件 0600），令牌释放（进程结束）时删除；内容 `strict_chain`、`proxy_dns`、`remote_dns_subnet 224`、`tcp_read_time_out 30000`/`tcp_connect_time_out 10000`、`localnet 127.0.0.1:<ProxyHub 端口>/255.255.255.255`（**只排除 ProxyHub 自身端口**：读代理变量的 curl 等连 ProxyHub 时直连，不会二次 CONNECT；其它 127.0.0.1 目标照样经 ProxyHub 授权与记录）、`[ProxyList] http 127.0.0.1 <端口> <令牌>`（用户名＝令牌，与代理 URL 的 userinfo 一致，无口令段）。于是 `nc`、`bash /dev/tcp`、python/ruby 原始 socket、mysql/redis/ssh 客户端、`nmap -sT` 等动态链接程序的 TCP 连接与域名解析也经 ProxyHub → 按任务出口生效值直连或经上游代理，scope 照旧（CONNECT 按 host:port 与授权 origin 比较，见 `native/POLICY.md` B2），不新增规则。注入点：overlay 后的上游 `core/tool.EgressEnvironment`（`native/patches/cyber/core/tool/egress.go`，只加一个追加变量钩子；上游 `egress.Endpoint` 只能返回代理地址与 CA，无法按进程加变量）。
+- **原始 TCP 的记录**：CONNECT 隧道里非 HTTP、非 TLS 的连接（上游原样直通）写一条出口记录 `method=CONNECT`、`url=tcp://host:port`，建立即 `sent=true`，连接关闭后补 `request_bytes`（客户端→目标）/`response_bytes` 与 `completed_at`；`egress_proxy` 标注照 §6.4。隧道里是 TLS（MITM 解密）或明文 HTTP（如 `/dev/tcp` 上手写 GET）时照旧记内层请求，不另记 CONNECT。隧道上游拨号失败（含代理阶段）记一条 `CONNECT`、`sent=false`、`error` 为固定类别（代理阶段同 §6.5，直连为“未建立隧道：连接目标失败（…）”）。授权拒绝照现有 denied 写法（`url` 为 host:port）。只记字节数，不存隧道载荷；Hub 在隧道中途退出时记录停在“建立时”（无字节数/完成时间）。
+- **proxychains 覆盖不到的**：静态链接程序（多数 Go 工具，但它们通常读 `HTTP(S)_PROXY`）、setuid 程序（动态链接器忽略 `LD_PRELOAD`）、原始套接字（`nmap` SYN/ICMP 扫描、`ping`、`traceroute`）、UDP（含直接发 UDP 的 DNS 查询工具 `dig`/`nslookup`）。这些程序在“只能经代理到达”的目标上就是连不通，不会绕到别处；它们直连可达的目标不经授权检查、不留记录（同 B2 “非系统级隔离”）。进程也可以主动 `unset LD_PRELOAD`。
+- **部署前提**：需安装 `proxychains4`（Debian/Ubuntu 包 `proxychains4`/`libproxychains4`，提供 `libproxychains.so.4`）。库不存在时只注入原有代理变量，Hub 启动时日志一行告警，`GET /api/webapi/settings/egress` 返回 `tool_wrapper.available=false`（前端据此提示“终端里不读代理变量的工具不会走出口”）。见 `native/RUNNING.md`。
 - 不支持 UDP、不做代理链（多级跳板）、不做订阅/节点池（上游 clash 等协议能力不暴露）。
 - 模型网关、企业微信推送、AIA 补链不走目标代理（见 §1）；若平台自身需要代理出公网，另行设计。
 
@@ -92,7 +95,7 @@
 
 ### 6.2 全局默认
 
-- `GET /api/webapi/settings/egress` → `{default_proxy_id: id|null, mode: "direct"|"proxy", proxy: {id,name,type}|null, updated_at: ts|null}`。
+- `GET /api/webapi/settings/egress` → `{default_proxy_id: id|null, mode: "direct"|"proxy", proxy: {id,name,type}|null, updated_at: ts|null, tool_wrapper: {available: bool}}`（PUT 响应同形）。`tool_wrapper.available`：本机是否有 libproxychains（终端不读代理变量的工具能否走出口，§4）。
 - `PUT /api/webapi/settings/egress` body 只含一个字段 `{"default_proxy_id": id|null}`（null/""＝直连）；未知 id 400，多余字段 400。
 
 ### 6.3 资产/任务出口设置
@@ -114,6 +117,8 @@
 - `GET /api/webapi/tasks/{id}/evidence` 每项、`GET …/evidence/{evidence_id}` 的 `metadata` 与顶层：`egress_proxy: {id,name,type} | null`（经代理发送才有；名称/类型是发送时快照）。直连不写旁表。
 - `GET /api/webapi/tasks/{id}/egress` 每项、`GET …/egress/{flow_id}` 顶层：`egress_proxy: {id,name,type} | null`。只标注实际经代理拨号建立的记录；拒绝（denied）与直连为 null。
 - 越权对比变体、一键重放的证据与 `webapi_http` 同规则。
+- **证书标注（PX1b）**：同上两个证据接口的每项/`metadata` 与详情顶层另有 `tls_warning: {category, subject, issuer, not_after} | null`（旁表 `webapi_record_tls_warning`，迁移 0005）。`category` = `tls_unknown_authority`（不受信签发者/自签/AIA 补链后仍不受信或未补完）| `tls_expired`（过期或未生效）| `tls_hostname_mismatch` | `tls_other`（如用途不符）；`subject`/`issuer` 为叶证书 DN（≤200 字符），`not_after` RFC3339。`webapi_http` 工具结果在证据 JSON 前加一行 `注意：目标证书未通过校验（<类别中文>），已按不校验继续发送`；越权对比结果表前同样一行，变体项带 `tls_warning`。
+- 出口流量的原始 TCP 记录（`method=CONNECT`、`url=tcp://host:port`）见 §4。
 
 ### 6.5 失败类别（发送前、未发送）
 
@@ -140,10 +145,10 @@
 | `proxy_connect` | 到代理的 TCP（含到 https/socks5_tls 代理的 TLS，失败归在本阶段） | 有 |
 | `proxy_auth` | 认证结果 | null（与连目标为同一次握手，耗时计入 target_connect） |
 | `target_connect` | 代理建立到目标的隧道 | 有（认证+连目标合计） |
-| `tls` | 仅 https 目标，按系统根库严格校验 | 有 |
+| `tls` | 仅 https 目标，按系统根库校验；证书不受信/过期/主机名不符时**照常继续**（`ok=true`，`reason` 为 `<类别>：目标证书未通过校验（<类别中文>），已继续`，类别同 §6.4 `tls_warning`），只有握手本身失败才 `ok=false` | 有 |
 | `http` | 发出 GET、读到响应头 | 有 |
 
-`ok` 仅当走到 `http` 且成功；`status_code` 为目标 HTTP 状态（未走到为 null）；`reason` 为固定类别文案（`tls_certificate`/`tls_timeout`/`tls_failed`/`http_failed`/`http_timeout` 或上表类别）。
+`ok` 仅当走到 `http` 且成功；`status_code` 为目标 HTTP 状态（未走到为 null）；`reason` 为固定类别文案（`tls_timeout`/`tls_failed`/`http_failed`/`http_timeout` 或上表类别；tls 阶段成功但证书未通过校验时为上面的“已继续”文案）。
 
 ### 6.7 审计
 

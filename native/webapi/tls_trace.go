@@ -21,8 +21,27 @@ type tlsSendTrace struct {
 	parent            context.Context
 	record            func(entry auditEntry, at time.Time) // nil = 不登记
 
-	mu    sync.Mutex
-	phase aiaPhase
+	mu      sync.Mutex
+	phase   aiaPhase
+	warning *TLSWarning // 证书未通过校验但已继续握手（PX1b）
+}
+
+func (t *tlsSendTrace) setWarning(warning *TLSWarning) {
+	if t == nil || warning == nil {
+		return
+	}
+	t.mu.Lock()
+	t.warning = warning
+	t.mu.Unlock()
+}
+
+func (t *tlsSendTrace) tlsWarning() *TLSWarning {
+	if t == nil {
+		return nil
+	}
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.warning
 }
 
 type aiaPhase int

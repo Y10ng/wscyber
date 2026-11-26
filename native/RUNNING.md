@@ -89,28 +89,37 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 - `selftest [--chain]`：经 Hub API 跑一遍研究，加 `--chain` 时再跑验证、报告和两次复测，只输出数量和状态。
 - `approval-demo`：经 Hub API 跑“审批演示”剧本（模拟模型并行发一条测试 DELETE 与一条命中高危规则的无害命令），一轮全部批准、一轮全部拒绝，输出审批与请求状态。页面上首条目标文本含“审批演示”即触发同一剧本。
 - 模拟模型按首条消息识别会话类型（研究/独立验证/报告/复测，复测首行须含“复测”），在原生 3 回合上限内推进：同一阶段的工具调用并行发出。不读写 `var/preview`，不连接真实模型。
-- **演示出口代理（PX2）**：`up` 同时启动两个本机代理——SOCKS5 `127.0.0.1:18082`（RFC 1929 口令认证，支持域名型 CONNECT）与 HTTP CONNECT `127.0.0.1:18083`（`Proxy-Authorization: Basic`，错凭据 407），账号 `demo` / `demo-proxy-pass`（脚本常量，演示用，非秘密）。两者只认虚构域名 `inventory.lab.example`（任意端口映射到模拟目标 18080），其它目标拒绝（SOCKS5 应答 0x02、HTTP 403）；只做 CONNECT 隧道。该域名本机无法解析，**只有经演示代理才能到达**——页面上新建任务 origin 填 `http://inventory.lab.example`、出口选演示代理即可演示。每个连接在 `var/demo/proxy.log` 记一行（时间、类型、目标、认证结果、放行/拒绝，不记口令），进程输出在 `var/demo/proxy-{socks5,http}.log`；`status` 显示两者 pid/端口，`down` 一起停止。
+- **演示出口代理（PX2）**：`up` 同时启动两个本机代理——SOCKS5 `127.0.0.1:18082`（RFC 1929 口令认证，支持域名型 CONNECT）与 HTTP CONNECT `127.0.0.1:18083`（`Proxy-Authorization: Basic`，错凭据 407），账号 `demo` / `demo-proxy-pass`（脚本常量，演示用，非秘密）。两者只认虚构域名 `inventory.lab.example`（443 映射到自签 HTTPS 演示目标 `127.0.0.1:18443`——与 18080 同内容，证书由 `up` 首次运行时用 `openssl` 生成到 `var/demo/tls-target.{crt,key}`，CN/SAN=inventory.lab.example，不注入任何信任根；其它端口映射到模拟目标 18080），其它目标拒绝（SOCKS5 应答 0x02、HTTP 403）；只做 CONNECT 隧道。该域名本机无法解析，**只有经演示代理才能到达**——页面上新建任务 origin 填 `http://inventory.lab.example`、出口选演示代理即可演示。每个连接在 `var/demo/proxy.log` 记一行（时间、类型、目标、认证结果、放行/拒绝，不记口令），进程输出在 `var/demo/proxy-{socks5,http}.log`；`status` 显示两者 pid/端口，`down` 一起停止。
 - `proxy off|on`：只停止 / 重新启动两个演示代理（pid 写回 `pids.json`），演示“代理宕机”：此时经代理的请求记 `proxy_failed`、`sent=false`、`proxy_connect_failed`，回合照常结束。
-- `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
+- `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；g) 剧本“代理演示·工具”：终端里不读代理变量的原始 TCP（`python3 -I` socket 到 `inventory.lab.example:80`，经 proxychains）与 `curl -sk https://inventory.lab.example/api/health`，出口记录含 `CONNECT tcp://inventory.lab.example:80` 且标注代理（PX1b）；h) 剧本“代理演示·HTTPS”：`webapi_http` 访问 `https://inventory.lab.example/api/health` 照常完成、证据 `tls_warning=tls_unknown_authority`、工具结果首行固定提示；任务 origins 为 `http://inventory.lab.example` 与 `https://inventory.lab.example`；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”“代理演示·工具”“代理演示·HTTPS”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
 
 ## 5. 浏览器依赖（M5c）
 
 模型节点的 `playwright`/`katana -headless` 需要本机 Chrome/Chromium（系统包，不随仓库分发，**不自动下载**）。路径：环境变量 `CYBER_BROWSER_PATH`（显式优先，须可执行）→ 系统查找（go-rod `launcher.LookPath`，含 `/usr/bin/chromium`、`chromium-browser`、`google-chrome` 等）。找不到时命令返回“未找到 Chromium 可执行文件…”。本机：Debian `chromium 145.0.7632.159-1`（`chromium --version`）。上面 `env -i` 启动方式需要时加 `CYBER_BROWSER_PATH=/usr/bin/chromium`。katana 的配置目录：未设 `XDG_CONFIG_HOME` 时 Hub 用 `STATE_DIR/tool-config`。见 `native/BROWSER.md`。
 
-## 6. TLS 缺链兼容
+## 6. TLS 证书：缺链兼容与不受信证书放宽
 
-`webapi_http` 及共用发送路径在证书无法链到系统信任根时，会按 AIA caIssuers 自动获取公网 HTTP 证书并跟随 HTTP 跳转；无需额外配置或逐次确认（用户确认的证书验证出网例外，不受任务 origins 限制）。补取材料只作中间证书，仍严格验证系统根、目标域名/IP、有效期、用途与签名链，不安装新信任根。
+`webapi_http` 及共用发送路径在证书无法链到系统信任根时，会按 AIA caIssuers 自动获取公网 HTTP 证书并跟随 HTTP 跳转；无需额外配置或逐次确认（用户确认的证书验证出网例外，不受任务 origins 限制）。补取材料只作中间证书，按系统根、目标域名/IP、有效期、用途与签名链校验，不安装新信任根；能补全即视为受信、不标注。
+
+**不受信证书照常发送（PX1b，用户要求不要太严格，无“严格模式”开关）：** 校验仍不通过——自签、签发者不受信（含补链后仍不受信、补链预算耗尽而握手仍在预算内）、过期/未生效、主机名不符、用途不符——时**照常完成握手并发送**，问题如实记在证据上：旁表 `webapi_record_tls_warning`（迁移 0005），证据列表/详情 `tls_warning: {category, subject, issuer, not_after}`，类别 `tls_unknown_authority | tls_expired | tls_hostname_mismatch | tls_other`；模型工具结果首行固定提示 `注意：目标证书未通过校验（<类别中文>），已按不校验继续发送`（越权对比结果同）。代理“测试连通”的 `tls` 阶段同样 `ok=true` 并在 `reason` 写类别“已继续”。只有**握手本身失败**（对端非 TLS、协议/版本不兼容、超时、本次发送已截止或被取消）才按下面的分类失败。到 `https`/`socks5_tls` 代理那一段的 TLS 不放宽。
 
 单次握手最多补取 4 次，每次最多 5 秒/64KB、最多跟随 2 次 http 跳转，URL 缓存最多 64 项；仅支持 DER/PEM，不支持 PKCS#7、HTTPS/LDAP AIA 或私网发布点。补链也使用直连；任何情况都不重发目标请求。
 
 **时间预算**（`native/webapi/tls_chain.go` 常量；`directClient` 总超时 `httpTimeout` 30s 覆盖拨号到读完响应体）：TCP 拨号 ≤ 10s；整个 HTTPS 建连（拨号 + 握手 + 补链）≤ 20s；其中补链总耗时 ≤ 8s，单次 ≤ 5s 且不超过剩余补链预算，并在建连截止前留 0.5s 余量。握手阶段最晚 20s 结束，至少留 10s 给请求发送与响应头。本次发送截止或取消时，进行中的补取随之中止（Go transport 的拨号上下文本身脱离请求取消，平台把发送上下文接回建连）。
 
-**两种 TLS 分类：**
-- `tls_certificate：TLS证书校验失败`——无需补链即失败（域名/有效期/用途等），或补链已走完（获取成功但仍链不到系统根、发布点 404/不可解析/被拒/网络错误、达到 4 次上限）仍不可信。
-- `tls_chain_incomplete：证书链补全未完成`——补链没走完：补链预算耗尽、某次补取超时，或补链进行中本次发送已到截止。优先于通用 `timeout`，因为真因是证书链不完整。补链进行中被人为取消仍记 `context_canceled`；未进入补链的握手/响应超时仍记 `timeout`。
-两者都是 `unknown`、不自动重试、不重放，与其它发送失败相同。
+**TLS 相关失败分类（PX1b 后）：**
+- 证书校验不通过不再是失败（见上）；`tls_certificate` 类别只在极少数无法继续的情形出现（保留分类，正常路径不再产生）。
+- `tls_chain_incomplete：证书链补全未完成`——补链进行中本次发送已到截止（握手无法完成）。优先于通用 `timeout`，因为真因是证书链不完整。补链进行中被人为取消仍记 `context_canceled`；未进入补链的握手/响应超时仍记 `timeout`。补链预算耗尽但握手仍在预算内时按上文继续发送并标注 `tls_unknown_authority`。
+失败都是 `unknown`、不自动重试、不重放，与其它发送失败相同。
 
 **审计：** 每次实际发起的补取登记一条 `tls.aia_fetch`（actor `system`，target 为发布点 host，task_id 为触发握手的任务；detail 只有 host、目标 host、固定结果枚举、跳转次数、成功字节数、会话 id，不含 URL 路径/证书/错误原文）；缓存命中不登记，地址被拒也登记。登记在发送返回后写库，不阻塞握手；写库失败只记日志。补链请求仍不记为任务 HTTP 证据，也不等于普通目标请求获准越界。见 `native/AUDIT.md`。
+
+## 6.1 终端工具出口包装（proxychains4，PX1b）
+
+终端里不读代理变量的程序（nc、`bash /dev/tcp`、原始 socket、数据库/SSH 客户端等）经 `LD_PRELOAD` 注入 proxychains 走 ProxyHub（契约 `native/PROXY.md` §4）。**部署需安装 proxychains4**：
+- 本机/安装包：Debian/Ubuntu `apt-get install proxychains4`（提供 `/usr/lib/<arch>-linux-gnu/libproxychains.so.4`）；RHEL 系 `proxychains-ng`。Hub 按常见路径查找（`/usr/lib/x86_64-linux-gnu/libproxychains.so.4`、`/usr/lib/aarch64-linux-gnu/…`、`/usr/lib{,64}/libproxychains4.so`、`/usr/local/lib/…` 等）。
+- Docker：镜像里同样安装 `proxychains4`（如 `RUN apt-get install -y --no-install-recommends proxychains4`）。
+- 缺库时：Hub 启动日志一行告警“未找到 libproxychains…”，终端只注入原有代理变量；`GET /api/webapi/settings/egress` 返回 `tool_wrapper.available=false`。装好后重启 Hub 生效。本机：`proxychains4 4.17-3+b1`。
 
 ## 7. 限制
 

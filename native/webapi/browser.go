@@ -433,13 +433,14 @@ func (x *browserExtension) runKatana(ctx context.Context, execution *coretool.Ex
 	return x.katana.Run(ctx, execution)
 }
 
-// withoutProxyEnv 去掉终端进程注入的代理/CA 变量（那是 terminal 的令牌），换成本次 katana 调用的。
+// withoutProxyEnv 去掉终端进程注入的代理/CA 变量与 proxychains 包装（那是 terminal 的令牌），换成本次 katana 调用的。
 func withoutProxyEnv(env []string) []string {
 	out := make([]string, 0, len(env))
 	for _, item := range env {
 		key, _, _ := strings.Cut(item, "=")
 		switch strings.ToUpper(key) {
-		case "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO":
+		case "ALL_PROXY", "HTTP_PROXY", "HTTPS_PROXY", "NO_PROXY", "CURL_CA_BUNDLE", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "REQUESTS_CA_BUNDLE", "GIT_SSL_CAINFO",
+			"LD_PRELOAD", "PROXYCHAINS_CONF_FILE", "PROXYCHAINS_QUIET_MODE": // 终端令牌的 proxychains 包装（egress_wrapper.go）
 			continue
 		}
 		out = append(out, item)

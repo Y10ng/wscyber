@@ -252,6 +252,7 @@ func (c *Capability) egressSettingsView(ctx context.Context) (map[string]any, er
 		return nil, err
 	}
 	view := map[string]any{"default_proxy_id": nil, "mode": egressModeDirect, "proxy": nil, "updated_at": nil}
+	view["tool_wrapper"] = toolWrapperStatus() // 终端 proxychains 包装是否可用（PX1b）；false 时前端提示不读代理变量的工具不走出口
 	if settings == nil {
 		return view, nil
 	}
@@ -545,12 +546,24 @@ func runProxyTest(ctx context.Context, proxy *resolvedProxy, target *url.URL) ([
 	var stream net.Conn = conn
 	if target.Scheme == "https" {
 		tlsStart := time.Now()
-		tlsConn := tls.Client(conn, &tls.Config{ServerName: target.Hostname(), RootCAs: proxyTestRoots})
+		// PX1b 放宽：证书不受信/过期/主机名不符时照常握手，tls 阶段 ok=true、reason 写固定类别“已继续”。
+		var warning *TLSWarning
+		host := target.Hostname()
+		tlsConn := tls.Client(conn, &tls.Config{ServerName: host, InsecureSkipVerify: true,
+			VerifyConnection: func(cs tls.ConnectionState) error {
+				var err error
+				warning, err = lenientVerify(ctx, verifyStandard(proxyTestRoots, host, time.Now(), cs.PeerCertificates), cs.PeerCertificates)
+				return err
+			}})
 		if err := tlsConn.HandshakeContext(ctx); err != nil {
 			add("tls", false, msOf(time.Since(tlsStart)), tlsFailureReason(err))
 			return stages, nil, time.Since(start)
 		}
-		add("tls", true, msOf(time.Since(tlsStart)), "")
+		reason := ""
+		if warning != nil {
+			reason = tlsWarningStageReason(warning.Category)
+		}
+		add("tls", true, msOf(time.Since(tlsStart)), reason)
 		stream = tlsConn
 	}
 	httpStart := time.Now()

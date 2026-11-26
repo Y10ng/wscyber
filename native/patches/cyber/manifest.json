@@ -23,6 +23,11 @@
       "upstream": "pkg/web/service/store_pg_identity.go",
       "sha256": null,
       "replacement": "pkg/web/service/store_pg_identity.go"
+    },
+    {
+      "upstream": "core/tool/egress.go",
+      "sha256": "9a5b9bd185ee5c2f42ffd60ad28d6a3d9a06c931faaabc890b4b6e4bca2d9c95",
+      "replacement": "core/tool/egress.go"
     }
   ]
 }

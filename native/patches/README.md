@@ -14,6 +14,8 @@
 
 当前替换：`pkg/web/service/store_sqlite.go`、`store_schema.go`、`store_models.go` 换成 PostgreSQL 实现（保留 `SQLiteStore`、`NewSQLiteStore`、`orm`、`appendAOPEvent`、`archiveArtifactEvents`、各 `*Model` 等全部标识符，上游其它文件一行不改；名字里的 SQLite 只是为了补丁最小），新增 `store_pg_identity.go`（`Identity`、`WithIdentity`、`IdentityFrom`、`WithSystem`）。存储不建表、不迁移，只校验 `wscyber_migrations` 已有版本、声明的表/列都存在；迁移由 Hub 启动时的 `pgschema.Start` 负责。契约测试在 `native/pgschema/storetest/`。
 
+PX1b 另替换 `core/tool/egress.go`（只加 `SetEgressEnvironmentExtension` 与 `EgressEnvironment` 末尾追加扩展变量两处，其余与上游逐行相同）：上游 `egress.Endpoint` 只返回代理地址与 CA、终端在 `BashTool.Start` 内部合成进程环境且钩子不能改环境，宿主无法按进程追加变量；本项目借此为每个终端令牌注入 proxychains（`LD_PRELOAD`/`PROXYCHAINS_CONF_FILE`/`PROXYCHAINS_QUIET_MODE`，见 `../PROXY.md` §4）。
+
 `cyber/go.mod` 只是模块边界：让 `wscyber/native` 的 `./...` 不把替换文件当本模块的包编译。不要在 `cyber/` 里运行 go 命令。
 
 ## 使用

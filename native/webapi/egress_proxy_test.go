@@ -411,8 +411,8 @@ func (f *proxyFixture) execute(t *testing.T, inv operation.Invocation, method, r
 	}
 	text := coretool.ResultText(result)
 	var decoded toolEvidenceResult
-	if strings.HasPrefix(strings.TrimSpace(text), "{") {
-		if err := json.Unmarshal([]byte(text), &decoded); err != nil {
+	if body := stripTLSWarningNote(text); strings.HasPrefix(strings.TrimSpace(body), "{") {
+		if err := json.Unmarshal([]byte(body), &decoded); err != nil {
 			t.Fatalf("tool result %q: %v", text, err)
 		}
 	}
@@ -939,7 +939,7 @@ func TestWebAPIHTTPViaProxyFailClosed(t *testing.T) {
 	}
 }
 
-func TestWebAPIHTTPViaProxyTLSStrict(t *testing.T) {
+func TestWebAPIHTTPViaProxyTLSWarning(t *testing.T) {
 	f := newProxyFixture(t)
 	chain := newSynthChain(t)
 	leaf := chain.leaf(t, leafOptions{dns: []string{proxyTestDomain}, aia: []string{}})
@@ -955,10 +955,15 @@ func TestWebAPIHTTPViaProxyTLSStrict(t *testing.T) {
 		t.Fatal(err)
 	}
 	inv := operation.Invocation{SessionID: task.Task.InitialSessionID, TurnID: "turn-tls", CallID: "call-tls-1"}
-	// 不受信证书：严格校验失败，不是“未发送”（TCP 隧道已建立）。
-	untrusted, _ := f.execute(t, inv, "GET", "https://"+net.JoinHostPort(proxyTestDomain, strconv.Itoa(port))+"/")
-	if untrusted.evidence.Status != requestUnknown || !strings.Contains(untrusted.text, "tls_certificate") {
+	// 不受信证书（PX1b）：照常经代理发送并完成，证据标注 tls_unknown_authority，工具结果首行固定提示。
+	untrusted, untrustedErr := f.execute(t, inv, "GET", "https://"+net.JoinHostPort(proxyTestDomain, strconv.Itoa(port))+"/")
+	if untrustedErr || untrusted.evidence.Status != requestCompleted || untrusted.evidence.Preview != "ok" ||
+		!strings.HasPrefix(untrusted.text, tlsWarningNote(tlsWarnUnknownAuthority)+"\n") {
 		t.Fatalf("不受信证书 %+v / %s", untrusted.evidence, untrusted.text)
+	}
+	warnings, err := f.capability.store.recordTLSWarnings(t.Context(), []string{untrusted.evidence.EvidenceID})
+	if err != nil || warnings[untrusted.evidence.EvidenceID] == nil || warnings[untrusted.evidence.EvidenceID].Category != tlsWarnUnknownAuthority {
+		t.Fatalf("经代理的证书标注 %v %v", warnings, err)
 	}
 	// 注入合成根后同一目标成功，标注正确。
 	swapDirectTLS(t, chain.roots, nil, 0, 0)
@@ -970,6 +975,12 @@ func TestWebAPIHTTPViaProxyTLSStrict(t *testing.T) {
 	marks, err := f.capability.store.recordEgressMarks(t.Context(), recordKindRequest, []string{trusted.evidence.EvidenceID})
 	if err != nil || marks[trusted.evidence.EvidenceID] == nil || marks[trusted.evidence.EvidenceID].ID != id {
 		t.Fatalf("TLS 经代理标注 %v %v", marks, err)
+	}
+	if strings.Contains(trusted.text, "注意：") {
+		t.Fatalf("受信证书不应有提示：%s", trusted.text)
+	}
+	if warnings, err := f.capability.store.recordTLSWarnings(t.Context(), []string{trusted.evidence.EvidenceID}); err != nil || len(warnings) != 0 {
+		t.Fatalf("受信证书不应标注 %v %v", warnings, err)
 	}
 }
 
@@ -1137,7 +1148,7 @@ func TestTerminalEgressViaProxyAndDirect(t *testing.T) {
 	}
 }
 
-// HTTPS 目标：测试连通分阶段包含 tls；不受信证书失败、注入合成根后成功。
+// HTTPS 目标：测试连通分阶段包含 tls；不受信证书按 PX1b 继续（tls ok、reason 写类别“已继续”），注入合成根后无提示。
 func TestProxyTestHTTPSStages(t *testing.T) {
 	f := newProxyFixture(t)
 	chain := newSynthChain(t)
@@ -1148,12 +1159,12 @@ func TestProxyTestHTTPSStages(t *testing.T) {
 	targetURL := "https://" + net.JoinHostPort(proxyTestDomain, strconv.Itoa(portOf(t, addr))) + "/"
 	status, body := f.request(t, http.MethodPost, "/api/webapi/proxies/"+id+"/test", map[string]any{"url": targetURL})
 	stages, _ := body["stages"].([]any)
-	if status != http.StatusOK || body["ok"] != false || len(stages) != 4 {
+	if status != http.StatusOK || body["ok"] != true || body["status_code"] != float64(200) || len(stages) != 5 {
 		t.Fatalf("不受信证书 %d %v", status, body)
 	}
-	last := stages[len(stages)-1].(map[string]any)
-	if last["stage"] != "tls" || !strings.HasPrefix(last["reason"].(string), "tls_certificate") {
-		t.Fatalf("不受信证书阶段 %v", last)
+	tlsStage := stages[3].(map[string]any)
+	if tlsStage["stage"] != "tls" || tlsStage["ok"] != true || tlsStage["reason"] != tlsWarningStageReason(tlsWarnUnknownAuthority) {
+		t.Fatalf("不受信证书阶段 %v", tlsStage)
 	}
 	saved := proxyTestRoots
 	proxyTestRoots = chain.roots
@@ -1169,5 +1180,8 @@ func TestProxyTestHTTPSStages(t *testing.T) {
 	}
 	if strings.Join(names, ",") != "proxy_connect,proxy_auth,target_connect,tls,http" {
 		t.Fatalf("阶段序列 %v", names)
+	}
+	if reason := stages[3].(map[string]any)["reason"]; reason != "" {
+		t.Fatalf("受信证书 tls 阶段不应有提示 %v", reason)
 	}
 }

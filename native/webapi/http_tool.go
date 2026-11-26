@@ -12,6 +12,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -333,8 +334,13 @@ func httpPolicyDecision(policy TaskPolicy, origins []string, req *http.Request, 
 	return "", ""
 }
 
-// httpSendResult 把共用发送路径的结果映射成 webapi_http 工具结果（文案与旧实现一致）。
+// httpSendResult 把共用发送路径的结果映射成 webapi_http 工具结果（文案与旧实现一致）；
+// 目标证书未通过校验但已继续发送时，结果前加一行固定提示（PX1b）。
 func httpSendResult(res sendResult) *aop.ToolResult {
+	prefix := ""
+	if res.tlsWarning != nil {
+		prefix = tlsWarningNote(res.tlsWarning.Category) + "\n"
+	}
 	switch res.state {
 	case sendClaimFailed:
 		if res.model != nil {
@@ -347,14 +353,14 @@ func httpSendResult(res sendResult) *aop.ToolResult {
 		}
 		return stopTool(formatEvidence(res.model, "同调用已有未解决结果，不再次发送"))
 	case sendLost:
-		return stopTool("证据ID " + res.model.ID + "：已发送但capture_failed保存也失败；保持未知，不自动重试")
+		return stopTool(prefix + "证据ID " + res.model.ID + "：已发送但capture_failed保存也失败；保持未知，不自动重试")
 	case requestProxyFailed:
 		// 代理阶段失败＝目标请求未发送（sent=false），不是未决结果：不终止回合，模型可修正后继续。
 		return coretool.ErrorResult(formatEvidence(res.model, res.note))
 	case requestCompleted:
-		return coretool.TextResult(formatEvidence(res.model, "HTTP请求完成；仅代表目标响应，不是漏洞结论"))
+		return coretool.TextResult(prefix + formatEvidence(res.model, "HTTP请求完成；仅代表目标响应，不是漏洞结论"))
 	default: // unknown / capture_failed
-		return stopTool(formatEvidence(res.model, res.note))
+		return stopTool(prefix + formatEvidence(res.model, res.note))
 	}
 }
 
@@ -382,6 +388,8 @@ type sendResult struct {
 	model *requestModel
 	note  string
 	err   error
+	// tlsWarning：目标证书未通过校验但已按不校验继续发送（PX1b），已写证据旁表。
+	tlsWarning *TLSWarning
 }
 
 func (r requestRecorder) claim(ctx context.Context, spec requestSpec, status, reason string) (*requestModel, bool, error) {
@@ -445,8 +453,28 @@ func (r requestRecorder) send(ctx context.Context, req *http.Request, body []byt
 		if category := egress.unsentFailure(); category != "" {
 			return r.finishProxyFailed(ctx, claimed, flow, category)
 		}
-		return r.finishUnknown(ctx, claimed, flow, httpFailureReason(trace.classify(sendErr), false), nil)
+		return r.withTLSWarning(ctx, r.finishUnknown(ctx, claimed, flow, httpFailureReason(trace.classify(sendErr), false), nil), trace)
 	}
+	return r.withTLSWarning(ctx, r.receive(ctx, claimed, id, req, resp, body, flow), trace)
+}
+
+// withTLSWarning 把握手时的证书标注写到证据旁表（握手已完成才可能有标注；写失败只记日志，结果照常）。
+func (r requestRecorder) withTLSWarning(ctx context.Context, res sendResult, trace *tlsSendTrace) sendResult {
+	warning := trace.tlsWarning()
+	if warning == nil || res.model == nil {
+		return res
+	}
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	if err := r.store.insertRecordTLSWarning(cleanup, res.model.ID, r.taskID, warning); err != nil {
+		log.Printf("wscyber: 写证据证书标注失败")
+	}
+	res.tlsWarning = warning
+	return res
+}
+
+// receive 读取有界响应并收为 completed（读失败 unknown、保存失败 capture_failed）。
+func (r requestRecorder) receive(ctx context.Context, claimed *requestModel, id string, req *http.Request, resp *http.Response, body []byte, flow *traffic.Flow) sendResult {
 	defer resp.Body.Close()
 	captured, readErr := io.ReadAll(io.LimitReader(resp.Body, maxCaptureBytes+1))
 	captureTruncated := len(captured) > maxCaptureBytes
@@ -767,6 +795,8 @@ type Evidence struct {
 	Source string `json:"source,omitempty"`
 	// EgressProxy：经出口代理发送为 {id,name,type}（写入时快照），直连/未发送到拨号为 null。
 	EgressProxy *EgressProxyMark `json:"egress_proxy"`
+	// TLSWarning：目标证书未通过校验但已按不校验继续发送（PX1b）为 {category,subject,issuer,not_after}，否则 null。
+	TLSWarning *TLSWarning `json:"tls_warning"`
 }
 
 func evidenceMetadata(model requestModel) Evidence {
@@ -827,10 +857,16 @@ func (c *Capability) handleEvidenceList(w http.ResponseWriter, r *http.Request) 
 		writeJSON(w, 500, map[string]string{"error": "读取出口代理标注失败"})
 		return
 	}
+	warnings, err := c.store.recordTLSWarnings(r.Context(), ids)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取证书标注失败"})
+		return
+	}
 	items := make([]Evidence, 0, len(models))
 	for _, model := range models {
 		item := evidenceMetadata(model)
 		item.EgressProxy = marks[model.ID]
+		item.TLSWarning = warnings[model.ID]
 		items = append(items, item)
 	}
 	response := map[string]any{"task_id": taskID, "items": items, "limit": limit, "has_more": hasMore, "next_cursor": nil}
@@ -893,6 +929,12 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta.EgressProxy = marks[model.ID]
+	warnings, err := c.store.recordTLSWarnings(r.Context(), []string{model.ID})
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取证书标注失败"})
+		return
+	}
+	meta.TLSWarning = warnings[model.ID]
 	mask, count := r.URL.Query().Get("mask") == "1", 0
 	if mask {
 		resolver, loadErr := loadCredentialResolver(r.Context(), c.store, c.secrets, taskID)
@@ -924,6 +966,7 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 		"flow":                 flowJSON,
 		"capture":              capture,
 		"egress_proxy":         meta.EgressProxy,
+		"tls_warning":          meta.TLSWarning,
 	}
 	if mask {
 		delete(response, "flow_protobuf_base64")

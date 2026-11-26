@@ -209,11 +209,12 @@ func TestAIAAuditFailures(t *testing.T) {
 			rec := newAIARecorder()
 			trace := rec.trace(t.Context())
 			err := getWithContext(withTLSTrace(t.Context(), trace), clientFor(v, "example.test", addr), "https://example.test/")
-			if err == nil {
-				t.Fatal("verification unexpectedly passed")
+			// PX1b：补链失败仍不受信，但照常发送并标注。
+			if err != nil {
+				t.Fatalf("证书不受信不应中止发送：%v", err)
 			}
-			if reason := httpFailureReason(trace.classify(err), false); !strings.Contains(reason, "tls_certificate：TLS证书校验失败") {
-				t.Fatalf("classification = %q", reason)
+			if warning := trace.tlsWarning(); warning == nil || warning.Category != tlsWarnUnknownAuthority {
+				t.Fatalf("warning = %+v", warning)
 			}
 			entries := rec.list()
 			if len(entries) != 1 {
@@ -243,7 +244,7 @@ func hangingAIALeaf(t *testing.T, c synthChain) string {
 	return startLeafOnlyServer(t, leaf.key, leaf.cert)
 }
 
-// 补链预算耗尽：握手在预算内结束，verifier 自身返回 tls_chain_incomplete（有无 trace 均如此）。
+// 补链预算耗尽：verifier 在预算内返回“补链未完成”；握手上下文仍有效，按 PX1b 放宽继续发送并标注 tls_unknown_authority。
 func TestTLSChainAIABudgetExhausted(t *testing.T) {
 	c := newSynthChain(t)
 	addr := hangingAIALeaf(t, c)
@@ -261,11 +262,13 @@ func TestTLSChainAIABudgetExhausted(t *testing.T) {
 		start := time.Now()
 		err := getWithContext(ctx, clientFor(v, "example.test", addr), "https://example.test/")
 		elapsed := time.Since(start)
-		if err == nil || elapsed > 2*time.Second || elapsed >= httpTimeout {
+		if err != nil || elapsed > 2*time.Second || elapsed >= httpTimeout {
 			t.Fatalf("traced=%v err=%v elapsed=%s", traced, err, elapsed)
 		}
-		if reason := httpFailureReason(trace.classify(err), false); !strings.Contains(reason, "tls_chain_incomplete：证书链补全未完成") || strings.Contains(reason, "timeout：") {
-			t.Fatalf("traced=%v classification = %q", traced, reason)
+		if traced {
+			if warning := trace.tlsWarning(); warning == nil || warning.Category != tlsWarnUnknownAuthority || trace.chainUnfinished() {
+				t.Fatalf("warning = %+v unfinished=%v", warning, trace.chainUnfinished())
+			}
 		}
 		if got := stub.fetches.Load(); got < 1 || got > 2 {
 			t.Fatalf("fetches = %d, want 1..2 within budget", got)
@@ -282,15 +285,16 @@ func TestTLSChainAIABudgetExhausted(t *testing.T) {
 	}
 }
 
-// DialTLS 自身预算比补链预算紧：verifier 留余量先返回 tls_chain_incomplete，而不是握手上下文的超时。
+// DialTLS 自身预算比补链预算紧：verifier 留余量先返回“补链未完成”（不是握手上下文的超时），
+// 余量内握手照常完成（PX1b 放宽），请求发送成功并标注。
 func TestTLSChainAIADialBudgetMargin(t *testing.T) {
 	c := newSynthChain(t)
 	addr := hangingAIALeaf(t, c)
 	v := newTestVerifier(c, &aiaStub{hang: true})
 	v.dialBudget = 1500 * time.Millisecond
-	err := getVia(clientFor(v, "example.test", addr), "https://example.test/")
-	if reason := httpFailureReason(err, false); !strings.Contains(reason, "tls_chain_incomplete") {
-		t.Fatalf("classification = %q", reason)
+	warning, err := getViaTrace(clientFor(v, "example.test", addr), "https://example.test/")
+	if err != nil || warning == nil || warning.Category != tlsWarnUnknownAuthority {
+		t.Fatalf("warning=%+v err=%v", warning, err)
 	}
 }
 

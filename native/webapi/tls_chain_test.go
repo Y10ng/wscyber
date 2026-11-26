@@ -232,7 +232,27 @@ func TestTLSChainIPTargetVerifiesIPSAN(t *testing.T) {
 	}
 }
 
-func TestTLSChainStrictFailures(t *testing.T) {
+// getViaTrace 与 getVia 相同，但把本次发送的 trace 放进请求 ctx（与生产 send 相同），返回握手留下的证书标注。
+func getViaTrace(client *http.Client, rawURL string) (*TLSWarning, error) {
+	trace := &tlsSendTrace{}
+	req, err := http.NewRequestWithContext(withTLSTrace(context.Background(), trace), http.MethodGet, rawURL, nil)
+	if err != nil {
+		return nil, err
+	}
+	resp, err := client.Do(req)
+	if err != nil {
+		return nil, err
+	}
+	defer resp.Body.Close()
+	body, _ := io.ReadAll(resp.Body)
+	if string(body) != "ok" {
+		return nil, errors.New("unexpected body")
+	}
+	return trace.tlsWarning(), nil
+}
+
+// 严格校验结论不变（verify 仍判不可信、AIA 补取次数同前），但握手按 PX1b 放宽继续，证书问题记为 tls_warning。
+func TestTLSChainUntrustedContinuesWithWarning(t *testing.T) {
 	c := newSynthChain(t)
 	other := newSynthChain(t) // 不受信任的另一套 PKI
 	cases := []struct {
@@ -240,39 +260,46 @@ func TestTLSChainStrictFailures(t *testing.T) {
 		leaf        func() *synthCA
 		stub        func() *aiaStub
 		wantFetches int32 // -1 = 不检查
+		category    string
 	}{
 		{"aia_unavailable", func() *synthCA { return c.leaf(t, leafOptions{dns: []string{"example.test"}}) },
-			func() *aiaStub { return &aiaStub{docs: map[string][]byte{}} }, 1},
+			func() *aiaStub { return &aiaStub{docs: map[string][]byte{}} }, 1, tlsWarnUnknownAuthority},
 		{"no_aia_url", func() *synthCA { return c.leaf(t, leafOptions{dns: []string{"example.test"}, aia: []string{}}) },
-			c.stub, 0},
+			c.stub, 0, tlsWarnUnknownAuthority},
 		{"hostname_mismatch_no_fetch", func() *synthCA { return c.leaf(t, leafOptions{dns: []string{"other.example.test"}}) },
-			c.stub, -1},
+			c.stub, -1, tlsWarnHostnameMismatch},
 		{"expired", func() *synthCA { return c.leaf(t, leafOptions{dns: []string{"example.test"}, expired: true}) },
-			c.stub, -1},
-		// Go 在建链后才查 EKU：会先补链，补齐后仍因用途不符失败。
+			c.stub, -1, tlsWarnExpired},
+		// Go 在建链后才查 EKU：会先补链，补齐后仍因用途不符（归 tls_other）。
 		{"client_auth_only_eku", func() *synthCA {
 			return c.leaf(t, leafOptions{dns: []string{"example.test"}, eku: []x509.ExtKeyUsage{x509.ExtKeyUsageClientAuth}})
-		}, c.stub, -1},
+		}, c.stub, -1, tlsWarnOther},
 		// 叶证书由不受信 PKI 签发：补取得到的全套链（含其“根”）只作 intermediate，不能成为信任锚。
 		{"untrusted_chain_fetched", func() *synthCA { return other.leaf(t, leafOptions{dns: []string{"example.test"}}) },
-			other.stub, 3},
+			other.stub, 3, tlsWarnUnknownAuthority},
 		// AIA 自环：补取次数有上限。
 		{"aia_loop_bounded", func() *synthCA {
 			return c.leaf(t, leafOptions{dns: []string{"example.test"}, aia: []string{"http://aia.example.test/a", "http://aia.example.test/b",
 				"http://aia.example.test/c", "http://aia.example.test/d", "http://aia.example.test/e", "http://aia.example.test/f"}})
-		}, func() *aiaStub { return &aiaStub{docs: map[string][]byte{}} }, aiaMaxFetches},
+		}, func() *aiaStub { return &aiaStub{docs: map[string][]byte{}} }, aiaMaxFetches, tlsWarnUnknownAuthority},
 	}
 	for _, tc := range cases {
 		t.Run(tc.name, func(t *testing.T) {
 			leaf := tc.leaf()
 			addr := startLeafOnlyServer(t, leaf.key, leaf.cert)
 			stub := tc.stub()
-			err := getVia(clientFor(newTestVerifier(c, stub), "example.test", addr), "https://example.test/")
-			if err == nil {
-				t.Fatal("verification unexpectedly passed")
+			v := newTestVerifier(c, stub)
+			if err := v.verify(context.Background(), "example.test", []*x509.Certificate{leaf.cert}); err == nil {
+				t.Fatal("strict verification unexpectedly passed")
 			}
-			if reason := httpFailureReason(err, false); !strings.Contains(reason, "tls_certificate：TLS证书校验失败") {
-				t.Fatalf("classification = %q", reason)
+			stub.fetches.Store(0)
+			v.cache = nil
+			warning, err := getViaTrace(clientFor(v, "example.test", addr), "https://example.test/")
+			if err != nil {
+				t.Fatalf("证书问题不应中止发送：%v", err)
+			}
+			if warning == nil || warning.Category != tc.category || warning.Subject != "CN=leaf" || warning.Issuer == "" || warning.NotAfter == "" {
+				t.Fatalf("warning = %+v, want %s", warning, tc.category)
 			}
 			if tc.wantFetches >= 0 && stub.fetches.Load() != tc.wantFetches {
 				t.Fatalf("fetches = %d, want %d", stub.fetches.Load(), tc.wantFetches)
@@ -284,19 +311,50 @@ func TestTLSChainStrictFailures(t *testing.T) {
 			}
 		})
 	}
+	// 能补全的缺链视为受信：不标注。
+	leaf := c.leaf(t, leafOptions{dns: []string{"example.test"}})
+	addr := startLeafOnlyServer(t, leaf.key, leaf.cert)
+	if warning, err := getViaTrace(clientFor(newTestVerifier(c, c.stub()), "example.test", addr), "https://example.test/"); err != nil || warning != nil {
+		t.Fatalf("AIA 补全后应无标注：%+v %v", warning, err)
+	}
+	// 握手本身失败（对端不是 TLS）仍按原分类失败。
+	plain, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer plain.Close()
+	go func() {
+		conn, err := plain.Accept()
+		if err == nil {
+			_, _ = io.WriteString(conn, "HTTP/1.0 400 Bad Request\r\n\r\n")
+			conn.Close()
+		}
+	}()
+	if _, err := getViaTrace(clientFor(newTestVerifier(c, c.stub()), "example.test", plain.Addr().String()), "https://example.test/"); err == nil ||
+		strings.Contains(httpFailureReason(err, false), "tls_certificate") {
+		t.Fatalf("非 TLS 对端应握手失败且不归为证书问题：%v", err)
+	}
 }
 
 func TestTLSChainDirectTransportUsesSystemRoots(t *testing.T) {
-	// 生产路径：系统根库（roots=nil）不信任合成根，即使服务端发全链也必须失败。
+	// 生产路径：系统根库（roots=nil）不信任合成根，即使服务端发全链也不受信——按 PX1b 照常发送并标注。
 	if directTLS.roots != nil || directTransport.DialTLSContext == nil || directTransport.TLSClientConfig != nil {
 		t.Fatal("directTransport must verify against system roots via directTLS")
 	}
 	c := newSynthChain(t)
 	leaf := c.leaf(t, leafOptions{ip: []net.IP{net.ParseIP("127.0.0.1")}})
 	addr := startLeafOnlyServer(t, leaf.key, leaf.cert, c.inter2.cert, c.inter1.cert)
-	err := getVia(&http.Client{Timeout: 10 * time.Second, Transport: directTransport}, "https://"+addr+"/")
-	if err == nil || !strings.Contains(httpFailureReason(err, false), "tls_certificate") {
-		t.Fatalf("synthetic root trusted by production transport: %v", err)
+	// 与生产 directTLS 相同（系统根、生产拨号），只把 AIA 补取换成本地替身：不访问外网，结果不受本机网络影响。
+	stub := c.stub()
+	v := &tlsChainVerifier{fetch: stub.fetch, now: time.Now, dialer: directTargetDialer}
+	transport := directTransport.Clone()
+	transport.DialTLSContext = v.dialTLS
+	warning, err := getViaTrace(&http.Client{Timeout: 10 * time.Second, Transport: transport}, "https://"+addr+"/")
+	if err != nil || warning == nil || warning.Category != tlsWarnUnknownAuthority {
+		t.Fatalf("synthetic root must not be trusted by system roots: warning=%+v err=%v", warning, err)
+	}
+	if stub.fetches.Load() == 0 {
+		t.Fatal("系统根不信任时应按 AIA 尝试补链（替身）")
 	}
 }
 

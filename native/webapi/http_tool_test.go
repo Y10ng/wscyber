@@ -79,10 +79,20 @@ func executeHTTP(t *testing.T, tool *httpTool, inv operation.Invocation, method,
 		t.Fatal(err)
 	}
 	var decoded toolEvidenceResult
-	if err := json.Unmarshal([]byte(coretool.ResultText(result)), &decoded); err != nil {
+	if err := json.Unmarshal([]byte(stripTLSWarningNote(coretool.ResultText(result))), &decoded); err != nil {
 		t.Fatalf("tool result %q: %v", coretool.ResultText(result), err)
 	}
 	return result, decoded
+}
+
+// stripTLSWarningNote 去掉 PX1b 证书提示行（"注意：目标证书未通过校验…"），剩下证据 JSON。
+func stripTLSWarningNote(text string) string {
+	if strings.HasPrefix(text, "注意：目标证书未通过校验") {
+		if _, rest, ok := strings.Cut(text, "\n"); ok {
+			return rest
+		}
+	}
+	return text
 }
 
 func TestWebAPIHTTPTwoRequestsEvidenceAndIdempotency(t *testing.T) {

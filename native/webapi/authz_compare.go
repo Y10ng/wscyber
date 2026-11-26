@@ -150,6 +150,8 @@ type AuthzCompareVariant struct {
 	BodyIdentical bool    `json:"body_identical"`
 	LengthRatio   float64 `json:"length_ratio"`
 	Hint          string  `json:"hint"`
+	// TLSWarning：变体发送时目标证书未通过校验但已继续（PX1b），同证据 tls_warning。
+	TLSWarning *TLSWarning `json:"tls_warning,omitempty"`
 
 	detail string
 }
@@ -321,6 +323,7 @@ func (t *authzCompareTool) executeVariant(ctx context.Context, inv operation.Inv
 	}
 
 	res := recorder.send(ctx, variant.req, variant.body)
+	result.TLSWarning = res.tlsWarning
 	var model *requestModel
 	switch res.state {
 	case requestCompleted:
@@ -426,6 +429,12 @@ func loginRedirect(response *traffic.HttpResponse) bool {
 // formatAuthzCompareResults 是给模型的表格化结果；hint 不下漏洞结论，并给出候选与验证的后续引用方式。
 func formatAuthzCompareResults(originalEvidenceID string, results []AuthzCompareVariant) string {
 	var b strings.Builder
+	for _, result := range results {
+		if result.TLSWarning != nil { // PX1b：证书未通过校验但已继续发送，结果前固定提示一行
+			b.WriteString(tlsWarningNote(result.TLSWarning.Category) + "\n")
+			break
+		}
+	}
 	fmt.Fprintf(&b, "原请求证据：%s\n\n", originalEvidenceID)
 	b.WriteString("| label | evidence_id | status | http_status | body_bytes | same_status | body_identical | length_ratio | hint |\n")
 	b.WriteString("|---|---|---|---|---:|---|---|---:|---|\n")

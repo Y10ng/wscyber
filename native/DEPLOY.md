@@ -150,7 +150,7 @@
 ### 6.2 内容
 
 - **基础镜像**：`debian:trixie-slim`（按 digest 固定）。理由：与本机已验证的 Debian 系 Chromium（`chromium 145.0.7632.159`）同源、apt 一条命令装齐、copyright 文件保留；distroless/alpine 装不了或不适配 Debian Chromium。
-- **包**（`--no-install-recommends`）：`chromium`、`fonts-droid-fallback`（证据图 CJK 回退，匹配 `evidence_image.go` 默认路径）、`ca-certificates`、`tzdata`、`tini`、终端工具 `curl jq python3 openssl`（模型终端常用；增删不影响平台功能，随片可调）、`postgresql-client-18`（来自 PGDG apt 源；18 的 pg_dump 可备份 ≤18 的服务端。Debian trixie 官方源为 17，**实施时核实**）。
+- **包**（`--no-install-recommends`）：`chromium`、`fonts-droid-fallback`（证据图 CJK 回退，匹配 `evidence_image.go` 默认路径）、`ca-certificates`、`tzdata`、`tini`、终端工具 `curl jq python3 openssl`（模型终端常用；增删不影响平台功能，随片可调）、`proxychains4`（PX1b：终端里不读代理变量的工具经 `LD_PRELOAD` 走出口 ProxyHub，缺失时只注入代理变量并告警，见 `RUNNING.md` §6.1）、`postgresql-client-18`（来自 PGDG apt 源；18 的 pg_dump 可备份 ≤18 的服务端。Debian trixie 官方源为 17，**实施时核实**）。
 - **用户**：`wscyber`，固定 uid/gid `10001`，非 root 运行；`HOME=/var/lib/wscyber/home`。
 - **路径**：二进制 `/usr/local/bin/wscyber-hub`；卷 `/var/lib/wscyber`（`state/`、`home/`）；许可 `/usr/share/wscyber/licenses/`、SBOM `/usr/share/wscyber/sbom.spdx.json`。
 - **环境默认**：`WSCYBER_LISTEN=0.0.0.0:8080`、`WSCYBER_STATE_DIR=/var/lib/wscyber/state`、`CYBER_BROWSER_PATH=/usr/bin/chromium`、`TZ=UTC`。
@@ -241,6 +241,7 @@ sbom.spdx.json
 ```
 
 - 专用系统用户 `wscyber`（`useradd --system --home /var/lib/wscyber --shell /usr/sbin/nologin`）。
+- proxychains4（PX1b）：`install.sh` 检测 `libproxychains.so.4`/`libproxychains4.so`，没有则提示 `apt install proxychains4` / `dnf install proxychains-ng`（缺失不影响启动，终端不读代理变量的工具不走出口，`settings/egress` 的 `tool_wrapper.available=false`）。
 - Chromium：`install.sh` 只**检测**（`CYBER_BROWSER_PATH` → `chromium`/`chromium-browser`/`google-chrome-stable`），找到则写入 `wscyber.env`；没有则提示发行版命令（`apt install chromium` / `dnf install chromium`），`--install-chromium` 时才代为执行 apt/dnf。字体同理（`fonts-droid-fallback` 可选）。
 - `install.sh --database-url-file F` 把连接串复制为 `/etc/wscyber/database.url`（0600 wscyber），否则提示手工写入；`install.sh uninstall [--purge]` 见 §9.6。
 
