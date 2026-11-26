@@ -10,11 +10,12 @@ import (
 )
 
 // scanUsage 是用量与任务列表唯一的事件入口。taskIDs=nil 为全局；否则仅扫描
-// 给定会话和任务的子 Agent 登记表。activity 只观察原有业务会话活动，不改变列表时间语义。
+// 给定会话和任务的子 Agent 与评估调用登记表。activity 只观察原有业务会话活动，不改变列表时间语义。
+// visit 的 role 只在登记表自带角色时非空（评估调用为 usageRoleEvaluator）；为空时按 sessions 映射取角色。
 func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSessionRef, taskIDs []string,
-	start, end time.Time, activity func(string, time.Time), visit func(string, string, time.Time, *aop.TokenUsage)) (int, error) {
+	start, end time.Time, activity func(string, time.Time), visit func(session, role, task string, at time.Time, usage *aop.TokenUsage)) (int, error) {
 	skipped := 0
-	count := func(session, task, rawAt string, usage *aop.TokenUsage) {
+	count := func(session, role, task, rawAt string, usage *aop.TokenUsage) {
 		at, err := time.Parse(time.RFC3339Nano, rawAt)
 		if err != nil {
 			skipped++
@@ -23,7 +24,7 @@ func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSess
 		if (!start.IsZero() && at.Before(start)) || (!end.IsZero() && !at.Before(end)) {
 			return
 		}
-		visit(session, task, at, usage)
+		visit(session, role, task, at, usage)
 	}
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
 		scanEvents := func(where string, args []any) error {
@@ -54,7 +55,7 @@ func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSess
 					return nil
 				}
 				if usage != nil {
-					count(session, ref.taskID, rawAt, usage)
+					count(session, "", ref.taskID, rawAt, usage)
 				}
 				return nil
 			})
@@ -72,25 +73,32 @@ func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSess
 				return err
 			}
 		}
-		query := `SELECT session_id, task_id, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, created_at FROM webapi_subsession_usage`
-		var args []any
-		if taskIDs != nil {
-			query += ` WHERE task_id IN (?)`
-			args = []any{bun.In(taskIDs)}
-		}
-		return scanRows(db.QueryContext(ctx, query, args...))(func(rows *sql.Rows) error {
-			var session, task, model, at string
-			var input, output, total, cacheRead, cacheWrite uint64
-			if err := rows.Scan(&session, &task, &model, &input, &output, &total, &cacheRead, &cacheWrite, &at); err != nil {
+		// 登记表：子 Agent（webapi_subsession_usage，角色按会话映射）与评估调用（webapi_eval_usage，角色 evaluator）。
+		for _, table := range []struct{ name, role string }{{"webapi_subsession_usage", ""}, {"webapi_eval_usage", usageRoleEvaluator}} {
+			query := `SELECT session_id, task_id, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, created_at FROM ` + table.name
+			var args []any
+			if taskIDs != nil {
+				query += ` WHERE task_id IN (?)`
+				args = []any{bun.In(taskIDs)}
+			}
+			if err := scanRows(db.QueryContext(ctx, query, args...))(func(rows *sql.Rows) error {
+				var session, task, model, at string
+				var input, output, total, cacheRead, cacheWrite uint64
+				if err := rows.Scan(&session, &task, &model, &input, &output, &total, &cacheRead, &cacheWrite, &at); err != nil {
+					return err
+				}
+				// 全局历史口径按会话映射归属；任务查询按登记表 task_id 取数。评估行的会话是研究会话（未归属时为空），
+				// 两种口径一致；未归属的评估行在全局归 task_id=""。
+				if taskIDs == nil {
+					task = sessions[session].taskID
+				}
+				count(session, table.role, task, at, &aop.TokenUsage{Model: model, InputTokens: input, OutputTokens: output, TotalTokens: total, Detail: map[string]uint64{"cache_read": cacheRead, "cache_write": cacheWrite}})
+				return nil
+			}); err != nil {
 				return err
 			}
-			// 全局历史口径按会话映射归属；任务查询按登记表 task_id 取数。
-			if taskIDs == nil {
-				task = sessions[session].taskID
-			}
-			count(session, task, at, &aop.TokenUsage{Model: model, InputTokens: input, OutputTokens: output, TotalTokens: total, Detail: map[string]uint64{"cache_read": cacheRead, "cache_write": cacheWrite}})
-			return nil
-		})
+		}
+		return nil
 	})
 	return skipped, err
 }

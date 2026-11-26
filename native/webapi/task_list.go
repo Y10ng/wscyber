@@ -283,7 +283,7 @@ func (s *taskStore) sessionActivity(ctx context.Context, sessions map[string]usa
 		if at.After(lastAt[task]) {
 			lastAt[task] = at
 		}
-	}, func(_ string, task string, _ time.Time, usage *aop.TokenUsage) {
+	}, func(_, _, task string, _ time.Time, usage *aop.TokenUsage) {
 		if tokens[task] == nil {
 			tokens[task] = &UsageTotals{}
 		}

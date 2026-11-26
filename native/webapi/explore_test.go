@@ -18,6 +18,7 @@ import (
 	types "github.com/chainreactors/cyber/core/types"
 	"github.com/chainreactors/cyber/pkg/harness"
 	"github.com/uptrace/bun"
+	"google.golang.org/protobuf/proto"
 )
 
 // 全部为合成数据：临时库、example.test 演示目标、替身 launcher 与替身 Provider。
@@ -357,6 +358,7 @@ type exploreEvents struct {
 	sessions map[string]*turnEvents
 	counts   map[string]map[string]int
 	ended    chan string
+	usage    []*aop.Event // 观察到的 Usage 事件（评估用量测试据此模拟 Hub 落库）
 }
 
 func (e *exploreEvents) observe(event *aop.Event) {
@@ -381,6 +383,7 @@ func (e *exploreEvents) observe(event *aop.Event) {
 		counts[event.GetStatus().GetState()]++
 	case event.GetUsage() != nil:
 		counts["usage"]++
+		e.usage = append(e.usage, proto.CloneOf(event))
 	}
 }
 

@@ -28,6 +28,7 @@ import (
 	corehooks "github.com/chainreactors/cyber/core/hooks"
 	"github.com/chainreactors/cyber/core/operation"
 	coretool "github.com/chainreactors/cyber/core/tool"
+	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/timestamppb"
 )
 
@@ -118,7 +119,7 @@ func (*httpTool) Description() string {
 	return "Send an actual HTTP(S) request within the current saved task's authorized origins and retain bounded request/response evidence. URL, header values and body support {{cred:<credential_id>.username}} and {{cred:<credential_id>.secret}} for credentials of the task asset. Never use it for unauthorized hosts."
 }
 func (*httpTool) Definition() *aop.ToolDefinition {
-	return coretool.Def("webapi_http", "在已保存任务的明确origin授权内发送一次具体HTTP请求；url、headers值、body可用本任务资产账号占位符 {{cred:<id>.username}} 与 {{cred:<id>.secret}}，平台发送前替换，工具结果回替 secret；禁止自报task/session/授权，结果提供有界预览与证据ID。", httpToolArguments{})
+	return coretool.Def("webapi_http", "在已保存任务的明确origin授权内发送一次具体HTTP请求；url、headers值、body可用本任务资产账号占位符 {{cred:<id>.username}} 与 {{cred:<id>.secret}}，平台发送前替换，工具结果回替 secret；禁止自报task/session/授权，结果提供有界预览与证据ID。结果含 response_body_bytes（实际收到的响应体字节数）与 content_length（响应头声明值）；preview_truncated 仅表示预览被截取。", httpToolArguments{})
 }
 
 func buildHTTPRequest(method, rawURL string, headers map[string]string, body []byte) (*http.Request, error) {
@@ -610,6 +611,7 @@ func formatEvidence(model *requestModel, note string) string {
 	if model.StatusCode.Valid {
 		value["http_status"] = model.StatusCode.Int64
 	}
+	addResponseSize(value, model.FlowPB)
 	raw, _ := json.Marshal(value)
 	if len(raw) <= modelToolResultBudget {
 		return string(raw)
@@ -651,6 +653,51 @@ func cutModelPreview(preview string, keep int) string {
 		keep--
 	}
 	return preview[:keep]
+}
+
+// responseSize 是从证据 Flow 现算的响应体大小事实（不另存列）：BodyBytes 为实际保存的响应体字节数
+// （捕获截断时即截断后长度；读取中断时为中断前已收到的字节），ContentLength 为响应头声明值（无或不可解析为 nil）。
+type responseSize struct {
+	BodyBytes     int
+	ContentLength *int64
+}
+
+// evidenceResponseSize 解析存证 flow_pb；无响应（未发送、发送失败未收到响应头）或无法解析时 ok=false。
+func evidenceResponseSize(flowPB []byte) (responseSize, bool) {
+	if len(flowPB) == 0 {
+		return responseSize{}, false
+	}
+	var flow traffic.Flow
+	if proto.Unmarshal(flowPB, &flow) != nil || flow.GetResponse() == nil {
+		return responseSize{}, false
+	}
+	size := responseSize{BodyBytes: len(flow.GetResponse().GetBody())}
+	// 多个 Content-Length 头须全部一致才给出（与 net/http 接受的形态一致），否则省略。
+	var declared *int64
+	for _, header := range flow.GetResponse().GetHeaders() {
+		if !strings.EqualFold(header.GetName(), "Content-Length") {
+			continue
+		}
+		value, err := strconv.ParseInt(strings.TrimSpace(header.GetValue()), 10, 64)
+		if err != nil || value < 0 || (declared != nil && *declared != value) {
+			return size, true
+		}
+		declared = &value
+	}
+	size.ContentLength = declared
+	return size, true
+}
+
+// addResponseSize 把 response_body_bytes / content_length 写入工具结果或证据详情 capture；无响应时都不写。
+func addResponseSize(target map[string]any, flowPB []byte) {
+	size, ok := evidenceResponseSize(flowPB)
+	if !ok {
+		return
+	}
+	target["response_body_bytes"] = size.BodyBytes
+	if size.ContentLength != nil {
+		target["content_length"] = *size.ContentLength
+	}
 }
 
 func nullableBool(value sql.NullBool) *bool {
@@ -811,11 +858,14 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, 500, map[string]string{"error": err.Error()})
 		return
 	}
+	capture := map[string]any{"request": "结构化重建，含完整请求body；非逐字节线上报文", "response_body_limit": maxCaptureBytes, "preview_limit": maxPreviewBytes, "capture_truncated": model.CaptureTruncated, "preview_truncated": model.PreviewTruncated, "auto_decompressed": false}
+	// 按原件（遮盖前）现算，与工具结果一致。
+	addResponseSize(capture, model.FlowPB)
 	response := map[string]any{
 		"metadata": meta, "preview": preview,
 		"flow_protobuf_base64": base64Encode(model.FlowPB),
 		"flow":                 flowJSON,
-		"capture":              map[string]any{"request": "结构化重建，含完整请求body；非逐字节线上报文", "response_body_limit": maxCaptureBytes, "preview_limit": maxPreviewBytes, "capture_truncated": model.CaptureTruncated, "preview_truncated": model.PreviewTruncated, "auto_decompressed": false},
+		"capture":              capture,
 	}
 	if mask {
 		delete(response, "flow_protobuf_base64")

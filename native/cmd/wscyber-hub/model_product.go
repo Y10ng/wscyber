@@ -175,6 +175,8 @@ func (p *productModelProfile) ReloadProvider(ctx context.Context, config provide
 	if err != nil {
 		return errors.New("无法构造模型供应商；当前实例未被替换")
 	}
+	// 只拦 ChatCompletion 中的上游评估调用（verdict），把其 usage 计入任务/全局用量；其余透传（见 webapi/eval_usage.go）。
+	client = p.capability.EvaluatorUsageProvider(client)
 	if err := ctx.Err(); err != nil {
 		closeProductProvider(client)
 		return errors.New("节点配置应用已取消；旧实例不变")

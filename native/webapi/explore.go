@@ -166,6 +166,8 @@ type exploreProgress struct {
 type exploreTracker struct {
 	store *taskStore
 	now   func() time.Time
+	// claims 登记认领成功的评估，供模型节点 Provider 包装层把评估调用用量归属到研究会话（eval_usage.go）；可为 nil。
+	claims *evalClaimRegistry
 
 	mu       sync.Mutex
 	pending  map[string]explorePending  // 研究会话 → 最近一次结束、尚未评估的 Run
@@ -180,6 +182,7 @@ func newExploreTracker(store *taskStore) *exploreTracker {
 // 宿主没有 prompt 扩展（只装工具的测试宿主）时不注册 Contribution。
 func (c *Capability) registerExplore(scope *extension.Scope, registry *corehooks.Registry) (*corehooks.Subscription, error) {
 	tracker := newExploreTracker(c.store)
+	tracker.claims = c.evalClaims
 	contribution := agentprompt.Contribution{Name: "wscyber.webapi.explore", Targets: []agentprompt.Target{agentprompt.EvaluatorRequest}, Apply: tracker.applyEvaluator}
 	if err := extension.Add(scope, contribution); err != nil && !errors.Is(err, resource.ErrTypeUnknown) {
 		return nil, err
@@ -272,8 +275,11 @@ func (x *exploreTracker) applyEvaluator(ctx context.Context, document *agentprom
 	}
 	section := x.render(ctx, sessionID, item, evaluationRound(input.Evaluation.Progress))
 	if err := document.After(agentprompt.SectionRequest, exploreSectionID, agentprompt.Static(section)); err != nil {
-		return document.Add(exploreSectionID, agentprompt.Static(section))
+		if err := document.Add(exploreSectionID, agentprompt.Static(section)); err != nil {
+			return err
+		}
 	}
+	x.claims.record(sessionID, item.taskID, input.Evaluation, section)
 	return nil
 }
 

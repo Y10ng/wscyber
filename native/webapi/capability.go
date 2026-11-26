@@ -327,6 +327,8 @@ type Capability struct {
 	subsessions sync.Map
 	// subsessionModelCalls 是子会话的模型请求计数（*atomic.Int64），SessionEnd 清除。
 	subsessionModelCalls sync.Map
+	// evalClaims 是持续探索评估的认领登记（评估调用用量归属，见 eval_usage.go）。
+	evalClaims *evalClaimRegistry
 }
 
 // NewCapability 创建能力。database 是已迁移的 PostgreSQL 库（与原生存储同库、分池）；
@@ -340,7 +342,8 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 		return nil, fmt.Errorf("打开 webapi 任务存储: %w", err)
 	}
 	capability := &Capability{store: store, approvals: newApprovalRuntime(), instance: "hub_" + newSessionID() + newSessionID(),
-		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName)}
+		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName),
+		evalClaims: newEvalClaimRegistry()}
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }

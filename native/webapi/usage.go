@@ -59,6 +59,8 @@ type UsageTask struct {
 	UsageTotals
 }
 
+// UsageSession 是任务用量“按会话”的一行。Role：research / verification / report / retest / subagent，
+// 以及 evaluator（持续探索评估调用，session_id 为其研究会话，与研究会话的 Agent 轮分行）。
 type UsageSession struct {
 	SessionID string `json:"session_id"`
 	Role      string `json:"role"`
@@ -284,20 +286,26 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 	days := map[string]*UsageTotals{}
 	models := map[string]*UsageTotals{}
 	tasks := map[string]*UsageTotals{}
-	bySession := map[string]*UsageTotals{}
 	bucket := func(m map[string]*UsageTotals, key string) *UsageTotals {
 		if m[key] == nil {
 			m[key] = &UsageTotals{}
 		}
 		return m[key]
 	}
-	report.SkippedEvents, err = s.scanUsage(ctx, sessions, taskIDs, start, end, nil, func(session, task string, at time.Time, usage *aop.TokenUsage) {
+	// 按会话的键：会话 ID + 登记表自带角色（评估调用与其研究会话分行显示）。
+	type sessionKey struct{ session, role string }
+	bySessionRole := map[sessionKey]*UsageTotals{}
+	report.SkippedEvents, err = s.scanUsage(ctx, sessions, taskIDs, start, end, nil, func(session, role, task string, at time.Time, usage *aop.TokenUsage) {
 		at = at.In(time.Local)
 		report.Totals.add(usage)
 		bucket(days, at.Format("2006-01-02")).add(usage)
 		bucket(models, usage.GetModel()).add(usage)
 		if taskID != "" {
-			bucket(bySession, session).add(usage)
+			key := sessionKey{session, role}
+			if bySessionRole[key] == nil {
+				bySessionRole[key] = &UsageTotals{}
+			}
+			bySessionRole[key].add(usage)
 		} else {
 			bucket(tasks, task).add(usage)
 		}
@@ -318,11 +326,19 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 	})
 	if taskID != "" {
 		list := []UsageSession{}
-		for session, totals := range bySession {
-			ref := sessions[session]
-			list = append(list, UsageSession{SessionID: session, Role: ref.role, FindingID: ref.findingID, ReportID: ref.reportID, UsageTotals: *totals})
+		for key, totals := range bySessionRole {
+			ref := sessions[key.session]
+			entry := UsageSession{SessionID: key.session, Role: ref.role, FindingID: ref.findingID, ReportID: ref.reportID, UsageTotals: *totals}
+			if key.role != "" {
+				// 评估调用一行：session_id 为其研究会话（未归属的评估行不进任务查询）。
+				entry = UsageSession{SessionID: key.session, Role: key.role, UsageTotals: *totals}
+			}
+			list = append(list, entry)
 		}
 		sort.Slice(list, func(i, j int) bool {
+			if list[i].TotalTokens == list[j].TotalTokens && list[i].SessionID == list[j].SessionID {
+				return list[i].Role < list[j].Role
+			}
 			return byTotalDesc(list[i].UsageTotals, list[j].UsageTotals, list[i].SessionID, list[j].SessionID)
 		})
 		report.BySession = &list

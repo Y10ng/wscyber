@@ -98,4 +98,4 @@
 
 - 整个 Goal 循环只有一对 `TurnStarted`/`TurnEnded`（会话层 `executeRun` 包住 `RunWithEval`，各轮共用同一 turn_id），中间有 `eval_start/eval_end` 状态事件与 feedback 用户消息。因此计划后续的 `sessionEnded`、任务 running/idle、`SessionRunning` 在评估与后续轮次期间仍判为运行中，最终结束后才判结束。
 - unknown 阻断（`ModelRequestPolicy` 按 session+turn 查未决 HTTP，Goal 各轮共用 turn_id）：未决请求出现后本轮模型调用被拒（`error`，上游不评估、直接结束），或工具以 `terminated` 结束本轮（上游仍会评估）；后者下一轮首个模型调用必被拒，不会绕过阻断。为使循环正常停在本轮而不是以 error 结束，评估时若本 turn 有未决 HTTP，黑板段首行要求评估器判 `pass=false, continue=false`。
-- 用量：评估调用由上游直接调 Provider，不产生 `Event_Usage`，**不计入**平台用量统计（已知缺口，属上游行为）。
+- 用量：评估调用由上游直接调 Provider，不产生 `Event_Usage`；平台在正式模型节点的 Provider 外包一层，识别上游 `verdict` 评估调用并把响应 usage 登记到 `webapi_eval_usage`（B-R3），归属用本节第 2 步的认领：认领成功时记下认领原文，评估请求提示词恰命中一条才归该研究会话与任务，否则只计全局。任务用量 = Agent 各轮 + 各次评估（含重试），“按会话”中评估单列一行 `role=evaluator`。口径见 `native/USAGE.md`。不改上游评估逻辑与提示词。
