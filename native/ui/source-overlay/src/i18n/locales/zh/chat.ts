@@ -826,6 +826,7 @@ export default {
     usageRoleVerification: '独立验证',
     usageRoleReport: '报告',
     usageRoleRetest: '复测',
+    usageRoleEvaluator: '评估',
     usageRoleSubagent: '子 Agent',
     usageSkipped: '{{count}} 条事件无法解析',
     usageNote: '统计模型调用上报的 tokens；上下文压缩、摘要等未上报用量的调用不计入。未配置价格，不显示费用。',

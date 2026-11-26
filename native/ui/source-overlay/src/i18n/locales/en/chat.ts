@@ -830,6 +830,7 @@ export default {
     usageRoleVerification: 'Verification',
     usageRoleReport: 'Report',
     usageRoleRetest: 'Retest',
+    usageRoleEvaluator: 'Evaluator',
     usageRoleSubagent: 'Subagent',
     usageSkipped: '{{count}} events could not be parsed',
     usageNote: 'Counts tokens reported by model calls; calls that do not report usage (context compaction, summaries) are excluded. No pricing is configured, so no cost is shown.',
