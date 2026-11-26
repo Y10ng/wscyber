@@ -66,7 +66,8 @@ func (s *taskStore) egressTaskForSession(ctx context.Context, sessionID string) 
 }
 
 // insertEgressFlow 序列化方式与 webapi_requests.flow_pb 相同（proto.Marshal(traffic.Flow)）。
-func (s *taskStore) insertEgressFlow(ctx context.Context, model *egressFlowModel, flow *traffic.Flow) error {
+// proxy 非空（经出口代理的连接）时同事务写代理标注。
+func (s *taskStore) insertEgressFlow(ctx context.Context, model *egressFlowModel, flow *traffic.Flow, proxy ...*EgressProxyMark) error {
 	flowPB, err := proto.Marshal(flow)
 	if err != nil {
 		return err
@@ -76,8 +77,15 @@ func (s *taskStore) insertEgressFlow(ctx context.Context, model *egressFlowModel
 	}
 	model.ID, model.FlowPB = newEgressFlowID(), flowPB
 	err = s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewInsert().Model(model).Exec(ctx)
-		return err
+		if _, err := tx.NewInsert().Model(model).Exec(ctx); err != nil {
+			return err
+		}
+		for _, mark := range proxy {
+			if err := insertRecordEgressTx(ctx, tx, recordKindEgressFlow, model.ID, model.TaskID, mark); err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	return err
 }
@@ -121,6 +129,8 @@ type EgressFlowSummary struct {
 	Error       string  `json:"error"`
 	CreatedAt   string  `json:"created_at"`
 	CompletedAt *string `json:"completed_at"`
+	// EgressProxy：经出口代理的上游连接为 {id,name,type}（写入时快照），直连/拒绝为 null。
+	EgressProxy *EgressProxyMark `json:"egress_proxy"`
 }
 
 func egressFlowSummary(model egressFlowModel) EgressFlowSummary {
@@ -213,9 +223,20 @@ func (c *Capability) handleEgressList(w http.ResponseWriter, r *http.Request) {
 	if hasMore {
 		models = models[:limit]
 	}
+	ids := make([]string, 0, len(models))
+	for _, model := range models {
+		ids = append(ids, model.ID)
+	}
+	marks, err := c.store.recordEgressMarks(r.Context(), recordKindEgressFlow, ids)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取出口代理标注失败"})
+		return
+	}
 	items := make([]EgressFlowSummary, 0, len(models))
 	for _, model := range models {
-		items = append(items, egressFlowSummary(model))
+		summary := egressFlowSummary(model)
+		summary.EgressProxy = marks[model.ID]
+		items = append(items, summary)
 	}
 	response := map[string]any{"items": items, "has_more": hasMore, "next_cursor": nil}
 	if hasMore {
@@ -253,8 +274,15 @@ func (c *Capability) handleEgressGet(w http.ResponseWriter, r *http.Request) {
 	if model.Decision == egressDenied {
 		capture["note"] = "代理在连接目标之前拒绝，未发送；只有请求行与请求头，没有 body 与响应"
 	}
+	marks, err := c.store.recordEgressMarks(r.Context(), recordKindEgressFlow, []string{model.ID})
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取出口代理标注失败"})
+		return
+	}
+	summary := egressFlowSummary(*model)
+	summary.EgressProxy = marks[model.ID]
 	writeJSON(w, 200, map[string]any{
-		"summary": egressFlowSummary(*model), "host": model.Host,
+		"summary": summary, "host": model.Host, "egress_proxy": summary.EgressProxy,
 		"flow": flowJSON, "flow_protobuf_base64": base64Encode(model.FlowPB), "capture": capture,
 	})
 }

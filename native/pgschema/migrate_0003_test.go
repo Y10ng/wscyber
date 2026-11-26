@@ -32,11 +32,8 @@ func TestMigrate0003OnPreviousWithData(t *testing.T) {
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := pgschema.Migrate(ctx, db); err != nil || !slices.Equal(result.Applied, []string{"0003"}) {
+	if result, err := pgschema.MigrateUpTo(ctx, db, "0003"); err != nil || !slices.Equal(result.Applied, []string{"0003"}) {
 		t.Fatalf("应用 0003: %v %v", result.Applied, err)
-	}
-	if err := pgschema.RequireCurrent(ctx, db); err != nil {
-		t.Fatal(err)
 	}
 	insert := func(tenant, id, taskID string) error {
 		return withTenant(t, db, tenant, func(ctx context.Context, tx bun.Tx) error {

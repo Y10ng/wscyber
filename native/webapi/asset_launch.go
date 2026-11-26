@@ -215,6 +215,8 @@ type AssetLaunchOptions struct {
 	Objective string `json:"objective"`
 	Scope     string `json:"scope"`
 	Approval  string `json:"approval"`
+	// EgressProxy 覆盖新任务的出口代理设置（PX1）；省略＝拷贝资产设置。已存在的任务不改。
+	EgressProxy *EgressSetting `json:"egress_proxy,omitempty"`
 }
 
 // AssetLaunchProgress 如实记录已完成到哪一步。
@@ -282,6 +284,13 @@ func (c *Capability) LaunchAssetTask(ctx context.Context, assetID, taskID string
 	if opts.Approval != "" && opts.Approval != ApprovalOff && opts.Approval != ApprovalHighRisk && opts.Approval != ApprovalAll {
 		return nil, launchFail(http.StatusBadRequest, "validate", "approval 只能是 off、high_risk 或 all", nil)
 	}
+	if opts.EgressProxy != nil {
+		setting, err := validateEgressSetting(opts.EgressProxy, true)
+		if err != nil {
+			return nil, launchFail(http.StatusBadRequest, "validate", err.Error(), nil)
+		}
+		opts.EgressProxy = &setting
+	}
 	unlock := c.taskLaunchLock(taskID)
 	defer unlock()
 
@@ -339,9 +348,21 @@ func (c *Capability) LaunchAssetTask(ctx context.Context, assetID, taskID string
 			scenario = &taskScenarioModel{Scenario: assetScenario.Scenario, DoneCriteria: assetScenario.DoneCriteria, MaxRounds: assetScenario.MaxRounds}
 		}
 	}
-	task, created, err := c.store.createAssetTask(ctx, assetID, taskID, knownInfo, objective, origins, scope, approval, scenario)
+	// 出口代理设置（PX1）：发起时覆盖，否则拷贝资产设置（同 scope/approval/场景：新建时拷贝，之后不随资产重算）。
+	egress := opts.EgressProxy
+	if existing == nil && egress == nil {
+		assetEgress, err := c.store.assetEgress(ctx, assetID)
+		if err != nil {
+			return nil, launchFail(http.StatusInternalServerError, "task", "读取资产出口设置失败", nil)
+		}
+		egress = &assetEgress
+	}
+	task, created, err := c.store.createAssetTask(ctx, assetID, taskID, knownInfo, objective, origins, scope, approval, scenario, egress)
 	if errors.Is(err, errAssetTaskOther) {
 		return nil, launchFail(http.StatusConflict, "task", errAssetTaskOther.Error(), nil)
+	}
+	if errors.Is(err, errEgressProxyMissing) {
+		return nil, launchFail(http.StatusBadRequest, "validate", err.Error(), nil)
 	}
 	if err != nil {
 		return nil, launchFail(http.StatusInternalServerError, "task", "保存任务失败", nil)

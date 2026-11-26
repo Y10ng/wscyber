@@ -18,18 +18,22 @@ const (
 	requestCompleted     = "completed"
 	requestUnknown       = "unknown"
 	requestCaptureFailed = "capture_failed"
+	// requestProxyFailed：生效值是出口代理而代理阶段失败（或出口配置不可用），目标请求字节未发出；
+	// sent=false、记录即完成，与 denied 同属“未发送”，不进未决保护（native/PROXY.md §3）。
+	requestProxyFailed = "proxy_failed"
 )
 
 type requestSpec struct {
 	method, url, fingerprint string
 	body                     []byte
 	flow                     *traffic.Flow
+	egress                   *EgressProxyMark // 经出口代理发送时的标注（直连为 nil），与认领同事务写入
 }
 
 // unsentRequestStatus 是发送前即终止的状态：sent=false，记录即完成。
 func unsentRequestStatus(status string) bool {
 	switch status {
-	case "denied", "review_required", requestReviewDenied, requestReviewExpired, requestReviewCanceled:
+	case "denied", "review_required", requestReviewDenied, requestReviewExpired, requestReviewCanceled, requestProxyFailed:
 		return true
 	}
 	return false
@@ -127,6 +131,9 @@ func (s *taskStore) claimRequest(ctx context.Context, inv operation.Invocation, 
 			model = &existing
 			return nil
 		}
+		if err := insertRecordEgressTx(ctx, tx, recordKindRequest, model.ID, taskID, spec.egress); err != nil {
+			return err
+		}
 		var unresolved requestModel
 		err = tx.NewSelect().Model(&unresolved).Where("task_id = ? AND fingerprint = ? AND id != ? AND status IN (?, ?, ?)", taskID, spec.fingerprint, model.ID, "claimed", requestUnknown, requestCaptureFailed).OrderExpr(`created_at COLLATE "C" ASC`).Limit(1).Scan(ctx)
 		if err == nil {
@@ -169,9 +176,13 @@ func (s *taskStore) finish(ctx context.Context, id, status, reason string, previ
 	}
 	var model requestModel
 	now := time.Now().UTC().Format(time.RFC3339Nano)
+	sent := sql.NullBool{Bool: statusCode != nil, Valid: statusCode != nil}
+	if unsentRequestStatus(status) {
+		sent = sql.NullBool{Bool: false, Valid: true} // 发送前即终止（如代理阶段失败）：确知未发送。
+	}
 	err = s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		res, err := tx.NewUpdate().Model(&requestModel{
-			Status: status, Reason: reason, Sent: sql.NullBool{Bool: statusCode != nil, Valid: statusCode != nil}, Preview: preview,
+			Status: status, Reason: reason, Sent: sent, Preview: preview,
 			PreviewTruncated: previewTruncated, CaptureTruncated: captureTruncated,
 			StatusCode: sql.NullInt64{Int64: int64(valueOrZero(statusCode)), Valid: statusCode != nil},
 			FlowPB:     flowPB, CompletedAt: sql.NullString{String: now, Valid: true},

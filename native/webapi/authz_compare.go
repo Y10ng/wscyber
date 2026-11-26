@@ -295,7 +295,7 @@ func (t *authzCompareTool) executeVariant(ctx context.Context, inv operation.Inv
 	result := AuthzCompareVariant{Label: variant.input.Label, Status: "error", Hint: authzHintNotSent}
 	variantInv := inv
 	variantInv.CallID = fmt.Sprintf("%s%s:%d", authzCompareCallPrefix, inv.CallID, index+1)
-	recorder := requestRecorder{store: t.store, inv: variantInv, taskID: taskID}
+	recorder := requestRecorder{store: t.store, secrets: t.secrets, inv: variantInv, taskID: taskID}
 	decision, reason := httpPolicyDecision(policy, origins, variant.req, variant.review, variant.body)
 	if decision == "review_required" {
 		result.Status = "review_required"
@@ -341,6 +341,11 @@ func (t *authzCompareTool) executeVariant(ctx context.Context, inv operation.Inv
 			result.detail = "发送前认领失败，0发送：" + publicStoreError(res.err)
 		}
 		return result
+	case requestProxyFailed:
+		// 出口代理阶段失败：目标请求未发送（sent=false），不是未知结果。
+		result.Status = requestProxyFailed
+		model = res.model
+		result.detail = res.note
 	case sendLost, requestUnknown, requestCaptureFailed:
 		result.Status = "unknown"
 		model = res.model

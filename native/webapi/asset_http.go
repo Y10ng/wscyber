@@ -85,6 +85,8 @@ type saveAsset struct {
 	DoneCriteria *string `json:"done_criteria"`
 	// 持续探索最大轮数（M3）：未提供＝保留当前值；提供须为 1..20。
 	MaxRounds *int `json:"max_rounds"`
+	// 出口代理（PX1）：未提供＝保留当前值（新资产为 inherit）；提供则校验后保存。
+	EgressProxy *EgressSetting `json:"egress_proxy"`
 }
 
 func validateSaveAsset(id string, body *saveAsset) (*assetModel, error) {
@@ -229,6 +231,29 @@ func (c *Capability) handleAssetPut(w http.ResponseWriter, r *http.Request) {
 		savedRounds = beforeScenario.MaxRounds
 	}
 	model.MaxRounds = newTaskScenario(model.ScenarioKey, model.DoneCriteria, false).withMaxRounds(savedRounds).MaxRounds
+	var egress *EgressSetting
+	if body.EgressProxy != nil {
+		setting, err := validateEgressSetting(body.EgressProxy, true)
+		if err != nil {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if setting.Mode == egressModeProxy {
+			if proxy, err := c.store.proxyByID(r.Context(), setting.proxyID()); err != nil {
+				writeError(w, http.StatusInternalServerError, "读取代理档失败")
+				return
+			} else if proxy == nil {
+				writeError(w, http.StatusBadRequest, errEgressProxyMissing.Error())
+				return
+			}
+		}
+		egress = &setting
+	}
+	beforeEgress, err := c.store.assetEgress(r.Context(), id)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取资产出口设置失败")
+		return
+	}
 	created, err := c.store.putAsset(r.Context(), *model)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存资产失败")
@@ -240,7 +265,21 @@ func (c *Capability) handleAssetPut(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 	}
+	if egress != nil {
+		err := c.store.write(r.Context(), nil, func(ctx context.Context, tx bun.Tx) error { return putAssetEgressTx(ctx, tx, id, *egress) })
+		if errors.Is(err, errEgressProxyMissing) {
+			writeError(w, http.StatusBadRequest, err.Error())
+			return
+		}
+		if err != nil {
+			writeError(w, http.StatusInternalServerError, "保存资产出口设置失败")
+			return
+		}
+	}
 	c.auditAssetSave(r.Context(), before, *model)
+	if egress != nil && !sameEgressSetting(beforeEgress, *egress) {
+		c.auditEgressSetting(r.Context(), "asset.egress", "asset", id, "", id, "修改资产「"+model.Name+"」出口代理", beforeEgress, *egress)
+	}
 	status := http.StatusOK
 	if created {
 		status = http.StatusCreated
@@ -303,7 +342,7 @@ func (c *Capability) handleCredentialPut(w http.ResponseWriter, r *http.Request)
 	}
 	var sealed *string
 	if body.Secret != nil && *body.Secret != "" {
-		existing, err := c.store.hasStoredSecrets(r.Context())
+		existing, err := c.store.hasAnySecretCipher(r.Context())
 		if err != nil {
 			writeError(w, http.StatusInternalServerError, "读取测试账号失败")
 			return

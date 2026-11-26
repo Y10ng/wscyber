@@ -715,9 +715,14 @@ func (c *Capability) handleTaskActivity(w http.ResponseWriter, r *http.Request) 
 		items = items[start:]
 	}
 	hasMore := len(items) > limit
-	var next any
 	if hasMore {
 		items = items[:limit]
+	}
+	if items == nil {
+		items = []ActivityItem{} // 空任务返回空数组而不是 null，前端无需兜底。
+	}
+	var next any
+	if hasMore {
 		last := items[len(items)-1]
 		next = encodeKeyCursor(last.At, last.ID)
 	}

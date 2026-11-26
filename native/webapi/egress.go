@@ -24,6 +24,7 @@ import (
 	"github.com/chainreactors/cyber/core/operation"
 	toolhooks "github.com/chainreactors/cyber/core/tool/hooks"
 	proxytool "github.com/chainreactors/cyber/tools/proxy"
+	mitmproxy "github.com/chainreactors/utils/mitmproxy/proxy"
 )
 
 // 全工具出口（B2）：终端（bash/tmux）子进程、浏览器 playwright 与爬虫 katana（M5c，见 browser.go）经上游 MITM ProxyHub 出网。
@@ -39,16 +40,76 @@ const (
 
 var errEgressDenied = errors.New("全工具出口拒绝")
 
-// egressRoute 是一次真实执行（一个终端进程）的归属。
+// egressRoute 是一次真实执行（一个终端进程）的归属；usage 记录本执行各上游连接实际走的出口（代理标注用）。
 type egressRoute struct {
 	sessionID, turnID, callID, tool string
+	usage                           *egressRouteUsage
+}
+
+// egressRouteUsage：按拨号地址（host:port，小写）记最近一次上游连接经过的代理与代理阶段失败类别。
+// flow 完成时按 flow URL 的 host:port 取回，写证据标注；直连不记。
+type egressRouteUsage struct {
+	mu     sync.Mutex
+	byAddr map[string]egressDialUse
+}
+
+type egressDialUse struct {
+	proxy   *EgressProxyMark
+	failure string
+}
+
+func (u *egressRouteUsage) record(address string, use egressDialUse) {
+	if u == nil {
+		return
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	if u.byAddr == nil {
+		u.byAddr = map[string]egressDialUse{}
+	}
+	u.byAddr[egressAddrKey(address)] = use
+}
+
+func (u *egressRouteUsage) lookup(address string) (egressDialUse, bool) {
+	if u == nil {
+		return egressDialUse{}, false
+	}
+	u.mu.Lock()
+	defer u.mu.Unlock()
+	use, ok := u.byAddr[egressAddrKey(address)]
+	return use, ok
+}
+
+func egressAddrKey(address string) string {
+	host, port, err := net.SplitHostPort(address)
+	if err != nil {
+		return strings.ToLower(address)
+	}
+	return net.JoinHostPort(strings.ToLower(strings.Trim(host, "[]")), port)
+}
+
+// flowDialAddress 是 flow URL 对应的上游拨号地址（缺省端口按 scheme 补齐）。
+func flowDialAddress(rawURL string) string {
+	u, err := url.Parse(rawURL)
+	if err != nil || u.Host == "" {
+		return ""
+	}
+	port := u.Port()
+	if port == "" {
+		port = "80"
+		if strings.EqualFold(u.Scheme, "https") {
+			port = "443"
+		}
+	}
+	return net.JoinHostPort(u.Hostname(), port)
 }
 
 // egressEndpoint 包装上游 ProxyHub 的 egress.Endpoint：Egress 额外登记令牌→会话。
 type egressEndpoint struct {
-	hub   *proxytool.ProxyHub
-	store *taskStore
-	now   func() time.Time
+	hub     *proxytool.ProxyHub
+	store   *taskStore
+	secrets *secretBox
+	now     func() time.Time
 
 	mu          sync.RWMutex
 	byToken     map[string]egressRoute
@@ -57,8 +118,8 @@ type egressEndpoint struct {
 
 var _ egress.Endpoint = (*egressEndpoint)(nil)
 
-func newEgressEndpoint(hub *proxytool.ProxyHub, store *taskStore) *egressEndpoint {
-	return &egressEndpoint{hub: hub, store: store, now: time.Now, byToken: map[string]egressRoute{}, byOperation: map[string]egressRoute{}}
+func newEgressEndpoint(hub *proxytool.ProxyHub, store *taskStore, secrets *secretBox) *egressEndpoint {
+	return &egressEndpoint{hub: hub, store: store, secrets: secrets, now: time.Now, byToken: map[string]egressRoute{}, byOperation: map[string]egressRoute{}}
 }
 
 // ProxyURL 是不含令牌的基础地址：只作为终端基础环境的默认值，未经 Egress
@@ -84,7 +145,7 @@ func (e *egressEndpoint) egressFor(ctx context.Context, tool string) (string, st
 		return proxyURL, caPath, release
 	}
 	info := operation.FromContext(ctx)
-	route := egressRoute{sessionID: info.Invocation.SessionID, turnID: info.Invocation.TurnID, callID: info.Invocation.CallID, tool: tool}
+	route := egressRoute{sessionID: info.Invocation.SessionID, turnID: info.Invocation.TurnID, callID: info.Invocation.CallID, tool: tool, usage: &egressRouteUsage{}}
 	e.mu.Lock()
 	e.byToken[token] = route
 	if info.OperationID != "" {
@@ -240,6 +301,46 @@ func (e *egressEndpoint) authorize(req *http.Request) error {
 	return nil
 }
 
+// dialUpstream 是 ProxyHub 上游拨号（装为 hub.State() 的当前 Dial；上游 hub.dial 对“有令牌且租约无专用 dial”的
+// 连接调用它，ctx 里带本连接的出口令牌）。按令牌 → 会话 → 任务现查出口生效值（普通对话用全局默认）：
+// 直连或经代理；代理不可用即失败，绝不回落直连。放行/拒绝已在 authorize 里按目标做完（范围检查不变）。
+func (e *egressEndpoint) dialUpstream(ctx context.Context, network, address string) (net.Conn, error) {
+	route, ok := e.routeForToken(mitmproxy.ProxyAuthUser(ctx))
+	if !ok {
+		return nil, errEgressNoRoute
+	}
+	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	taskID := ""
+	task, err := e.store.egressTaskForSession(lookup, route.sessionID)
+	if err != nil {
+		route.usage.record(address, egressDialUse{failure: egressConfigUnavailable})
+		return nil, &egressProxyError{category: egressConfigUnavailable}
+	}
+	if task != nil {
+		taskID = task.ID
+	}
+	decision, err := e.store.resolveEgress(lookup, e.secrets, taskID)
+	if err != nil {
+		route.usage.record(address, egressDialUse{failure: egressConfigUnavailable})
+		return nil, &egressProxyError{category: egressConfigUnavailable}
+	}
+	if decision.Proxy == nil {
+		route.usage.record(address, egressDialUse{})
+		return directDialer.DialContext(ctx, network, address)
+	}
+	conn, err := dialViaProxy(ctx, decision.Proxy, network, address, directDialTimeout, nil)
+	use := egressDialUse{proxy: decision.Proxy.mark()}
+	var proxyErr *egressProxyError
+	if errors.As(err, &proxyErr) {
+		use.failure = proxyErr.category
+	}
+	route.usage.record(address, use)
+	return conn, err
+}
+
+var errEgressNoRoute = errors.New("出口令牌已失效，不连接上游")
+
 // denyUnrouted 记录一条未带令牌、由本地中继直接拒绝的请求（浏览器在两次调用之间的后台请求）。
 func (e *egressEndpoint) denyUnrouted(sessionID, tool string, req *http.Request, reason string) {
 	ctx := context.WithoutCancel(req.Context())
@@ -347,16 +448,29 @@ func (e *egressEndpoint) flowCompleted(ctx context.Context, event toolhooks.Flow
 	if u, err := url.Parse(request.GetUrl()); err == nil {
 		model.Host = strings.ToLower(u.Hostname())
 	}
+	var mark *EgressProxyMark
+	if use, ok := route.usage.lookup(flowDialAddress(request.GetUrl())); ok {
+		mark = use.proxy
+		if use.failure != "" && flow.GetResponse().GetStatusCode() == 0 {
+			// 上游连接失败在代理阶段（隧道未建立）：请求确未发到目标。
+			model.Sent.Valid = true
+			model.Error = proxyFailureReason(use.failure)
+		}
+	}
 	if status := flow.GetResponse().GetStatusCode(); status != 0 {
 		model.Sent.Bool, model.Sent.Valid = true, true
 		model.HTTPStatus.Int64, model.HTTPStatus.Valid = int64(status), true
 	} // 无响应：发送结果未知（sent=NULL），不推断。
-	return struct{}{}, e.store.insertEgressFlow(ctx, model, flow)
+	return struct{}{}, e.store.insertEgressFlow(ctx, model, flow, mark)
 }
 
 // egressExtension 随节点 Load 启动 ProxyHub、Close 停止；发布包装后的 egress.Endpoint。
+// egressAutoDialLabel 只是 State.ActiveProxy 的展示值（上游把 SetAutoDial 的第一个参数当作当前出口说明）。
+const egressAutoDialLabel = "wscyber-egress://per-connection"
+
 type egressExtension struct {
 	store    *taskStore
+	secrets  *secretBox
 	caDir    string
 	resource *proxytool.Resource
 	sub      *corehooks.Subscription
@@ -366,7 +480,7 @@ type egressExtension struct {
 // EgressExtension 返回节点用的全工具出口扩展，替代 harness.NoEgress()。
 // CA 放 state-dir 下 egress-ca/（0700），不在节点工作区内。
 func (c *Capability) EgressExtension() extension.Extension {
-	return &egressExtension{store: c.store, caDir: c.egressCADir}
+	return &egressExtension{store: c.store, secrets: c.secrets, caDir: c.egressCADir}
 }
 
 func (x *egressExtension) Load(scope *extension.Scope) error {
@@ -385,8 +499,10 @@ func (x *egressExtension) Load(scope *extension.Scope) error {
 	}
 	x.resource = proxytool.NewProxyHub(proxytool.NewState(""), proxytool.NewFlowStore(egressFlowRing), x.caDir, true, registry)
 	hub := x.resource.ProxyHub
-	x.endpoint = newEgressEndpoint(hub, x.store)
+	x.endpoint = newEgressEndpoint(hub, x.store, x.secrets)
 	hub.SetProxyAuth(x.endpoint.authorize)
+	// 上游拨号按连接现查出口生效值（PX1）：上游 hub.dial 对本扩展登记的令牌（租约无专用 dial）走 State 当前 Dial。
+	hub.State().SetAutoDial(egressAutoDialLabel, x.endpoint.dialUpstream)
 	x.sub = toolhooks.FlowCompletedObserved.On(registry, "wscyber-egress", x.endpoint.flowCompleted)
 	if err := x.resource.Start(scope.Init()); err != nil {
 		return err

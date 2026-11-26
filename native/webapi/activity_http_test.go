@@ -163,6 +163,18 @@ func TestActivityReasoningStatus(t *testing.T) {
 	}
 }
 
+// 空任务：items 是空数组而不是 null（前端无需兜底）。
+func TestActivityFeedEmptyItemsArray(t *testing.T) {
+	f := newGlobalFixture(t)
+	if _, err := f.cap.store.Save(t.Context(), "TE", "合成目标", "空活动", []string{"http://example.test"}); err != nil {
+		t.Fatal(err)
+	}
+	status, raw := f.do("GET", "/api/webapi/tasks/TE/activity", "")
+	if status != 200 || !strings.Contains(raw, `"items":[]`) {
+		t.Fatalf("空任务活动 = %d %s", status, raw)
+	}
+}
+
 func TestActivityFeed(t *testing.T) {
 	f := newGlobalFixture(t)
 	seedActivity(t, f)

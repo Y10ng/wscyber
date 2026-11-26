@@ -317,7 +317,7 @@ func (c *Capability) handleVulnCardReplay(w http.ResponseWriter, r *http.Request
 		return
 	}
 	replayID := "rp_" + newSessionID() + newSessionID()
-	recorder := requestRecorder{store: c.store, taskID: task.ID, trusted: true,
+	recorder := requestRecorder{store: c.store, secrets: c.secrets, taskID: task.ID, trusted: true,
 		inv: operation.Invocation{SessionID: replaySessionID, TurnID: replayID, CallID: fmt.Sprintf("step-%d", step)}}
 	switch decision, reason := httpPolicyDecision(policy, task.Origins, req, reviewHeaders, body); decision {
 	case "denied":
@@ -365,6 +365,10 @@ func (c *Capability) handleVulnCardReplay(w http.ResponseWriter, r *http.Request
 		return
 	case sendExisting:
 		writeError(w, http.StatusInternalServerError, "重放记录冲突，未发送")
+		return
+	case requestProxyFailed:
+		// 出口代理阶段失败：未发送（sent=false），不计限频、不登记 vuln.replay。
+		writeReplayError(w, http.StatusBadGateway, res.note, map[string]any{"status": requestProxyFailed, "evidence_id": detail["evidence_id"]})
 		return
 	default: // unknown / capture_failed / lost：已尝试发送，结果未知，不重试
 		sent = true

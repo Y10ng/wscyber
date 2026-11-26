@@ -75,6 +75,8 @@ type Asset struct {
 	Credentials []AssetCredential `json:"credentials"`
 	// Scenario 是资产默认研究场景（M1），发起任务与计划发起时拷贝到任务。
 	Scenario TaskScenario `json:"scenario"`
+	// EgressProxy 是资产出口代理设置（PX1）：inherit（跟随全局）/ direct / proxy(proxy_id)；发起任务与计划发起时拷贝到任务。
+	EgressProxy EgressSetting `json:"egress_proxy"`
 }
 
 type AssetCredential struct {
@@ -175,6 +177,9 @@ func (s *taskStore) asset(ctx context.Context, id string) (*Asset, error) {
 		return nil, err
 	}
 	asset.Scenario = scenarios[id].view()
+	if asset.EgressProxy, err = s.assetEgress(ctx, id); err != nil {
+		return nil, err
+	}
 	return asset, nil
 }
 
@@ -198,6 +203,10 @@ func (s *taskStore) listAssets(ctx context.Context, archived bool) ([]*Asset, er
 	if err != nil {
 		return nil, err
 	}
+	egress, err := s.assetEgressMap(ctx, ids)
+	if err != nil {
+		return nil, err
+	}
 	out := make([]*Asset, 0, len(models))
 	for index := range models {
 		asset, err := models[index].toAsset(credentials[models[index].ID])
@@ -205,6 +214,10 @@ func (s *taskStore) listAssets(ctx context.Context, archived bool) ([]*Asset, er
 			return nil, err
 		}
 		asset.Scenario = scenarios[models[index].ID].view()
+		asset.EgressProxy = inheritSetting()
+		if setting, ok := egress[models[index].ID]; ok {
+			asset.EgressProxy = setting
+		}
 		out = append(out, asset)
 	}
 	return out, nil
@@ -331,7 +344,8 @@ func (s *taskStore) listAssetTasks(ctx context.Context, assetID string) ([]Asset
 // createAssetTask 在一个事务内建任务、写策略（含变更记录）、研究场景与资产关联。按 task_id 幂等：
 // 已是该资产的任务则原样返回（created=false），被其他用途占用返回 errAssetTaskOther。
 // scenario 非空时（资产有默认场景或发起时覆盖）在同一事务内拷贝为任务场景；为空＝任务用默认场景。
-func (s *taskStore) createAssetTask(ctx context.Context, assetID, taskID, knownInfo, objective string, origins []string, scope, approval string, scenario *taskScenarioModel) (*Task, bool, error) {
+// egress 非空且不是 inherit 时在同一事务内写任务出口设置（资产值拷贝或发起时覆盖，PX1）。
+func (s *taskStore) createAssetTask(ctx context.Context, assetID, taskID, knownInfo, objective string, origins []string, scope, approval string, scenario *taskScenarioModel, egress *EgressSetting) (*Task, bool, error) {
 	originsJSON, err := marshalOrigins(origins)
 	if err != nil {
 		return nil, false, err
@@ -379,6 +393,11 @@ func (s *taskStore) createAssetTask(ctx context.Context, assetID, taskID, knownI
 		}
 		if scenario != nil {
 			if err := putTaskScenarioTx(ctx, tx, taskID, scenario.Scenario, scenario.DoneCriteria, scenario.MaxRounds); err != nil {
+				return err
+			}
+		}
+		if egress != nil && egress.Mode != egressModeInherit {
+			if err := putTaskEgressTx(ctx, tx, taskID, *egress); err != nil {
 				return err
 			}
 		}

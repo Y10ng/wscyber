@@ -82,13 +82,17 @@ func (s *taskStore) putNotifySettings(ctx context.Context, model *notifySettings
 	})
 }
 
-// hasAnySecretCipher：库里是否已有任何用资产密钥加密的密文（资产测试账号或 webhook）。
+// hasAnySecretCipher：库里是否已有任何用资产密钥加密的密文（资产测试账号、webhook 或出口代理口令）。
 func (s *taskStore) hasAnySecretCipher(ctx context.Context) (bool, error) {
 	if found, err := s.hasStoredSecrets(ctx); err != nil || found {
 		return found, err
 	}
 	return readValue(ctx, s, func(ctx context.Context, db bun.IDB) (bool, error) {
-		return db.NewSelect().Model((*notifySettingsModel)(nil)).Where("webhook_cipher <> ''").Exists(ctx)
+		found, err := db.NewSelect().Model((*notifySettingsModel)(nil)).Where("webhook_cipher <> ''").Exists(ctx)
+		if err != nil || found {
+			return found, err
+		}
+		return db.NewSelect().Model((*proxyModel)(nil)).Where("secret_cipher <> ''").Exists(ctx)
 	})
 }
 

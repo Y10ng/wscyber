@@ -260,7 +260,8 @@ func originAllowed(rawURL string, origins []string) bool {
 
 var directTransport = &http.Transport{
 	Proxy: nil, DisableKeepAlives: true, ForceAttemptHTTP2: false, DisableCompression: true,
-	DialContext: directDialer.DialContext,
+	// TCP 拨号按本次发送的出口生效值直连或经代理（egress_dial.go）；代理只是隧道，明文 HTTP 也经隧道原样发送。
+	DialContext: directTargetDialer.DialContext,
 	// HTTPS 握手与证书校验见 tls_chain.go（系统根库严格校验 + 缺中间证书时按 AIA 补链）。
 	DialTLSContext: directTLS.dialTLS,
 }
@@ -317,7 +318,7 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 			return finish(result)
 		}
 	}
-	return finish(httpSendResult(requestRecorder{store: t.store, inv: inv, taskID: task.ID}.send(ctx, req, body)))
+	return finish(httpSendResult(requestRecorder{store: t.store, secrets: t.secrets, inv: inv, taskID: task.ID}.send(ctx, req, body)))
 }
 
 // httpPolicyDecision 是 webapi_http 与一键重放共用的发送前判定（策略由调用方每次现读）：
@@ -347,6 +348,9 @@ func httpSendResult(res sendResult) *aop.ToolResult {
 		return stopTool(formatEvidence(res.model, "同调用已有未解决结果，不再次发送"))
 	case sendLost:
 		return stopTool("证据ID " + res.model.ID + "：已发送但capture_failed保存也失败；保持未知，不自动重试")
+	case requestProxyFailed:
+		// 代理阶段失败＝目标请求未发送（sent=false），不是未决结果：不终止回合，模型可修正后继续。
+		return coretool.ErrorResult(formatEvidence(res.model, res.note))
 	case requestCompleted:
 		return coretool.TextResult(formatEvidence(res.model, "HTTP请求完成；仅代表目标响应，不是漏洞结论"))
 	default: // unknown / capture_failed
@@ -366,6 +370,7 @@ const (
 // trusted=true（一键重放的合成 session）由调用方先核对任务，认领走 claimRequest。
 type requestRecorder struct {
 	store   *taskStore
+	secrets *secretBox // 解密出口代理口令（为空时带口令的代理按配置不可用处理）
 	inv     operation.Invocation
 	taskID  string
 	trusted bool
@@ -398,11 +403,26 @@ func (r requestRecorder) recordUnsent(ctx context.Context, req *http.Request, bo
 	return r.claim(ctx, spec, status, reason)
 }
 
-// send：认领（claimed）→ directClient 发送一次 → 有界捕获 → finish。发送/读取失败记 unknown，
-// 保存失败记 capture_failed；任何情况都不自动重试。
+// send：现查出口生效值 → 认领（claimed）→ directClient 发送一次 → 有界捕获 → finish。发送/读取失败记 unknown，
+// 保存失败记 capture_failed；代理阶段失败（目标请求字节发出前）记 proxy_failed（sent=false）；任何情况都不自动重试。
 func (r requestRecorder) send(ctx context.Context, req *http.Request, body []byte) sendResult {
 	id := newRequestID()
 	spec, flow := requestSpecFor(id, req, body)
+	// 出口生效值每次发送现查（任务 → 资产 → 全局，见 egress_proxy.go）；读不到即不发送，绝不回落直连。
+	decision, egressErr := r.store.resolveEgress(ctx, r.secrets, r.taskID)
+	if egressErr != nil {
+		reason := proxyFailureReason(egressConfigUnavailable)
+		spec.flow.Error = reason
+		model, fresh, err := r.claim(ctx, spec, requestProxyFailed, reason)
+		if err != nil {
+			return sendResult{state: sendClaimFailed, model: model, err: err}
+		}
+		if !fresh {
+			return sendResult{state: sendExisting, model: model}
+		}
+		return sendResult{state: requestProxyFailed, model: model, note: reason}
+	}
+	spec.egress = decision.Proxy.mark()
 	claimed, fresh, err := r.claim(ctx, spec, "claimed", "发送前已认领")
 	if err != nil {
 		return sendResult{state: sendClaimFailed, model: claimed, err: err}
@@ -417,9 +437,14 @@ func (r requestRecorder) send(ctx context.Context, req *http.Request, body []byt
 	defer cancel()
 	sink := &aiaAuditSink{store: r.store, taskID: r.taskID}
 	trace := &tlsSendTrace{taskID: r.taskID, sessionID: r.inv.SessionID, parent: sendCtx, record: sink.add}
-	resp, sendErr := directClient.Do(req.WithContext(withTLSTrace(sendCtx, trace)))
+	egress := &egressSendState{decision: decision}
+	resp, sendErr := directClient.Do(req.WithContext(withEgressSend(withTLSTrace(sendCtx, trace), egress)))
 	sink.flush(ctx)
 	if sendErr != nil {
+		// 没有建立过任何到目标的隧道就失败在代理阶段：目标请求字节确未发出，记未发送而不是 unknown。
+		if category := egress.unsentFailure(); category != "" {
+			return r.finishProxyFailed(ctx, claimed, flow, category)
+		}
 		return r.finishUnknown(ctx, claimed, flow, httpFailureReason(trace.classify(sendErr), false), nil)
 	}
 	defer resp.Body.Close()
@@ -497,6 +522,19 @@ func (r requestRecorder) finishUnknown(ctx context.Context, claimed *requestMode
 		return r.saveFailure(ctx, claimed, flow, statusCode, nil, false, false)
 	}
 	return sendResult{state: requestUnknown, model: model, note: reason}
+}
+
+// finishProxyFailed 把认领行收为 proxy_failed（sent=false，固定类别文案，不含底层错误/地址/口令）。
+func (r requestRecorder) finishProxyFailed(ctx context.Context, claimed *requestModel, flow *traffic.Flow, category string) sendResult {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	reason := proxyFailureReason(category)
+	flow.Error = reason
+	model, err := r.store.finish(cleanup, claimed.ID, requestProxyFailed, reason, []byte("请求未发送（出口代理阶段失败）"), false, false, nil, flow)
+	if err != nil {
+		return r.saveFailure(ctx, claimed, flow, nil, nil, false, false)
+	}
+	return sendResult{state: requestProxyFailed, model: model, note: reason}
 }
 
 func (r requestRecorder) saveFailure(ctx context.Context, claimed *requestModel, flow *traffic.Flow, statusCode *int, preview []byte, previewTruncated, captureTruncated bool) sendResult {
@@ -727,6 +765,8 @@ type Evidence struct {
 	CompletedAt      string `json:"completed_at,omitempty"`
 	// Source：一键重放为 replay（合成 session），越权对比为 authz_compare（call_id 前缀）；普通模型调用省略。
 	Source string `json:"source,omitempty"`
+	// EgressProxy：经出口代理发送为 {id,name,type}（写入时快照），直连/未发送到拨号为 null。
+	EgressProxy *EgressProxyMark `json:"egress_proxy"`
 }
 
 func evidenceMetadata(model requestModel) Evidence {
@@ -778,9 +818,20 @@ func (c *Capability) handleEvidenceList(w http.ResponseWriter, r *http.Request) 
 	if hasMore {
 		models = models[:limit]
 	}
+	ids := make([]string, 0, len(models))
+	for _, model := range models {
+		ids = append(ids, model.ID)
+	}
+	marks, err := c.store.recordEgressMarks(r.Context(), recordKindRequest, ids)
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取出口代理标注失败"})
+		return
+	}
 	items := make([]Evidence, 0, len(models))
 	for _, model := range models {
-		items = append(items, evidenceMetadata(model))
+		item := evidenceMetadata(model)
+		item.EgressProxy = marks[model.ID]
+		items = append(items, item)
 	}
 	response := map[string]any{"task_id": taskID, "items": items, "limit": limit, "has_more": hasMore, "next_cursor": nil}
 	if hasMore {
@@ -836,6 +887,12 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	meta, preview, flowPB := evidenceMetadata(*model), string(model.Preview), model.FlowPB
+	marks, err := c.store.recordEgressMarks(r.Context(), recordKindRequest, []string{model.ID})
+	if err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取出口代理标注失败"})
+		return
+	}
+	meta.EgressProxy = marks[model.ID]
 	mask, count := r.URL.Query().Get("mask") == "1", 0
 	if mask {
 		resolver, loadErr := loadCredentialResolver(r.Context(), c.store, c.secrets, taskID)
@@ -866,6 +923,7 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 		"flow_protobuf_base64": base64Encode(model.FlowPB),
 		"flow":                 flowJSON,
 		"capture":              capture,
+		"egress_proxy":         meta.EgressProxy,
 	}
 	if mask {
 		delete(response, "flow_protobuf_base64")

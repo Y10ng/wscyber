@@ -25,6 +25,7 @@ import (
 	"github.com/chainreactors/cyber/pkg/web"
 	managementapi "github.com/chainreactors/cyber/pkg/web/api"
 	webservice "github.com/chainreactors/cyber/pkg/web/service"
+	"github.com/uptrace/bun"
 
 	"wscyber/native/pgschema"
 )
@@ -44,6 +45,9 @@ type Task struct {
 	Asset *TaskAssetRef `json:"asset"`
 	// Scenario 只在接口响应中附带当前研究场景（M1），不进入任务规范比较。
 	Scenario *TaskScenario `json:"scenario,omitempty"`
+	// EgressProxy / EgressEffective 只在接口响应中附带（PX1）：任务自身的出口设置与按 任务→资产→全局 解析的生效值。
+	EgressProxy     *EgressSetting   `json:"egress_proxy,omitempty"`
+	EgressEffective *EgressEffective `json:"egress_effective,omitempty"`
 }
 
 // taskAuthorization 是规范保存的授权部分（已规范化 origins）。
@@ -60,6 +64,8 @@ type SaveTask struct {
 	// 可选研究场景（M1）：只在新建任务时随任务保存；不参与规范比较。
 	Scenario     *string `json:"scenario,omitempty"`
 	DoneCriteria *string `json:"done_criteria,omitempty"`
+	// 可选出口代理设置（PX1）：只在新建任务时随任务保存；不参与规范比较（改设置走 PUT /tasks/{id}/egress）。
+	EgressProxy *EgressSetting `json:"egress_proxy,omitempty"`
 }
 
 // SaveResult 是 PUT 响应体。已存在且内容一致时返回同一任务（规范字段一致，
@@ -228,7 +234,20 @@ func (c *Capability) handlePutTask(w http.ResponseWriter, r *http.Request) {
 		}
 		scenario = &taskScenarioModel{Scenario: key, DoneCriteria: criteria}
 	}
-	result, err := c.store.SaveWithScenario(r.Context(), id, body.KnownInfo, body.Objective, origins, scenario)
+	var onCreate []func(context.Context, bun.Tx) error
+	if body.EgressProxy != nil {
+		setting, err := validateEgressSetting(body.EgressProxy, true)
+		if err != nil {
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+			return
+		}
+		onCreate = append(onCreate, func(ctx context.Context, tx bun.Tx) error { return putTaskEgressTx(ctx, tx, id, setting) })
+	}
+	result, err := c.store.SaveWithScenario(r.Context(), id, body.KnownInfo, body.Objective, origins, scenario, onCreate...)
+	if errors.Is(err, errEgressProxyMissing) {
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存任务失败"})
 		return
@@ -381,6 +400,7 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/tasks/{id}", Handler: http.HandlerFunc(c.handleGetTask)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/policy", Handler: http.HandlerFunc(c.handlePutPolicy)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/scenario", Handler: http.HandlerFunc(c.handlePutTaskScenario)},
+		{Pattern: "PUT /api/webapi/tasks/{id}/egress", Handler: http.HandlerFunc(c.handlePutTaskEgress)},
 		{Pattern: "GET /api/webapi/scenarios", Handler: http.HandlerFunc(c.handleScenarioList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/evidence", Handler: http.HandlerFunc(c.handleEvidenceList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/evidence/{evidence_id}", Handler: http.HandlerFunc(c.handleEvidenceGet)},
@@ -449,6 +469,14 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "POST /api/webapi/assets/{id}/vulns/{vid}/merge", Handler: http.HandlerFunc(c.handleVulnMerge)},
 		{Pattern: "GET /api/webapi/schedules", Handler: http.HandlerFunc(c.handleScheduleList)},
 		{Pattern: "GET /api/webapi/schedule-runs/{run_id}/followups", Handler: http.HandlerFunc(c.handleScheduleRunFollowups)},
+		{Pattern: "GET /api/webapi/proxies", Handler: http.HandlerFunc(c.handleProxyList)},
+		{Pattern: "POST /api/webapi/proxies", Handler: http.HandlerFunc(c.handleProxyCreate)},
+		{Pattern: "GET /api/webapi/proxies/{id}", Handler: http.HandlerFunc(c.handleProxyGet)},
+		{Pattern: "PUT /api/webapi/proxies/{id}", Handler: http.HandlerFunc(c.handleProxyUpdate)},
+		{Pattern: "DELETE /api/webapi/proxies/{id}", Handler: http.HandlerFunc(c.handleProxyDelete)},
+		{Pattern: "POST /api/webapi/proxies/{id}/test", Handler: http.HandlerFunc(c.handleProxyTest)},
+		{Pattern: "GET /api/webapi/settings/egress", Handler: http.HandlerFunc(c.handleEgressSettingsGet)},
+		{Pattern: "PUT /api/webapi/settings/egress", Handler: http.HandlerFunc(c.handleEgressSettingsPut)},
 		{Pattern: "GET /api/webapi/notify/wecom", Handler: http.HandlerFunc(c.handleNotifySettingsGet)},
 		{Pattern: "PUT /api/webapi/notify/wecom", Handler: http.HandlerFunc(c.handleNotifySettingsPut)},
 		{Pattern: "POST /api/webapi/notify/wecom/test", Handler: http.HandlerFunc(c.handleNotifyTest)},

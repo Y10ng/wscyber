@@ -67,5 +67,92 @@
 
 验收：主会话只用演示环境（演示代理 + 虚构域名靶场）走用户链；之后由你在预览上用真实靶场代理自测。
 
-## 6. 接口契约（PX1 落地时补全）
-`GET/POST /api/webapi/proxies`、`PUT/DELETE /api/webapi/proxies/{id}`、`POST /api/webapi/proxies/{id}/test {url}`、`GET/PUT /api/webapi/settings/egress {default_proxy_id|null}`；资产/任务读写接口增加 `egress_proxy: {mode: "inherit"|"direct"|"proxy", proxy_id}`。
+## 6. 接口契约（PX1 已落地）
+
+实现：`native/webapi/egress_proxy.go`（表模型、生效值解析、口令加解密、CRUD/默认/校验）、`egress_proxy_http.go`（HTTP 与测试连通）、`egress_dial.go`（拨号与失败分类）、`egress.go`（ProxyHub 上游、记录标注）；迁移 `0004_egress_proxy.tx.up.sql`。所有接口在原生鉴权内，JSON，错误体 `{"error": "…"}`。
+
+### 6.1 代理档对象
+
+```json
+{"id":"px-…","name":"靶场跳板","type":"socks5","host":"10.0.0.8","port":1080,"username":"lab","has_password":true,"note":"","is_default":false,"references":{"assets":1,"tasks":2},"created_at":"…","updated_at":"…"}
+```
+
+`type` = `http | https | socks4 | socks4a | socks5 | socks5_tls`；`host` 只填主机名/IP（不带 scheme/路径/端口，IPv6 可带方括号），保存时小写；`port` 1–65535；`name` 每租户唯一（同租户重名 409）。口令只写不读：响应与审计永不出现口令或密文，只有 `has_password`。
+
+| 方法 | 路径 | 请求 | 响应 |
+|---|---|---|---|
+| GET | `/api/webapi/proxies` | — | `{proxies:[ProxyView], default_proxy_id: id|null}` |
+| POST | `/api/webapi/proxies` | `{name,type,host,port,username?,password?,note?}` | 201 ProxyView；400 校验失败；409 `代理名称已被使用` |
+| GET | `/api/webapi/proxies/{id}` | — | ProxyView；404 |
+| PUT | `/api/webapi/proxies/{id}` | 同 POST（整份替换可编辑字段；`password` 省略＝不变、`""`＝清除） | 200 ProxyView；400/404/409 |
+| DELETE | `/api/webapi/proxies/{id}` | 空 body 或 `{}` | 200 `{id,deleted:true}`；**409** `{error,code:"in_use",references:{assets,tasks},is_default}`（被资产/任务引用或是全局默认） |
+| POST | `/api/webapi/proxies/{id}/test` | `{url}`（http/https，无账号信息） | 200 `{proxy_id,url,ok,stages:[{stage,ok,ms,reason}],status_code,total_ms}`；400 URL 非法；404 |
+
+校验：`socks4/socks4a` 不支持账号口令（带 `username` 或非空口令 400；已是口令的代理改为 socks4 时须同时 `password:""`）。
+
+### 6.2 全局默认
+
+- `GET /api/webapi/settings/egress` → `{default_proxy_id: id|null, mode: "direct"|"proxy", proxy: {id,name,type}|null, updated_at: ts|null}`。
+- `PUT /api/webapi/settings/egress` body 只含一个字段 `{"default_proxy_id": id|null}`（null/""＝直连）；未知 id 400，多余字段 400。
+
+### 6.3 资产/任务出口设置
+
+`egress_proxy = {mode: "inherit"|"direct"|"proxy", proxy_id: string|null}`；`proxy_id` 只在 `mode=proxy` 时非空，且必须指向已存在的代理档（否则 400）。没有设置记录＝`inherit`。
+
+- 资产：`PUT /api/webapi/assets/{id}` 增加可选 `egress_proxy`（省略＝保留原值；新资产为 inherit）；`Asset` 视图（列表/详情/保存响应）返回 `egress_proxy`。
+- 任务：`PUT /api/webapi/tasks/{id}` 新建时可带 `egress_proxy`（只在新建时保存，不参与规范比较；幂等/409 不修改）；`PUT /api/webapi/tasks/{id}/egress` body `{mode,proxy_id}` 随时保存、**下一次连接即生效**，响应 `{task_id, egress_proxy, egress_effective}`。任务视图（GET/PUT 任务、按会话查任务、资产发起响应）附：
+  ```json
+  "egress_proxy": {"mode":"inherit","proxy_id":null},
+  "egress_effective": {"mode":"proxy","source":"global|asset|task","proxy":{"id":"px-…","name":"靶场跳板","type":"socks5"}}
+  ```
+- 从资产发起任务/周期任务：`PUT /api/webapi/assets/{id}/tasks/{task_id}` body 可带 `egress_proxy` 覆盖；不带则**新建时拷贝资产设置**（之后不随资产重算）；已存在的任务不改。
+
+生效值＝任务 → 资产 → 全局默认，每次连接现查（无缓存，写入即生效，在途连接不打断）。验证/复测/报告/子 Agent 会话用所属任务的生效值，普通对话用全局默认。
+
+### 6.4 证据与出口流量的标注
+
+- `GET /api/webapi/tasks/{id}/evidence` 每项、`GET …/evidence/{evidence_id}` 的 `metadata` 与顶层：`egress_proxy: {id,name,type} | null`（经代理发送才有；名称/类型是发送时快照）。直连不写旁表。
+- `GET /api/webapi/tasks/{id}/egress` 每项、`GET …/egress/{flow_id}` 顶层：`egress_proxy: {id,name,type} | null`。只标注实际经代理拨号建立的记录；拒绝（denied）与直连为 null。
+- 越权对比变体、一键重放的证据与 `webapi_http` 同规则。
+
+### 6.5 失败类别（发送前、未发送）
+
+代理阶段失败发生在目标请求字节发出前：请求证据 `status="proxy_failed"`、`sent=false`（与 denied/review_* 同为“未发送”，记录即完成）、`http_status=null`，**不进未决 HTTP 保护**（下一步模型调用不被卡住）；工具结果为普通错误（非终止）：`经出口代理连接失败…请求未发送；不是目标响应，可修正代理后重试`。固定类别（记录 reason 与测试连通 stage.reason 的前缀）：
+
+| 类别 | 含义 |
+|---|---|
+| `proxy_connect_failed` | 连不上代理（TCP/DNS/到 https、socks5_tls 代理的 TLS 失败） |
+| `proxy_auth_failed` | 代理认证失败（SOCKS5 无可接受方法/口令被拒、HTTP CONNECT 407） |
+| `proxy_target_refused` | 已连上代理但代理拒绝或连不上目标（含 socks4 本机解析失败、握手无应答/EOF） |
+| `proxy_timeout` | 连代理或代理握手超时 |
+| `egress_config_unavailable` | 读取出口设置/解密代理口令失败（配置损坏或密钥文件被替换），按 fail-closed 不发送 |
+
+分类只给固定类别，不含底层错误原文、代理地址或口令。已知限制：`https`/`socks5_tls` 到代理的应答在 TLS 内无法观察，认证失败表现为 `proxy_target_refused`；`proxyclient` 固定版本会吞掉 SOCKS5 口令认证失败的错误，本项目通过观察代理明文握手应答（方法选择与认证结果）补回 `proxy_auth_failed`。
+
+出口流量（路径 B）在上游隧道未建立时 `sent=false`、`error` 写同类固定文案；连目标后中断仍按原语义 `sent=null`。
+
+### 6.6 测试连通
+
+`POST /api/webapi/proxies/{id}/test`：经该代理对 `url` 发一次 `GET`（不跟随跳转、最多读 4 KiB、总超时 15 s），人工动作，不受任务 origins 约束，不进任务证据，登记审计 `proxy.test`。阶段按顺序**失败即停**：
+
+| stage | 含义 | ms |
+|---|---|---|
+| `proxy_connect` | 到代理的 TCP（含到 https/socks5_tls 代理的 TLS，失败归在本阶段） | 有 |
+| `proxy_auth` | 认证结果 | null（与连目标为同一次握手，耗时计入 target_connect） |
+| `target_connect` | 代理建立到目标的隧道 | 有（认证+连目标合计） |
+| `tls` | 仅 https 目标，按系统根库严格校验 | 有 |
+| `http` | 发出 GET、读到响应头 | 有 |
+
+`ok` 仅当走到 `http` 且成功；`status_code` 为目标 HTTP 状态（未走到为 null）；`reason` 为固定类别文案（`tls_certificate`/`tls_timeout`/`tls_failed`/`http_failed`/`http_timeout` 或上表类别）。
+
+### 6.7 审计
+
+| action | 触发 | detail |
+|---|---|---|
+| `proxy.create` / `proxy.update` / `proxy.delete` | 代理档新建 / 有变化 / 删除成功 | `name`、`type`、`host_port`；update 另带 `changed` 字段名、`password_changed`/`password_cleared` 布尔、地址/名称变化时 `from` |
+| `proxy.default` | 全局默认变化 | `from`/`to`（`{id,name,type,host_port}` 或 null＝直连） |
+| `proxy.test` | 测试连通实际执行 | `name`、`type`、`host_port`、`target_origin`、`ok`、`failed_stage`、`status_code` |
+| `asset.egress` | 资产出口设置有变化 | `from`/`to` `{mode,proxy_id}` |
+| `task.egress` | 任务出口设置有变化 | 同上；`task_id` = 目标 id |
+
+绝不写口令、密文或底层错误原文。

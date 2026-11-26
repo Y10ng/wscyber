@@ -52,6 +52,8 @@
 
 ## 全工具出口（B2）
 
+测试目标的上游出口代理（PX1）也作用在本节的终端/浏览器/爬虫：ProxyHub 的上游拨号按连接现查 任务→资产→全局 的生效值，直连或经用户配置的代理，失败不回落直连；契约见 `native/PROXY.md`。
+
 **机制。** 两个模型节点（正式 `model_product.go`、本机验收 `model_node.go`）用 `Capability.EgressExtension()` 替代 `harness.NoEgress()`：随节点 Load 启动一个上游 `tools/proxy.NewProxyHub`（监听 `127.0.0.1:随机端口`，capture+decrypt 开，直连上游），Close 停止；不用 `exts/proxy`，不注册 `proxy/mitm` 命令。扩展发布包装后的 `egress.Endpoint`，上游终端（bash 与 tmux 共用 BashTool）对每个进程调用 `Egress(ctx)`：上游生成 `cyber-route-*` 令牌放进代理 URL，终端把 `ALL_PROXY/HTTP_PROXY/HTTPS_PROXY`（含小写）与 `CURL_CA_BUNDLE/SSL_CERT_FILE/NODE_EXTRA_CA_CERTS/REQUESTS_CA_BUNDLE/GIT_SSL_CAINFO` 注入该进程；本扩展同时登记 令牌→(session, turn, call)，进程结束时上游释放令牌（等在途 flow 写完）、本扩展删除登记。浏览器 `playwright` 与爬虫 `katana`（M5c，见 `native/BROWSER.md`）由本项目包装注册：每次调用以 `tool=browser`/`katana` 登记自己的令牌；浏览器每会话一个无头 Chromium + 本机中继（Chrome 代理不能带口令，由中继补令牌），调用之间的后台请求不发送、记 denied；katana 强制 `-proxy=<本次令牌>`，无头/混合模式用平台启动的 Chromium；拒绝模型传入的改代理/外部浏览器/headed 参数。会话→任务：任务首会话、验证会话、复测会话、报告会话、oracle_explorer 子会话（后四者用所属任务的策略与 origins）。fixture 节点（`fixture_node.go`、`cmd/wscyber-native`）不装 webapi 能力，保持 `NoEgress()`。
 
 **强制（`ProxyHub.SetProxyAuth`，在转发 HTTP / 建 CONNECT 隧道之前执行，拒绝即 407、不连目标）：**

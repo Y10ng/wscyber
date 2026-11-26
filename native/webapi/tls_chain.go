@@ -52,7 +52,7 @@ type tlsChainVerifier struct {
 	roots   *x509.CertPool // nil = 系统根库
 	fetch   aiaFetchFunc   // AIA 补取
 	now     func() time.Time
-	dialer  *net.Dialer
+	dialer  contextDialer // TCP 拨号：生产为 directTargetDialer（按本次发送的出口生效值直连或经代理，见 egress_dial.go）
 	cacheMu sync.Mutex
 	cache   map[string]*x509.Certificate // URL → 已解析中间证书；只作 untrusted intermediate，错项不能产生信任
 	// 预算，零值 = 上面的常量（测试注入缩小值）。
@@ -267,7 +267,7 @@ func parseAIACertificate(data []byte) *x509.Certificate {
 // 不带任何目标数据；连接时校验实际 IP 仅限公网地址（防借补链访问本机/内网，含 DNS 重绑定）。
 var aiaClient = newAIAClient(aiaDialControl)
 
-var directTLS = &tlsChainVerifier{fetch: aiaFetcher(aiaClient), now: time.Now, dialer: directDialer}
+var directTLS = &tlsChainVerifier{fetch: aiaFetcher(aiaClient), now: time.Now, dialer: directTargetDialer}
 
 type aiaRedirectsKey struct{}
 
