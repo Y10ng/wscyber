@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
+import type { MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Image as ImageIcon, Info, Loader2, RefreshCw, Search } from 'lucide-react'
+import { Columns3, Image as ImageIcon, Info, Loader2, RefreshCw, Search } from 'lucide-react'
 import { fromBinary } from '@bufbuild/protobuf'
 import { TrafficFlowSchema, type TrafficFlow } from '@cyber/aop'
 import { aopFlowToHttpView, type TrafficHttpView } from '@cyber/traffic'
@@ -27,6 +28,7 @@ import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
 import HttpPairBlock, { requestTargetText } from './HttpPairBlock'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 import { AuthzHintBadge, OracleNumber } from './ui-badges'
+import { useResizableColumns, type ResizableColumn } from '../hooks/useResizableColumns'
 
 interface Props {
   task: WebApiTask
@@ -218,6 +220,65 @@ function splitEgressUrl(url: string): { host: string; path: string } {
   return splitUrl(url)
 }
 
+interface ColumnResizeHandleProps {
+  columnKey: string
+  name: string
+  resizing: boolean
+  startResize: ReturnType<typeof useResizableColumns>['startResize']
+  nudge: ReturnType<typeof useResizableColumns>['nudge']
+  autoFit: ReturnType<typeof useResizableColumns>['autoFit']
+}
+
+// 表头右缘的拖动分隔线：拖动改宽、双击按内容贴合、方向键 ±16。
+function ColumnResizeHandle({ columnKey, name, resizing, startResize, nudge, autoFit }: ColumnResizeHandleProps) {
+  const { t } = useTranslation('chat')
+  const fitToContent = (event: ReactMouseEvent<HTMLElement>) => {
+    const table = event.currentTarget.closest('table')
+    if (!table) return
+    let contentWidth = 0
+    table.querySelectorAll<HTMLElement>(`[data-col="${columnKey}"]`).forEach((element) => {
+      contentWidth = Math.max(contentWidth, element.scrollWidth)
+    })
+    autoFit(columnKey, contentWidth)
+  }
+  return (
+    <div
+      role="separator"
+      aria-orientation="vertical"
+      tabIndex={0}
+      aria-label={t('webapi.resizeColumn', { name })}
+      onPointerDown={(event) => startResize(columnKey, event)}
+      onDoubleClick={fitToContent}
+      onClick={(event) => event.stopPropagation()}
+      onKeyDown={(event) => {
+        if (event.key === 'ArrowLeft') {
+          event.preventDefault()
+          nudge(columnKey, -16)
+        } else if (event.key === 'ArrowRight') {
+          event.preventDefault()
+          nudge(columnKey, 16)
+        }
+      }}
+      className={cn(
+        'absolute -right-1 top-0 z-20 h-full w-2 cursor-col-resize touch-none select-none outline-none',
+        'after:absolute after:inset-y-1 after:left-1/2 after:w-px after:-translate-x-1/2 after:bg-transparent hover:after:bg-primary/60 focus-visible:after:bg-primary',
+        resizing && 'after:bg-primary',
+      )}
+    />
+  )
+}
+
+// 流量表列宽（两表一致）：默认 / 最小宽度；路径列为弹性列，colgroup 不设宽。
+const TRAFFIC_COLUMNS: ResizableColumn[] = [
+  { key: 'time', defaultWidth: 76, minWidth: 64 },
+  { key: 'method', defaultWidth: 132, minWidth: 72 },
+  { key: 'host', defaultWidth: 240, minWidth: 80 },
+  { key: 'path', defaultWidth: 360, minWidth: 120 },
+  { key: 'result', defaultWidth: 110, minWidth: 64 },
+]
+const HTTP_COLUMNS_STORAGE_KEY = 'wscyber.traffic.columns.http.v1'
+const EGRESS_COLUMNS_STORAGE_KEY = 'wscyber.traffic.columns.egress.v1'
+
 type TrafficSegment = 'all' | '2xx' | '3xx' | '4xx' | '5xx' | 'incomplete'
 type EgressSegment = 'all' | 'allowed' | 'denied'
 // 工具筛选只列出口记录里已知的三类；其它 tool 值仍会出现在“全部”里。
@@ -252,9 +313,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
   const [masked, setMasked] = useState(true)
   // 取数回调读取最新开关值，避免切换开关时重建回调导致定位/选择副作用。
   const maskedRef = useRef(masked)
-  // 筛选条：搜索（前端过滤当前已加载数据）+ 状态分段。
+  // 筛选条：搜索（前端过滤当前已加载数据）+ 状态分段 + 方法（仅 webapi_http）。
   const [query, setQuery] = useState('')
   const [segment, setSegment] = useState<TrafficSegment>('all')
+  const [methodFilter, setMethodFilter] = useState('all')
   // 来源：webapi_http（平台工具记录，默认）与工具出口（终端/浏览器/爬虫经 B2 代理的请求）。
   const [source, setSource] = useState<'http' | 'terminal'>('http')
   // 工具出口来源单独一套列表/详情状态，与 webapi_http 互不覆盖。
@@ -290,6 +352,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
 
   const view = useMemo(() => (flow ? aopFlowToHttpView(flow) : null), [flow])
   const egressView = useMemo(() => (egressFlow ? aopFlowToHttpView(egressFlow) : null), [egressFlow])
+  // 两个来源各自独立的列宽（localStorage 键不同），互不影响。
+  const httpColumns = useResizableColumns(HTTP_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
+  const egressColumns = useResizableColumns(EGRESS_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
+  const activeColumns = source === 'http' ? httpColumns : egressColumns
 
   const loadList = useCallback(async (cursor?: string) => {
     const seq = ++listSeq.current
@@ -348,6 +414,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     setCopyError('')
     setQuery('')
     setSegment('all')
+    setMethodFilter('all')
     setSource('http')
     setEgressItems([])
     setEgressHasMore(false)
@@ -531,6 +598,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     setCopyError('')
     setQuery('')
     setSegment('all')
+    setMethodFilter('all')
     setEgressSegment('all')
     setEgressToolFilter('all')
     if (next === 'terminal') {
@@ -635,16 +703,27 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
   const egressRequestBody = egressFlow?.request?.body
   const egressResponseBody = egressFlow?.response?.body
 
-  // 前端过滤：URL 匹配 + 状态分段，只作用于当前已加载数据。
+  // 方法下拉：只列当前已加载记录里出现过的方法（大写、字母序），不额外请求。
+  const methodOptions = useMemo(() => {
+    const methods = new Set<string>()
+    for (const item of items) {
+      const method = (item.method || '').toUpperCase()
+      if (method) methods.add(method)
+    }
+    return [...methods].sort()
+  }, [items])
+
+  // 前端过滤：URL 匹配 + 状态分段 + 方法，只作用于当前已加载数据。
   const queryTrim = query.trim().toLowerCase()
   const filtered = useMemo(() => {
-    if (queryTrim === '' && segment === 'all') return items
+    if (queryTrim === '' && segment === 'all' && methodFilter === 'all') return items
     return items.filter((item) => {
       if (queryTrim !== '' && !item.url.toLowerCase().includes(queryTrim)) return false
       if (segment !== 'all' && segmentOf(item) !== segment) return false
+      if (methodFilter !== 'all' && (item.method || '').toUpperCase() !== methodFilter) return false
       return true
     })
-  }, [items, queryTrim, segment])
+  }, [items, queryTrim, segment, methodFilter])
 
   const segments: { key: TrafficSegment; label: string }[] = [
     { key: 'all', label: t('webapi.trafficFilterAll') },
@@ -722,6 +801,19 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                 />
               </div>
               {source === 'http' ? (
+                <select
+                  value={methodFilter}
+                  onChange={(event) => setMethodFilter(event.target.value)}
+                  aria-label={t('webapi.method')}
+                  className="h-7 shrink-0 rounded-md border border-border/60 bg-background px-2 text-[13px] focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  <option value="all">{t('webapi.allMethods')}</option>
+                  {methodOptions.map((method) => (
+                    <option key={method} value={method}>{method}</option>
+                  ))}
+                </select>
+              ) : null}
+              {source === 'http' ? (
                 <div role="group" aria-label={t('webapi.result')} className="flex shrink-0 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
                   {segments.map((seg) => (
                     <button
@@ -787,6 +879,21 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                   </TooltipTrigger>
                   <TooltipContent className="max-w-xs">{t('webapi.httpRecordsHint')}</TooltipContent>
                 </Tooltip>
+                {!activeColumns.isDefault && (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <button
+                        type="button"
+                        onClick={activeColumns.reset}
+                        aria-label={t('webapi.resetColumnWidths')}
+                        className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground"
+                      >
+                        <Columns3 className="h-3.5 w-3.5" />
+                      </button>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('webapi.resetColumnWidths')}</TooltipContent>
+                  </Tooltip>
+                )}
                 <Tooltip>
                   <TooltipTrigger asChild>
                     <button
@@ -814,14 +921,39 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                 ) : filtered.length === 0 ? (
                   <div className="px-3 py-4 text-center text-sm text-muted-foreground">{t('webapi.trafficNoMatch')}</div>
                 ) : (
-                  <table className="w-full border-separate border-spacing-0 text-left">
+                  <table
+                    className="w-full border-separate border-spacing-0 text-left"
+                    style={{ tableLayout: 'fixed', width: '100%', minWidth: httpColumns.totalWidth }}
+                  >
+                    <colgroup>
+                      <col style={{ width: httpColumns.widths.time }} />
+                      <col style={{ width: httpColumns.widths.method }} />
+                      <col style={{ width: httpColumns.widths.host }} />
+                      <col />
+                      <col style={{ width: httpColumns.widths.result }} />
+                    </colgroup>
                     <thead className="sticky top-0 z-10">
                       <tr>
-                        <th scope="col" className="w-[76px] border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.time')}</th>
-                        <th scope="col" className="w-[132px] border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.method')}</th>
-                        <th scope="col" className="w-[190px] border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.trafficHost')}</th>
-                        <th scope="col" className="border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.trafficPath')}</th>
-                        <th scope="col" className="w-[110px] border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.result')}</th>
+                        <th scope="col" data-col="time" className="relative border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.time')}
+                          <ColumnResizeHandle columnKey="time" name={t('webapi.time')} resizing={httpColumns.resizingKey === 'time'} startResize={httpColumns.startResize} nudge={httpColumns.nudge} autoFit={httpColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="method" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.method')}
+                          <ColumnResizeHandle columnKey="method" name={t('webapi.method')} resizing={httpColumns.resizingKey === 'method'} startResize={httpColumns.startResize} nudge={httpColumns.nudge} autoFit={httpColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="host" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.trafficHost')}
+                          <ColumnResizeHandle columnKey="host" name={t('webapi.trafficHost')} resizing={httpColumns.resizingKey === 'host'} startResize={httpColumns.startResize} nudge={httpColumns.nudge} autoFit={httpColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="path" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.trafficPath')}
+                          <ColumnResizeHandle columnKey="path" name={t('webapi.trafficPath')} resizing={httpColumns.resizingKey === 'path'} startResize={httpColumns.startResize} nudge={httpColumns.nudge} autoFit={httpColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="result" className="relative border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.result')}
+                          <ColumnResizeHandle columnKey="result" name={t('webapi.result')} resizing={httpColumns.resizingKey === 'result'} startResize={httpColumns.startResize} nudge={httpColumns.nudge} autoFit={httpColumns.autoFit} />
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -841,10 +973,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                               selected && 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]',
                             )}
                           >
-                            <td className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
+                            <td data-col="time" className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
                               {formatClock(item.created_at)}
                             </td>
-                            <td className="border-b border-border/40 px-1 align-middle">
+                            <td data-col="method" className="border-b border-border/40 px-1 align-middle">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span className={cn('font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
                                 {subagentOracleBySession.has(item.session_id) && (
@@ -858,13 +990,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                 )}
                               </span>
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
+                            <td data-col="host" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
                               {host || '—'}
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
+                            <td data-col="path" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
                               {path}
                             </td>
-                            <td className="border-b border-border/40 px-3 align-middle text-[12px]">
+                            <td data-col="result" className="border-b border-border/40 px-3 align-middle text-[12px]">
                               {completed ? (
                                 <span className={cn('font-mono text-[12px] tabular-nums', httpStatusTone(item.http_status!))}>{item.http_status}</span>
                               ) : (
@@ -887,14 +1019,39 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                 ) : egressFiltered.length === 0 ? (
                   <div className="px-3 py-4 text-center text-sm text-muted-foreground">{t('webapi.egressEmpty')}</div>
                 ) : (
-                  <table className="w-full border-separate border-spacing-0 text-left">
+                  <table
+                    className="w-full border-separate border-spacing-0 text-left"
+                    style={{ tableLayout: 'fixed', width: '100%', minWidth: egressColumns.totalWidth }}
+                  >
+                    <colgroup>
+                      <col style={{ width: egressColumns.widths.time }} />
+                      <col style={{ width: egressColumns.widths.method }} />
+                      <col style={{ width: egressColumns.widths.host }} />
+                      <col />
+                      <col style={{ width: egressColumns.widths.result }} />
+                    </colgroup>
                     <thead className="sticky top-0 z-10">
                       <tr>
-                        <th scope="col" className="w-[76px] border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.time')}</th>
-                        <th scope="col" className="w-[132px] border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.method')}</th>
-                        <th scope="col" className="w-[190px] border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.trafficHost')}</th>
-                        <th scope="col" className="border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.trafficPath')}</th>
-                        <th scope="col" className="w-[110px] border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">{t('webapi.result')}</th>
+                        <th scope="col" data-col="time" className="relative border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.time')}
+                          <ColumnResizeHandle columnKey="time" name={t('webapi.time')} resizing={egressColumns.resizingKey === 'time'} startResize={egressColumns.startResize} nudge={egressColumns.nudge} autoFit={egressColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="method" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.method')}
+                          <ColumnResizeHandle columnKey="method" name={t('webapi.method')} resizing={egressColumns.resizingKey === 'method'} startResize={egressColumns.startResize} nudge={egressColumns.nudge} autoFit={egressColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="host" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.trafficHost')}
+                          <ColumnResizeHandle columnKey="host" name={t('webapi.trafficHost')} resizing={egressColumns.resizingKey === 'host'} startResize={egressColumns.startResize} nudge={egressColumns.nudge} autoFit={egressColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="path" className="relative border-b border-border/60 bg-background px-1 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.trafficPath')}
+                          <ColumnResizeHandle columnKey="path" name={t('webapi.trafficPath')} resizing={egressColumns.resizingKey === 'path'} startResize={egressColumns.startResize} nudge={egressColumns.nudge} autoFit={egressColumns.autoFit} />
+                        </th>
+                        <th scope="col" data-col="result" className="relative border-b border-border/60 bg-background px-3 py-1 text-[12px] font-medium text-muted-foreground">
+                          {t('webapi.result')}
+                          <ColumnResizeHandle columnKey="result" name={t('webapi.result')} resizing={egressColumns.resizingKey === 'result'} startResize={egressColumns.startResize} nudge={egressColumns.nudge} autoFit={egressColumns.autoFit} />
+                        </th>
                       </tr>
                     </thead>
                     <tbody>
@@ -913,10 +1070,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                               selected && 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]',
                             )}
                           >
-                            <td className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
+                            <td data-col="time" className="border-b border-border/40 px-3 align-middle font-mono text-[12px] tabular-nums text-muted-foreground" title={new Date(item.created_at).toLocaleString()}>
                               {formatClock(item.created_at)}
                             </td>
-                            <td className="border-b border-border/40 px-1 align-middle">
+                            <td data-col="method" className="border-b border-border/40 px-1 align-middle">
                               <span className="flex min-w-0 items-center gap-1.5">
                                 <span className={cn('font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
                                 {item.tool ? <EgressToolTag tool={item.tool} /> : null}
@@ -925,13 +1082,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                 )}
                               </span>
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
+                            <td data-col="host" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
                               {host || '—'}
                             </td>
-                            <td className="max-w-0 truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
+                            <td data-col="path" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={item.url}>
                               {path}
                             </td>
-                            <td className="border-b border-border/40 px-3 align-middle text-[12px]">
+                            <td data-col="result" className="border-b border-border/40 px-3 align-middle text-[12px]">
                               {item.decision === 'denied' ? (
                                 <span className="text-[12px] font-medium text-destructive">{t('webapi.egressIntercepted')}</span>
                               ) : item.http_status != null ? (

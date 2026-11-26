@@ -2949,3 +2949,64 @@ export async function listWebApiApprovals(params: {
     { cache: 'no-store' },
   )
 }
+
+// ---- 任务活动流（B-A1，契约见 native/ACTIVITY.md） ----
+
+export type WebApiActivityKind = 'oracle' | 'fact' | 'finding' | 'verification' | 'retest' | 'report' | 'reasoning' | 'session'
+export type WebApiActivitySeverity = 'critical' | 'high' | 'medium' | 'low' | 'info' | ''
+
+export interface WebApiActivityItem {
+  id: string
+  kind: WebApiActivityKind
+  at: string
+  ended_at: string | null
+  /** 'main' 或 Oracle category */
+  lane: 'main' | WebApiBoardCategory
+  /** kind 内固定枚举，见 native/ACTIVITY.md */
+  status: string
+  title: string
+  summary: string
+  summary_truncated: boolean
+  severity: WebApiActivitySeverity
+  oracle_number: string
+  category: WebApiBoardCategory | ''
+  refs: {
+    session_id: string
+    finding_id: string
+    finding_number: string
+    verification_id: string
+    retest_id: string
+    report_id: string
+    oracle_id: string
+    fact_id: string
+    evidence_ids: string[]
+  }
+}
+
+export interface WebApiActivityList {
+  task_id: string
+  items: WebApiActivityItem[]
+  has_more: boolean
+  next_cursor: string | null
+  counts: {
+    total: number
+    by_kind: Record<WebApiActivityKind, number>
+    by_lane: Record<'main' | WebApiBoardCategory, number>
+    findings_by_severity: Record<'critical' | 'high' | 'medium' | 'low' | 'info' | 'unrated', number>
+  }
+}
+
+export async function listWebApiActivity(taskId: string, params: {
+  limit?: number
+  cursor?: string
+} = {}): Promise<WebApiActivityList> {
+  const query = new URLSearchParams()
+  if (params.limit) query.set('limit', String(params.limit))
+  if (params.cursor) query.set('cursor', params.cursor)
+  const suffix = query.toString()
+  return apiJSON<WebApiActivityList>(
+    `/api/webapi/tasks/${encodeURIComponent(taskId)}/activity${suffix ? `?${suffix}` : ''}`,
+    'Failed to load task activity',
+    { cache: 'no-store' },
+  )
+}

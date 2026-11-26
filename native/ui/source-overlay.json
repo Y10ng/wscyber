@@ -28,7 +28,7 @@
     },
     "src/api.ts": {
       "source_sha256": "7247148819c179c585fefee45abe366691a0f23e99252eefa0b70e75b2684ea5",
-      "sha256": "422aaf3e876965d1873f98705d3a82bdcdcc497629b233aa86c4f8fd685a26a3"
+      "sha256": "1c5f730f6f8b6adccddba9e5f0970a5b683308df60c0cbd94c775e8c6b9ccf71"
     },
     "src/components/AgentPanel.tsx": {
       "source_sha256": "5272bd1988f679389e0d2d2169a63139699252a7d1fba86e5eb7234b09c866ed",
@@ -144,7 +144,7 @@
     },
     "src/components/WebApiEvidencePanel.tsx": {
       "source_sha256": null,
-      "sha256": "5cdbaae2669b45342b5918de1247ef13a925d8551b12c3b347fc2b3316dde832"
+      "sha256": "9f5e7df697ff84b2f20bfd9453de7567a5ecf88ee922933a87fdb25d59cc7951"
     },
     "src/components/WebApiEvidenceReference.tsx": {
       "source_sha256": null,
@@ -254,6 +254,10 @@
       "source_sha256": "51e84a673a79c80225be277f0182357638964de5d7dce405e06942f549847d81",
       "sha256": "1f3a0f0e692c9c2ed82e921f36e468f4f4a722b3eef368caf4e9e5fecd3c9a87"
     },
+    "src/hooks/useResizableColumns.ts": {
+      "source_sha256": null,
+      "sha256": "aba6e1463d8a043c4043b590b30ce401cac988fbcfc5325565010f4c3c1b84f9"
+    },
     "src/hooks/useWebApiTaskViewCounts.ts": {
       "source_sha256": null,
       "sha256": "776a53c3d9fe51c0186b5f7b050d03c627a128a93dc9797d7877780fd0810a6e"
@@ -268,7 +272,7 @@
     },
     "src/i18n/locales/en/chat.ts": {
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b",
-      "sha256": "0304cec4588a2695795c0a43610f513f9bff4b28df32e4046875da2cc158c5f9"
+      "sha256": "bf7b672fcd61743965cab445eae601b68e155dfe53fc05c6c0732678605efa03"
     },
     "src/i18n/locales/en/config.ts": {
       "source_sha256": "8bed45bc34424b7eafc871e03e6b23e9930629607fad058d58a61f633295b769",
@@ -284,7 +288,7 @@
     },
     "src/i18n/locales/zh/chat.ts": {
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d",
-      "sha256": "0e697976111897e227348d5aa499730c06a517ab21e5845bace180fa13e410f6"
+      "sha256": "44b0db618781ec33ee8da8d02f0db8e769fd46960cd0016f8559e7e80d3894a1"
     },
     "src/i18n/locales/zh/config.ts": {
       "source_sha256": "e95bacc61beafab4a9dc94765c876b872e76be22b0310b6b03185fbdf6ab35c9",
