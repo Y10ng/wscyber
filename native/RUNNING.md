@@ -82,13 +82,16 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 
 ## 4. 演示环境（全部测试数据）
 
-`python3 scripts/demo-stack.py up`：启动三个本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`，以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。登录 key 在 `var/demo/access.key`（0600）。在页面新建任务时 origin 填 `http://127.0.0.1:18080`。
+`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。登录 key 在 `var/demo/access.key`（0600）。在页面新建任务时 origin 填 `http://127.0.0.1:18080`。
 
-- Hub 二进制默认用 `var/demo/wscyber-hub`，不存在时用 `var/wscyber-hub`，也可用 `--hub` 指定。日志在 `var/demo/{target,model,hub}.log`，pid 在 `var/demo/pids.json`。
+- Hub 二进制默认用 `var/demo/wscyber-hub`，不存在时用 `var/wscyber-hub`，也可用 `--hub` 指定。日志在 `var/demo/{target,model,hub,proxy-socks5,proxy-http}.log`（代理连接记录另见 `proxy.log`），pid 在 `var/demo/pids.json`。
 - `status`；`fix on|off` 切换目标“已修复”模式（`/api/admin/config` 返回 401 或 200，供复测得出两种结论）；`down` 停止全部进程并释放端口。
 - `selftest [--chain]`：经 Hub API 跑一遍研究，加 `--chain` 时再跑验证、报告和两次复测，只输出数量和状态。
 - `approval-demo`：经 Hub API 跑“审批演示”剧本（模拟模型并行发一条测试 DELETE 与一条命中高危规则的无害命令），一轮全部批准、一轮全部拒绝，输出审批与请求状态。页面上首条目标文本含“审批演示”即触发同一剧本。
 - 模拟模型按首条消息识别会话类型（研究/独立验证/报告/复测，复测首行须含“复测”），在原生 3 回合上限内推进：同一阶段的工具调用并行发出。不读写 `var/preview`，不连接真实模型。
+- **演示出口代理（PX2）**：`up` 同时启动两个本机代理——SOCKS5 `127.0.0.1:18082`（RFC 1929 口令认证，支持域名型 CONNECT）与 HTTP CONNECT `127.0.0.1:18083`（`Proxy-Authorization: Basic`，错凭据 407），账号 `demo` / `demo-proxy-pass`（脚本常量，演示用，非秘密）。两者只认虚构域名 `inventory.lab.example`（任意端口映射到模拟目标 18080），其它目标拒绝（SOCKS5 应答 0x02、HTTP 403）；只做 CONNECT 隧道。该域名本机无法解析，**只有经演示代理才能到达**——页面上新建任务 origin 填 `http://inventory.lab.example`、出口选演示代理即可演示。每个连接在 `var/demo/proxy.log` 记一行（时间、类型、目标、认证结果、放行/拒绝，不记口令），进程输出在 `var/demo/proxy-{socks5,http}.log`；`status` 显示两者 pid/端口，`down` 一起停止。
+- `proxy off|on`：只停止 / 重新启动两个演示代理（pid 写回 `pids.json`），演示“代理宕机”：此时经代理的请求记 `proxy_failed`、`sent=false`、`proxy_connect_failed`，回合照常结束。
+- `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
 
 ## 5. 浏览器依赖（M5c）
 

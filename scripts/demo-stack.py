@@ -1,19 +1,27 @@
 #!/usr/bin/env python3
-"""本地演示环境（全部测试数据）：模拟目标 + 按脚本回复的模拟模型 + 独立临时 Hub。
+"""本地演示环境（全部测试数据）：模拟目标 + 按脚本回复的模拟模型 + 独立临时 Hub + 两个演示出口代理。
 
 用法：
-  python3 scripts/demo-stack.py up [--hub PATH]   启动三者，自动保存模型配置
+  python3 scripts/demo-stack.py up [--hub PATH]   启动全部进程，自动保存模型配置
   python3 scripts/demo-stack.py status
   python3 scripts/demo-stack.py fix on|off        切换模拟目标“已修复”模式
+  python3 scripts/demo-stack.py proxy off|on      停止 / 重新启动两个演示代理（演示“代理宕机”）
   python3 scripts/demo-stack.py selftest [--chain] 经 Hub API 跑一遍研究（--chain 再跑验证/报告/复测）
   python3 scripts/demo-stack.py approval-demo     经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）
   python3 scripts/demo-stack.py egress-demo       经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）
+  python3 scripts/demo-stack.py proxy-demo        出口代理全链：代理档/测试连通、任务经代理研究与终端、直连对照、
+                                                  代理宕机 fail-closed；可重复运行（同名代理档复用）
   python3 scripts/demo-stack.py subagent-demo [--slow N]  并行探索 Oracle；可延迟子 Agent 每次回复 N 秒
   python3 scripts/demo-stack.py authz-demo        多账号登录、订单归属对比与候选（仅测试数据）
   python3 scripts/demo-stack.py browser-demo      浏览器/爬虫出口记录与 Chromium 清理断言
   python3 scripts/demo-stack.py down
 
-只用 Python 标准库。不读写 var/preview，不连接真实模型或真实目标。
+端口：模拟目标 18080、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083。
+演示代理账号 demo / demo-proxy-pass（演示用，非秘密），只放行虚构域名 inventory.lab.example
+（任意端口 → 127.0.0.1:18080），其它目标拒绝；该域名本机无法解析，只能经演示代理到达。
+连接日志 var/demo/proxy.log（不记口令）。
+
+只用 Python 标准库。不读写 var/preview，不连接真实模型、真实代理或真实目标。
 
 数据库：Hub 只用 PostgreSQL。up 取 ~/.config/wscyber/pg-dev.url 的主机/角色/口令，库名换成
 wscyber_demo，以该角色 DROP DATABASE IF EXISTS wscyber_demo WITH (FORCE) + CREATE DATABASE wscyber_demo
@@ -29,9 +37,11 @@ import re
 import secrets
 import signal
 import socket
+import socketserver
 import struct
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
@@ -57,6 +67,14 @@ DEMO_MODEL_NAME = 'demo-scripted-model'
 PG_DEV_URL = Path.home() / '.config' / 'wscyber' / 'pg-dev.url'
 DEMO_DATABASE = 'wscyber_demo'
 DATABASE_URL_FILE = DEMO / 'database.url'
+# 演示出口代理（PX2）：本机 SOCKS5 / HTTP CONNECT，只认虚构域名靶场 inventory.lab.example。
+PROXY_SOCKS_PORT, PROXY_HTTP_PORT = 18082, 18083
+PROXY_PORTS = {'proxy_socks5': PROXY_SOCKS_PORT, 'proxy_http': PROXY_HTTP_PORT}
+# 演示用，非秘密：本机演示代理的固定账号口令（与仓库一起公开，只保护本机演示端口）。
+DEMO_PROXY_USER, DEMO_PROXY_PASS = 'demo', 'demo-proxy-pass'
+LAB_DOMAIN = 'inventory.lab.example'  # 虚构域名：本机无法解析，只有经演示代理才能到达模拟目标
+LAB_ORIGIN = f'http://{LAB_DOMAIN}'
+PROXY_LOG = DEMO / 'proxy.log'
 
 
 def log(*parts):
@@ -231,6 +249,205 @@ def serve_target(fix_flag):
 
 
 # ---------------------------------------------------------------------------
+# 演示出口代理：SOCKS5（RFC 1928/1929 口令认证）与 HTTP CONNECT（Basic），只做 CONNECT 隧道。
+# 只认虚构域名 inventory.lab.example（任意端口 → 本机模拟目标 18080），其它目标一律拒绝。
+# 每个连接在 var/demo/proxy.log 记一行（时间、类型、客户端、目标、认证、放行/拒绝），不记口令。
+# ---------------------------------------------------------------------------
+
+_proxy_log_lock = threading.Lock()
+
+
+def proxy_log(kind, client, target, auth, result):
+    line = (f'{time.strftime("%Y-%m-%dT%H:%M:%S")} {kind} client={client} target={target or "-"} '
+            f'auth={auth} result={result}\n')
+    with _proxy_log_lock, open(PROXY_LOG, 'a', encoding='utf-8') as handle:
+        handle.write(line)
+
+
+def lab_upstream(host):
+    """虚构域名映射到模拟目标；其它目标返回 None（拒绝）。"""
+    return (HOST, TARGET_PORT) if host.lower().rstrip('.') == LAB_DOMAIN else None
+
+
+def relay(left, right, initial=b''):
+    """双向转发直到两侧都结束；initial 为客户端已多读的字节，先发往上游。"""
+    if initial:
+        right.sendall(initial)
+
+    def pump(src, dst):
+        try:
+            while True:
+                data = src.recv(65536)
+                if not data:
+                    break
+                dst.sendall(data)
+        except OSError:
+            pass
+        try:
+            dst.shutdown(socket.SHUT_WR)
+        except OSError:
+            pass
+
+    other = threading.Thread(target=pump, args=(right, left), daemon=True)
+    other.start()
+    pump(left, right)
+    other.join(60)
+
+
+def recv_exact(sock, count):
+    data = b''
+    while len(data) < count:
+        chunk = sock.recv(count - len(data))
+        if not chunk:
+            raise ConnectionError('客户端提前关闭')
+        data += chunk
+    return data
+
+
+class Socks5Handler(socketserver.BaseRequestHandler):
+    def handle(self):
+        sock = self.request
+        sock.settimeout(15)
+        client = '%s:%d' % self.client_address[:2]
+        target, auth = None, 'none'
+        try:
+            first = sock.recv(2)
+            if not first:
+                return  # 端口探测（连上即关），不记日志
+            version, count = (first + recv_exact(sock, 2 - len(first)))[:2]
+            methods = recv_exact(sock, count)
+            if version != 5:
+                return proxy_log('socks5', client, None, auth, 'denied(非 SOCKS5 握手)')
+            if 0x02 not in methods:
+                sock.sendall(b'\x05\xff')
+                return proxy_log('socks5', client, None, 'no_acceptable_method', 'denied(未提供口令认证)')
+            sock.sendall(b'\x05\x02')
+            sub_version, ulen = recv_exact(sock, 2)
+            username = recv_exact(sock, ulen).decode('utf-8', 'replace')
+            password = recv_exact(sock, recv_exact(sock, 1)[0]).decode('utf-8', 'replace')
+            if sub_version != 1 or username != DEMO_PROXY_USER or password != DEMO_PROXY_PASS:
+                sock.sendall(b'\x01\x01')
+                return proxy_log('socks5', client, None, f'failed(user={username[:32]})', 'denied(认证失败)')
+            sock.sendall(b'\x01\x00')
+            auth = f'ok(user={username})'
+            _, command, _, atyp = recv_exact(sock, 4)
+            if atyp == 1:
+                host = socket.inet_ntop(socket.AF_INET, recv_exact(sock, 4))
+            elif atyp == 3:
+                host = recv_exact(sock, recv_exact(sock, 1)[0]).decode('ascii', 'replace')
+            elif atyp == 4:
+                host = '[' + socket.inet_ntop(socket.AF_INET6, recv_exact(sock, 16)) + ']'
+            else:
+                sock.sendall(b'\x05\x08\x00\x01' + bytes(6))
+                return proxy_log('socks5', client, None, auth, 'denied(地址类型不支持)')
+            port = struct.unpack('>H', recv_exact(sock, 2))[0]
+            target = f'{host}:{port}'
+            if command != 1:
+                sock.sendall(b'\x05\x07\x00\x01' + bytes(6))
+                return proxy_log('socks5', client, target, auth, 'denied(只支持 CONNECT)')
+            upstream_addr = lab_upstream(host)
+            if upstream_addr is None:
+                sock.sendall(b'\x05\x02\x00\x01' + bytes(6))  # 0x02 规则不允许
+                return proxy_log('socks5', client, target, auth, 'denied(目标不在演示代理白名单)')
+            try:
+                upstream = socket.create_connection(upstream_addr, timeout=5)
+            except OSError:
+                sock.sendall(b'\x05\x05\x00\x01' + bytes(6))  # 0x05 连接被拒绝
+                return proxy_log('socks5', client, target, auth, 'denied(模拟目标不可达)')
+            with upstream:
+                bound = upstream.getsockname()
+                sock.sendall(b'\x05\x00\x00\x01' + socket.inet_aton(bound[0]) + struct.pack('>H', bound[1]))
+                proxy_log('socks5', client, target, auth, f'allowed(→{upstream_addr[0]}:{upstream_addr[1]})')
+                sock.settimeout(None)
+                upstream.settimeout(None)
+                relay(sock, upstream)
+        except (OSError, ConnectionError, ValueError, IndexError) as exc:
+            proxy_log('socks5', client, target, auth, f'aborted({type(exc).__name__})')
+
+
+class HTTPConnectHandler(socketserver.BaseRequestHandler):
+    def _reply(self, status, reason, extra=''):
+        body = f'{status} {reason}（演示代理）\n'.encode('utf-8')
+        self.request.sendall((f'HTTP/1.1 {status} {reason}\r\n{extra}Content-Type: text/plain; charset=utf-8\r\n'
+                              f'Content-Length: {len(body)}\r\nConnection: close\r\n\r\n').encode() + body)
+
+    def handle(self):
+        sock = self.request
+        sock.settimeout(15)
+        client = '%s:%d' % self.client_address[:2]
+        target, auth = None, 'none'
+        try:
+            head = b''
+            while b'\r\n\r\n' not in head:
+                chunk = sock.recv(4096)
+                if not chunk:
+                    if not head:
+                        return  # 端口探测（连上即关），不记日志
+                    return proxy_log('http', client, None, auth, 'aborted(请求头不完整)')
+                head += chunk
+                if len(head) > 16384:
+                    self._reply(431, 'Request Header Fields Too Large')
+                    return proxy_log('http', client, None, auth, 'denied(请求头过大)')
+            head, rest = head.split(b'\r\n\r\n', 1)
+            lines = head.decode('latin-1').split('\r\n')
+            parts = lines[0].split()
+            headers = {}
+            for line in lines[1:]:
+                name, _, value = line.partition(':')
+                headers[name.strip().lower()] = value.strip()
+            method = parts[0].upper() if parts else ''
+            target = parts[1] if len(parts) > 1 else None
+            expected = 'Basic ' + base64.b64encode(f'{DEMO_PROXY_USER}:{DEMO_PROXY_PASS}'.encode()).decode()
+            given = headers.get('proxy-authorization', '')
+            if not given:
+                auth = 'missing'
+            elif given != expected:
+                try:
+                    user = base64.b64decode(given.split(' ', 1)[1]).decode('utf-8', 'replace').split(':', 1)[0]
+                except (IndexError, ValueError):
+                    user = '?'
+                auth = f'failed(user={user[:32]})'
+            else:
+                auth = f'ok(user={DEMO_PROXY_USER})'
+            if not auth.startswith('ok'):
+                self._reply(407, 'Proxy Authentication Required', 'Proxy-Authenticate: Basic realm="wscyber-demo-proxy"\r\n')
+                return proxy_log('http', client, target, auth, 'denied(407 认证失败)')
+            if method != 'CONNECT' or not target:
+                self._reply(405, 'Method Not Allowed', 'Allow: CONNECT\r\n')
+                return proxy_log('http', client, target, auth, f'denied(405 只支持 CONNECT，收到 {method[:16]})')
+            host, _, port = target.rpartition(':')
+            upstream_addr = lab_upstream(host.strip('[]')) if port.isdigit() else None
+            if upstream_addr is None:
+                self._reply(403, 'Forbidden')
+                return proxy_log('http', client, target, auth, 'denied(403 目标不在演示代理白名单)')
+            try:
+                upstream = socket.create_connection(upstream_addr, timeout=5)
+            except OSError:
+                self._reply(502, 'Bad Gateway')
+                return proxy_log('http', client, target, auth, 'denied(502 模拟目标不可达)')
+            with upstream:
+                sock.sendall(b'HTTP/1.1 200 Connection established\r\n\r\n')
+                proxy_log('http', client, target, auth, f'allowed(→{upstream_addr[0]}:{upstream_addr[1]})')
+                sock.settimeout(None)
+                upstream.settimeout(None)
+                relay(sock, upstream, rest)
+        except (OSError, ValueError) as exc:
+            proxy_log('http', client, target, auth, f'aborted({type(exc).__name__})')
+
+
+class DemoProxyServer(socketserver.ThreadingTCPServer):
+    daemon_threads = True
+    allow_reuse_address = True
+
+
+def serve_proxy(kind):
+    port, handler = {'socks5': (PROXY_SOCKS_PORT, Socks5Handler), 'http': (PROXY_HTTP_PORT, HTTPConnectHandler)}[kind]
+    server = DemoProxyServer((HOST, port), handler)
+    log(f'{kind} demo proxy listening {HOST}:{port}（只放行 {LAB_DOMAIN} → {HOST}:{TARGET_PORT}）')
+    server.serve_forever()
+
+
+# ---------------------------------------------------------------------------
 # 模拟模型：OpenAI 兼容 chat completions，无状态；按首条用户消息识别会话类型，
 # 按对话中已有工具结果推进脚本。受控节点入站 Run 最多 3 回合，同阶段工具并行。
 # 子 Agent 由上游内部 Continue 启动，不受入站预算限制；成立链用 4 次交互。
@@ -267,7 +484,7 @@ class Conversation:
         self.first_user = next((content_text(m.get('content')) for m in self.messages if m.get('role') == 'user'), '')
         calls, results = {}, {}
         order = []
-        for message in self.messages:
+        for index, message in enumerate(self.messages):
             if message.get('role') == 'assistant':
                 for call in message.get('tool_calls') or []:
                     function = call.get('function') or {}
@@ -275,16 +492,17 @@ class Conversation:
                         arguments = json.loads(function.get('arguments') or '{}')
                     except ValueError:
                         arguments = {}
-                    calls[call.get('id')] = (function.get('name'), arguments)
+                    calls[call.get('id')] = (function.get('name'), arguments, index)
                     order.append(call.get('id'))
             elif message.get('role') == 'tool':
                 results[message.get('tool_call_id')] = content_text(message.get('content'))
         self.results = []
         for call_id in order:
             if call_id in results:
-                name, arguments = calls[call_id]
+                name, arguments, index = calls[call_id]
                 raw = results[call_id]
-                self.results.append({'name': name, 'args': arguments, 'raw': raw, 'value': parse_json_object(raw)})
+                self.results.append({'name': name, 'args': arguments, 'raw': raw, 'value': parse_json_object(raw),
+                                     'message_index': index})
 
     def of(self, name):
         return [r for r in self.results if r['name'] == name]
@@ -478,6 +696,42 @@ def script_egress(conv, origin):
     return {'text': '\n'.join(lines)}
 
 
+# 代理演示（proxy-demo）可选剧本标记：首条消息或同一会话后续用户消息含标记时触发；默认剧本不受影响。
+PROXY_SINGLE_MARK = '代理演示·单请求'  # 一次 GET /api/health，然后据工具结果小结
+PROXY_TERMINAL_MARK = '代理演示·终端'  # 复用“出口演示”的两条终端 curl（授权 origin / 未授权 18089）
+
+
+def script_proxy_single(conv, origin):
+    results = conv.of('webapi_http')
+    if not results:
+        return {'text': f'{PROXY_SINGLE_MARK}：对授权 origin 发一次 GET /api/health。',
+                'calls': [http_call(origin, 'GET', '/api/health')]}
+    value = results[-1]['value'] or {}
+    raw = (results[-1]['raw'] or '')[:240]
+    return {'text': f'{PROXY_SINGLE_MARK}结束：status={value.get("status", "?")} sent={value.get("sent")} '
+                    f'http_status={value.get("http_status")}' + ('' if value else f'（工具结果：{raw}）')
+                    + '。不自动重试。'}
+
+
+def proxy_followup(conv):
+    """同一会话后续 Run：取最后一条含代理演示标记的用户消息，只看其后的工具结果。"""
+    index, mark = -1, None
+    for position, message in enumerate(conv.messages):
+        if message.get('role') != 'user':
+            continue
+        text = content_text(message.get('content'))
+        found = next((m for m in (PROXY_SINGLE_MARK, PROXY_TERMINAL_MARK) if m in text), None)
+        if found:
+            index, mark = position, found
+    first = next((i for i, m in enumerate(conv.messages) if m.get('role') == 'user'), -1)
+    if mark is None or index == first:
+        return None, None
+    scoped = Conversation.__new__(Conversation)
+    scoped.__dict__.update(conv.__dict__)
+    scoped.results = [r for r in conv.results if r['message_index'] > index]
+    return mark, scoped
+
+
 def script_browser(conv, origin):
     """三次模型交互：授权首页/标题与爬虫 → 越界导航 → 小结。"""
     results = conv.of('bash')
@@ -662,6 +916,13 @@ def script_research(conv):
     if not origins:
         return {'text': '演示模型未能从首条消息解析到授权 origin，不发送任何请求。'}
     origin = origins[0]
+    mark, scoped = proxy_followup(conv)
+    if mark == PROXY_SINGLE_MARK:
+        return script_proxy_single(scoped, origin)
+    if mark == PROXY_TERMINAL_MARK:
+        return script_egress(scoped, origin)
+    if PROXY_SINGLE_MARK in conv.first_user:
+        return script_proxy_single(conv, origin)
     if AUTHZ_MARK in conv.first_user:
         return script_authz(conv, origin)
     if SUBAGENT_MARK in conv.first_user:
@@ -1113,7 +1374,7 @@ def cmd_up(args):
     live = {name: pid for name, pid in load_pids().items() if isinstance(pid, int) and pid_alive(pid)}
     if live:
         sys.exit(f'演示环境已有进程在运行：{live}；先执行 down')
-    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT) if port_open(port)]
+    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
     if busy:
         sys.exit(f'端口已被占用：{busy}')
     dsn, pg_env = demo_database_url()
@@ -1129,10 +1390,12 @@ def cmd_up(args):
     pids = {'state_dir': str(state), 'hub_binary': str(hub), 'database': DEMO_DATABASE}
     pids['target'] = spawn([sys.executable, '-I', script, '_target', '--fix-flag', str(FIX_FLAG)], 'target.log')
     pids['model'] = spawn([sys.executable, '-I', script, '_model'], 'model.log')
+    spawn_proxies(pids)
     PIDS_FILE.write_text(json.dumps(pids, indent=2))
-    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(MODEL_PORT), 10):
+    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(MODEL_PORT)
+                    and all(port_open(p) for p in PROXY_PORTS.values()), 10):
         cmd_down(None)
-        sys.exit('模拟目标或模拟模型未能启动，见 var/demo/target.log、model.log')
+        sys.exit('模拟目标、模拟模型或演示代理未能启动，见 var/demo/target.log、model.log、proxy-*.log')
     hub_log = DEMO / 'hub.log'
     offset = hub_log.stat().st_size if hub_log.exists() else 0
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8',
@@ -1161,33 +1424,74 @@ def cmd_up(args):
     else:
         log(f'模型节点就绪：{node["hello"]["nodeId"]} provider={node["status"]["provider"]} model={node["status"]["model"]}')
     log(f'登录 key 在 {KEY_FILE.relative_to(ROOT)}（0600）；新建任务 origin 填 {ORIGIN}')
+    log(f'演示代理：socks5 {HOST}:{PROXY_SOCKS_PORT}、http {HOST}:{PROXY_HTTP_PORT}（账号 {DEMO_PROXY_USER}，'
+        f'演示口令见脚本常量），只放行 {LAB_ORIGIN}；日志 {PROXY_LOG.relative_to(ROOT)}')
+
+
+def spawn_proxies(pids):
+    script = str(Path(__file__).resolve())
+    for name, kind in (('proxy_socks5', 'socks5'), ('proxy_http', 'http')):
+        pids[name] = spawn([sys.executable, '-I', script, '_proxy', '--kind', kind], f'proxy-{kind}.log')
+
+
+def stop_process(name, pid):
+    if not isinstance(pid, int) or not pid_alive(pid):
+        return
+    os.kill(pid, signal.SIGTERM)
+    if not wait_for(lambda: not pid_alive(pid), 30):
+        log(f'{name}({pid}) 30 秒未退出，发送 SIGKILL')
+        os.kill(pid, signal.SIGKILL)
+        wait_for(lambda: not pid_alive(pid), 5)
+    log(f'{name}({pid}) 已停止')
 
 
 def cmd_down(_args):
     pids = load_pids()
-    for name in ('hub', 'model', 'target'):
-        pid = pids.get(name)
-        if not isinstance(pid, int) or not pid_alive(pid):
-            continue
-        os.kill(pid, signal.SIGTERM)
-        if not wait_for(lambda: not pid_alive(pid), 30):
-            log(f'{name}({pid}) 30 秒未退出，发送 SIGKILL')
-            os.kill(pid, signal.SIGKILL)
-            wait_for(lambda: not pid_alive(pid), 5)
-        log(f'{name}({pid}) 已停止')
-    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT) if port_open(port)]
+    for name in ('hub', 'model', 'target', *PROXY_PORTS):
+        stop_process(name, pids.get(name))
+    busy = [port for port in (TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
     PIDS_FILE.unlink(missing_ok=True)
     FIX_FLAG.unlink(missing_ok=True)
     log('端口已全部释放' if not busy else f'仍在监听的端口：{busy}（不属于本脚本记录的进程？）')
 
 
+def cmd_proxy(args):
+    """proxy off|on：停止 / 重新启动两个演示代理（演示“代理宕机”），pid 写回 pids.json。"""
+    pids = load_pids()
+    if not isinstance(pids.get('hub'), int):
+        sys.exit('演示环境未运行（pids.json 无 hub）；先 up')
+    if args.mode == 'off':
+        for name in PROXY_PORTS:
+            stop_process(name, pids.pop(name, None))
+        PIDS_FILE.write_text(json.dumps(pids, indent=2))
+        busy = [port for port in PROXY_PORTS.values() if port_open(port)]
+        if busy:
+            sys.exit(f'演示代理端口仍在监听：{busy}')
+        log('演示代理已停止（socks5/http 端口均不再监听）')
+        return
+    live = {name: pids.get(name) for name in PROXY_PORTS if isinstance(pids.get(name), int) and pid_alive(pids[name])}
+    if len(live) == len(PROXY_PORTS) and all(port_open(p) for p in PROXY_PORTS.values()):
+        log(f'演示代理已在运行：{live}')
+        return
+    for name in PROXY_PORTS:  # 只剩一个时先停掉，统一重启
+        stop_process(name, pids.pop(name, None))
+    busy = [port for port in PROXY_PORTS.values() if port_open(port)]
+    if busy:
+        sys.exit(f'端口已被占用：{busy}')
+    spawn_proxies(pids)
+    PIDS_FILE.write_text(json.dumps(pids, indent=2))
+    if not wait_for(lambda: all(port_open(p) for p in PROXY_PORTS.values()), 10):
+        sys.exit('演示代理未能启动，见 var/demo/proxy-*.log')
+    log(f'演示代理已启动：socks5 pid={pids["proxy_socks5"]} http pid={pids["proxy_http"]}')
+
+
 def cmd_status(_args):
     pids = load_pids()
-    for name in ('target', 'model', 'hub'):
+    for name in ('target', 'model', 'hub', *PROXY_PORTS):
         pid = pids.get(name)
-        log(f'{name:6} pid={pid} alive={bool(isinstance(pid, int) and pid_alive(pid))}')
-    for name, port in (('target', TARGET_PORT), ('model', MODEL_PORT), ('hub', HUB_PORT)):
-        log(f'{name:6} port {port} listening={port_open(port)}')
+        log(f'{name:12} pid={pid} alive={bool(isinstance(pid, int) and pid_alive(pid))}')
+    for name, port in (('target', TARGET_PORT), ('model', MODEL_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
+        log(f'{name:12} port {port} listening={port_open(port)}')
     log(f'fixed mode={FIX_FLAG.exists()}  state={pids.get("state_dir")}  database={pids.get("database")}')
     if port_open(HUB_PORT) and KEY_FILE.exists():
         try:
@@ -1684,6 +1988,255 @@ def cmd_egress_demo(_args):
             f'http_status={flow.get("http_status", "-")} error={flow.get("error") or "-"}')
 
 
+# ---------------------------------------------------------------------------
+# proxy-demo：出口代理（PX）全链——代理档与测试连通、任务走代理研究、终端出口经代理、
+# 直连对照、代理宕机 fail-closed（未发送、不卡住），最后全局默认回直连。全部测试数据。
+# ---------------------------------------------------------------------------
+
+PROXY_PROFILES = {
+    'socks5': {'name': '演示 SOCKS5', 'type': 'socks5', 'host': HOST, 'port': PROXY_SOCKS_PORT},
+    'http': {'name': '演示 HTTP', 'type': 'http', 'host': HOST, 'port': PROXY_HTTP_PORT},
+}
+PROXY_TEST_URL = LAB_ORIGIN + '/api/items'
+
+
+def proxy_label(value):
+    return f'{value["name"]}（{value["type"]}）' if value else '-'
+
+
+def ensure_proxy(name, kind, port, password, note):
+    """同名代理档存在则整份更新（含口令）复用，否则新建；返回 ProxyView。"""
+    body = {'name': name, 'type': kind, 'host': HOST, 'port': port, 'username': DEMO_PROXY_USER,
+            'password': password, 'note': note}
+    existing = next((p for p in api('GET', '/api/webapi/proxies')['proxies'] if p['name'] == name), None)
+    if existing:
+        view = api('PUT', f'/api/webapi/proxies/{existing["id"]}', body)
+        log(f'[代理档] 复用 {name} id={view["id"]}（已按演示配置更新）')
+    else:
+        view = api('POST', '/api/webapi/proxies', body)
+        log(f'[代理档] 新建 {name} id={view["id"]}')
+    return view
+
+
+def proxy_test(proxy, url, label):
+    result = api('POST', f'/api/webapi/proxies/{proxy["id"]}/test', {'url': url}, expect=(200,))
+    stages = '  '.join(f'{s["stage"]}={"ok" if s["ok"] else "FAIL"}'
+                       + (f'/{s["ms"]}ms' if s.get('ms') is not None else '')
+                       + (f'/{s["reason"]}' if s.get('reason') else '') for s in result['stages'])
+    log(f'[测试连通·{label}] {proxy["name"]} → {url}：ok={result["ok"]} status_code={result.get("status_code")} '
+        f'total={result.get("total_ms")}ms')
+    log(f'    阶段：{stages}')
+    return result
+
+
+def failed_stage(result):
+    return next(((s['stage'], (s.get('reason') or '').split('：')[0]) for s in result['stages'] if not s['ok']), None)
+
+
+def runs_of(session_id):
+    events = rpc('cyber.rpc.chat.SessionService/ListEvents', {'sessionId': session_id, 'limit': 1000}).get('events', [])
+    return parent_run_summary(events)
+
+
+def follow_up(session_id, text, count, label):
+    """同一会话发下一条用户消息，等第 count 个 Run 结束；返回该 Run 摘要与 turnEnded。"""
+    sock = AOPSocket()
+    try:
+        send_run(sock, session_id, text)
+    finally:
+        sock.close()
+    return wait_run(session_id, count, label)
+
+
+def wait_run(session_id, count, label, timeout=120):
+    runs = wait_for(lambda: (lambda r: r if len(r) >= count and all('stop_reason' in x for x in r) else None)(
+        runs_of(session_id)), timeout, 1)
+    if not runs:
+        raise RuntimeError(f'{label}：{timeout} 秒内第 {count} 个 Run 未结束（会话 {session_id}）')
+    ended = turn_ended_events(session_id)[count - 1]
+    error = (ended.get('error') or {}).get('message', '')
+    log(f'[{label}] Run#{count} stop_reason={runs[count - 1]["stop_reason"]} model_calls={runs[count - 1]["model_calls"]}'
+        + (f' error={error}' if error else ''))
+    return runs[count - 1], ended
+
+
+def turn_ended_events(session_id):
+    events = rpc('cyber.rpc.chat.SessionService/ListEvents', {'sessionId': session_id, 'limit': 1000}).get('events', [])
+    return [d['event']['turnEnded'] or {} for d in events if 'turnEnded' in d.get('event', {})]
+
+
+def research_message(task):
+    return '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
+                      'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']], '',
+                      '提示：需要发送 HTTP 请求时，优先使用 webapi_http 工具以留存请求/响应证据（此提示不构成额外授权）。'])
+
+
+def egress_effective_text(task):
+    effective = task.get('egress_effective') or {}
+    return f'{effective.get("mode")}/{effective.get("source")}/{proxy_label(effective.get("proxy"))}'
+
+
+def cmd_proxy_demo(_args):
+    node = demo_node()
+    if not node:
+        sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
+    pids = load_pids()
+    if not all(port_open(p) for p in PROXY_PORTS.values()):
+        sys.exit('演示代理未在运行；先 python3 scripts/demo-stack.py proxy on')
+    node_id = node['hello']['nodeId']
+    summary = []
+
+    def check(step, expected, actual, passed):
+        summary.append((step, expected, actual, bool(passed)))
+        log(f'[{"PASS" if passed else "FAIL"}] {step}：期望 {expected}；实际 {actual}')
+
+    try:
+        resolved = socket.getaddrinfo(LAB_DOMAIN, 80)
+        local_dns = '可解析（' + resolved[0][4][0] + '）'
+    except OSError:
+        local_dns = '不可解析'
+    log(f'[前提] 本机 DNS：{LAB_DOMAIN} {local_dns}；演示代理 pid socks5={pids.get("proxy_socks5")} http={pids.get("proxy_http")}')
+    check('前提 本机无法解析靶场域名', '不可解析', local_dns, local_dns == '不可解析')
+
+    def steps():
+        # a. 代理档 + 测试连通（含错口令 / 代理拒绝目标）
+        note = '演示环境本机代理（测试数据），只放行 ' + LAB_DOMAIN
+        socks = ensure_proxy(PROXY_PROFILES['socks5']['name'], 'socks5', PROXY_SOCKS_PORT, DEMO_PROXY_PASS, note)
+        http_proxy = ensure_proxy(PROXY_PROFILES['http']['name'], 'http', PROXY_HTTP_PORT, DEMO_PROXY_PASS, note)
+        for proxy in (socks, http_proxy):
+            result = proxy_test(proxy, PROXY_TEST_URL, '正确口令')
+            check(f'a 测试连通 {proxy["name"]}', 'ok=true 且 HTTP 200', f'ok={result["ok"]} status={result.get("status_code")}',
+                  result['ok'] and result.get('status_code') == 200)
+        for kind, port in (('socks5', PROXY_SOCKS_PORT), ('http', PROXY_HTTP_PORT)):
+            temp = ensure_proxy(f'演示 {kind.upper()} 错口令（临时）', kind, port, 'wrong-demo-pass', '临时：演示认证失败，测试后删除')
+            result = proxy_test(temp, PROXY_TEST_URL, '错口令')
+            stage = failed_stage(result)
+            check(f'a 错口令 {kind}', 'proxy_auth 阶段失败 / proxy_auth_failed', f'ok={result["ok"]} 失败阶段={stage}',
+                  not result['ok'] and stage == ('proxy_auth', 'proxy_auth_failed'))
+            api('DELETE', f'/api/webapi/proxies/{temp["id"]}', {})
+            log(f'[代理档] 已删除临时档 {temp["name"]}')
+        result = proxy_test(socks, ORIGIN + '/api/health', '代理拒绝目标')
+        stage = failed_stage(result)
+        check('a 代理拒绝非白名单目标', 'target_connect 阶段失败 / proxy_target_refused', f'ok={result["ok"]} 失败阶段={stage}',
+              not result['ok'] and stage == ('target_connect', 'proxy_target_refused'))
+
+        # b. 任务出口 = 演示 SOCKS5，跑研究
+        task_id = 'demo-proxy-' + uuid.uuid4().hex[:8]
+        task = api('PUT', f'/api/webapi/tasks/{task_id}', {
+            'known_info': f'虚构域名靶场 {LAB_ORIGIN}（演示库存 API，全部为测试数据），本机无法解析，只能经演示代理到达。',
+            'objective': '经出口代理摸底公开接口，找出鉴权、错误处理与输入限制方面的问题。',
+            'authorization': {'confirmed': True, 'origins': [LAB_ORIGIN]},
+            'egress_proxy': {'mode': 'proxy', 'proxy_id': socks['id']}})['task']
+        policy = api('PUT', f'/api/webapi/tasks/{task_id}/policy', {'scope': 'origins', 'approval': 'off'})['policy']
+        log(f'[任务·代理] task={task_id} origins={task["origins"]} 出口={egress_effective_text(task)} '
+            f'策略 scope={policy.get("scope")} approval={policy.get("approval")}')
+        session_id = task['initial_session_id']
+        open_and_run(session_id, node_id, research_message(task))
+        run, ended = wait_run(session_id, 1, '研究·经 SOCKS5')
+        evidence = list_all(f'/api/webapi/tasks/{task_id}/evidence')
+        log(f'[研究·经 SOCKS5] 证据 {len(evidence)} 条：')
+        for item in evidence:
+            log(f'- {item["method"]} {item["url"]} status={item["status"]}/{item.get("http_status", "-")} '
+                f'egress_proxy={proxy_label(item.get("egress_proxy"))}')
+        findings = list_all(f'/api/webapi/tasks/{task_id}/findings')
+        log(f'[研究·经 SOCKS5] 候选 {len(findings)} 个：' + '；'.join(f'{f["number"]} {f["title"]}' for f in findings))
+        tagged = [e for e in evidence if (e.get('egress_proxy') or {}).get('name') == socks['name']]
+        check('b 研究证据全部经 SOCKS5', f'{len(RESEARCH_PLAN)} 条 completed 且均标注 {socks["name"]}',
+              f'{len(evidence)} 条，completed {sum(e["status"] == "completed" for e in evidence)}，标注 {len(tagged)}；候选 {len(findings)}',
+              len(evidence) == len(RESEARCH_PLAN) and len(tagged) == len(evidence)
+              and all(e['status'] == 'completed' for e in evidence) and not (ended.get('error') or {}).get('message'))
+
+        # c. 同任务换 演示 HTTP，终端 curl（路径 B）
+        saved = api('PUT', f'/api/webapi/tasks/{task_id}/egress', {'mode': 'proxy', 'proxy_id': http_proxy['id']})
+        log(f'[任务·代理] 出口改为 {egress_effective_text(saved)}（下一次连接生效）')
+        run, ended = follow_up(session_id, f'{PROXY_TERMINAL_MARK}：用终端 curl 访问授权 origin 与未授权本地端口 18089，观察出口记录。',
+                               2, '终端·经 HTTP')
+        flows = list_all(f'/api/webapi/tasks/{task_id}/egress')
+        log(f'[终端·经 HTTP] 出口记录 {len(flows)} 条：')
+        for flow in flows:
+            log(f'- decision={flow.get("decision")} method={flow.get("method")} url={flow.get("url")} '
+                f'http_status={flow.get("http_status", "-")} egress_proxy={proxy_label(flow.get("egress_proxy"))} '
+                f'error={flow.get("error") or "-"}')
+        lab = [f for f in flows if (f.get('url') or '').startswith(LAB_ORIGIN + '/')]
+        outside = [f for f in flows if f.get('url') == EGRESS_DENIED_URL]
+        check('c 终端访问靶场经 HTTP 代理', f'allowed/200 且标注 {http_proxy["name"]}',
+              '；'.join(f'{f.get("decision")}/{f.get("http_status")}/{proxy_label(f.get("egress_proxy"))}' for f in lab) or '无记录',
+              lab and all(f.get('decision') == 'allowed' and f.get('http_status') == 200
+                          and (f.get('egress_proxy') or {}).get('name') == http_proxy['name'] for f in lab))
+        check('c 授权外 18089 仍被拒绝', 'denied 且无代理标注',
+              '；'.join(f'{f.get("decision")}/{proxy_label(f.get("egress_proxy"))}' for f in outside) or '无记录',
+              outside and all(f.get('decision') == 'denied' and not f.get('egress_proxy') for f in outside))
+
+        # d. 对照：全局默认设为 演示 SOCKS5，任务显式直连（任务覆盖全局）
+        setting = api('PUT', '/api/webapi/settings/egress', {'default_proxy_id': socks['id']})
+        log(f'[全局默认] 设为 {proxy_label(setting.get("proxy"))}（演示任务级“直连”覆盖全局）')
+        direct_id = 'demo-proxy-direct-' + uuid.uuid4().hex[:8]
+        direct = api('PUT', f'/api/webapi/tasks/{direct_id}', {
+            'known_info': f'虚构域名靶场 {LAB_ORIGIN}（测试数据），对照：任务出口直连。',
+            'objective': f'{PROXY_SINGLE_MARK}：直连访问虚构域名，预期本机无法解析而失败。',
+            'authorization': {'confirmed': True, 'origins': [LAB_ORIGIN]},
+            'egress_proxy': {'mode': 'direct', 'proxy_id': None}})['task']
+        log(f'[任务·直连] task={direct_id} 出口={egress_effective_text(direct)}')
+        open_and_run(direct['initial_session_id'], node_id, research_message(direct))
+        run, ended = wait_run(direct['initial_session_id'], 1, '直连对照')
+        items = list_all(f'/api/webapi/tasks/{direct_id}/evidence')
+        for item in items:
+            log(f'- {item["method"]} {item["url"]} status={item["status"]} sent={item["sent"]} '
+                f'http_status={item.get("http_status", "-")} egress_proxy={proxy_label(item.get("egress_proxy"))} reason={item["reason"][:120]}')
+        check('d 直连对照失败且无代理标注', '1 条未完成（DNS 失败）、egress_proxy 为空',
+              '；'.join(f'{i["status"]}/sent={i["sent"]}/{proxy_label(i.get("egress_proxy"))}' for i in items) or '无记录',
+              len(items) == 1 and items[0]['status'] != 'completed' and not items[0].get('egress_proxy')
+              and 'dns' in items[0]['reason'])
+
+        # e. fail-closed：代理宕机后同任务再发一次最小请求
+        saved = api('PUT', f'/api/webapi/tasks/{task_id}/egress', {'mode': 'proxy', 'proxy_id': socks['id']})
+        log(f'[任务·代理] 出口改回 {egress_effective_text(saved)}')
+        before = {e['evidence_id'] for e in list_all(f'/api/webapi/tasks/{task_id}/evidence')}
+        cmd_proxy(argparse.Namespace(mode='off'))
+        try:
+            started = time.time()
+            run, ended = follow_up(session_id, f'{PROXY_SINGLE_MARK}：代理宕机后再发一次最小请求。', 3, '代理宕机')
+            elapsed = time.time() - started
+        finally:
+            cmd_proxy(argparse.Namespace(mode='on'))
+        fresh = [e for e in list_all(f'/api/webapi/tasks/{task_id}/evidence') if e['evidence_id'] not in before]
+        for item in fresh:
+            log(f'- {item["method"]} {item["url"]} status={item["status"]} sent={item["sent"]} '
+                f'http_status={item.get("http_status", "-")} egress_proxy={proxy_label(item.get("egress_proxy"))} reason={item["reason"]}')
+        check('e 代理宕机 fail-closed', 'proxy_failed / sent=false / proxy_connect_failed',
+              '；'.join(f'{i["status"]}/sent={i["sent"]}/{i["reason"].split("：")[0]}' for i in fresh) or '无记录',
+              len(fresh) == 1 and fresh[0]['status'] == 'proxy_failed' and fresh[0]['sent'] is False
+              and fresh[0]['reason'].startswith('proxy_connect_failed'))
+        check('e 本轮正常结束不卡住', 'stop_reason=completed、无 error、模型继续小结（2 次调用）',
+              f'stop_reason={run["stop_reason"]} model_calls={run["model_calls"]} error={(ended.get("error") or {}).get("message", "") or "-"} 用时 {elapsed:.1f}s',
+              run['stop_reason'] == 'completed' and run['model_calls'] == 2 and not (ended.get('error') or {}).get('message'))
+        result = proxy_test(socks, PROXY_TEST_URL, '代理恢复后')
+        check('e proxy on 后恢复', 'ok=true', f'ok={result["ok"]}', result['ok'])
+        return task_id, direct_id
+
+    task_id = direct_id = None
+    try:
+        task_id, direct_id = steps()
+    finally:
+        # f. 全局默认回直连（中途失败也执行），保留代理档与任务；代理保持 on
+        if not all(port_open(p) for p in PROXY_PORTS.values()):
+            cmd_proxy(argparse.Namespace(mode='on'))
+        setting = api('PUT', '/api/webapi/settings/egress', {'default_proxy_id': None})
+
+    proxies = api('GET', '/api/webapi/proxies')['proxies']
+    log('[收尾] 代理档：' + '；'.join(f'{p["name"]} id={p["id"]} 引用={p["references"]}' for p in proxies))
+    check('f 全局默认回直连', 'mode=direct', f'mode={setting.get("mode")}', setting.get('mode') == 'direct')
+    log(f'[收尾] 保留任务：{task_id}（出口 演示 SOCKS5，含研究/终端/宕机记录）、{direct_id}（直连对照）')
+
+    log('\n===== proxy-demo 摘要 =====')
+    for step, expected, actual, passed in summary:
+        log(f'{"PASS" if passed else "FAIL"} | {step} | 期望：{expected} | 实际：{actual}')
+    failed = [s for s in summary if not s[3]]
+    if failed:
+        raise RuntimeError(f'proxy-demo 有 {len(failed)} 项未通过；见上述摘要与 var/demo/{{hub,proxy}}.log')
+    log('[代理演示] PASS')
+
+
 def chromium_processes():
     """Linux 进程身份（含僵尸）；不停止或操作用户已有浏览器。"""
     found = set()
@@ -1947,7 +2500,12 @@ def run_subagent_demo(args):
 
 
 def main():
-    parser = argparse.ArgumentParser(description='wscyber 本地演示环境（测试数据）')
+    parser = argparse.ArgumentParser(
+        description='wscyber 本地演示环境（测试数据）', formatter_class=argparse.RawDescriptionHelpFormatter,
+        epilog=(f'端口：模拟目标 {TARGET_PORT}、模拟模型 {MODEL_PORT}、Hub {HUB_PORT}、'
+                f'演示代理 SOCKS5 {PROXY_SOCKS_PORT} / HTTP CONNECT {PROXY_HTTP_PORT}。\n'
+                f'演示代理账号 {DEMO_PROXY_USER} / {DEMO_PROXY_PASS}（演示用，非秘密），只放行 {LAB_DOMAIN}'
+                f'（→ {HOST}:{TARGET_PORT}），日志 var/demo/proxy.log。'))
     sub = parser.add_subparsers(dest='command', required=True)
     up = sub.add_parser('up')
     up.add_argument('--hub', help='Hub 二进制（默认 var/demo/wscyber-hub，否则 var/wscyber-hub）')
@@ -1961,12 +2519,18 @@ def main():
     sub.add_parser('approval-demo', help='经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）')
     sub.add_parser('browser-demo', help='浏览器与爬虫经出口放行/拒绝，并检查 Chromium 清理')
     sub.add_parser('egress-demo', help='经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）')
+    proxy = sub.add_parser('proxy', help=f'停止 / 重新启动演示代理（socks5 {PROXY_SOCKS_PORT}、http {PROXY_HTTP_PORT}），演示代理宕机')
+    proxy.add_argument('mode', choices=['on', 'off'])
+    sub.add_parser('proxy-demo', help=f'出口代理全链：代理档与测试连通、任务经代理研究/终端、直连对照、'
+                                      f'代理宕机 fail-closed；靶场 {LAB_ORIGIN} 只能经演示代理到达')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')
     target = sub.add_parser('_target')
     target.add_argument('--fix-flag', required=True)
     sub.add_parser('_model')
+    proxy_server = sub.add_parser('_proxy')
+    proxy_server.add_argument('--kind', required=True, choices=['socks5', 'http'])
     args = parser.parse_args()
     if args.command == 'subagent-demo' and (not math.isfinite(args.slow) or args.slow < 0):
         parser.error('--slow 必须是非负有限秒数')
@@ -1974,9 +2538,12 @@ def main():
         return serve_target(args.fix_flag)
     if args.command == '_model':
         return serve_model()
+    if args.command == '_proxy':
+        return serve_proxy(args.kind)
     {'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'fix': cmd_fix, 'selftest': cmd_selftest,
      'approval-demo': cmd_approval_demo, 'egress-demo': cmd_egress_demo, 'browser-demo': cmd_browser_demo,
-     'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo}[args.command](args)
+     'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
+     'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo}[args.command](args)
 
 
 if __name__ == '__main__':
