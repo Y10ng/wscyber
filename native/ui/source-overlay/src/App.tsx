@@ -20,6 +20,7 @@ import WebApiTaskBar, { WORKSPACE_VIEWS, type WebApiView } from './components/We
 import WebApiWorkspaceFrame from './components/WebApiWorkspaceFrame'
 import { useWebApiTaskViewCounts } from './hooks/useWebApiTaskViewCounts'
 import WebApiExecutionTimeline, { ExecutionModeTabs } from './components/WebApiExecutionTimeline'
+import WebApiActivityTimeline from './components/WebApiActivityTimeline'
 import { buildExecutionTimeline } from './lib/execution-timeline'
 import type { ExecutionApproval } from './lib/execution-timeline'
 import { WebApiVerificationBar } from './components/WebApiVerification'
@@ -757,6 +758,12 @@ export default function App({ services }: { services: HubServices }) {
     setWorkspaceView('findings')
   }, [])
 
+  // 活动流「查看报告」（UI-A1）：切报告视图并定位该报告。
+  const handleViewReport = useCallback((reportId: string) => {
+    setFocusReportId(reportId)
+    setWorkspaceView('reports')
+  }, [])
+
   // 全局用量 Dialog 点击任务行：关闭 Dialog，按 task_id 解析出任务初始会话后打开该任务。
   const handleOpenUsageTask = useCallback(async (taskID: string) => {
     if (!taskID) return
@@ -1011,6 +1018,52 @@ export default function App({ services }: { services: HubServices }) {
                 onClearError={chat.clearError}
                 localModelActive={activeNodeIsLocalModel}
               />
+            ) : executionSessionActive && webApiTaskActive && activeWebApiTask ? (
+              /* 任务会话「时间线」＝业务活动流（UI-A1）；验证/复测/报告会话仍用执行时间线。 */
+              <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+                <WebApiActivityTimeline
+                  taskId={activeWebApiTask.id}
+                  running={chat.busy}
+                  approvals={executionData?.pendingApprovals ?? []}
+                  onResolveApproval={resolveExecutionApproval}
+                  focusPendingTick={pendingApprovalFocusTick}
+                  onViewEvidence={handleViewEvidence}
+                  onViewFinding={handleViewFinding}
+                  onViewReport={handleViewReport}
+                  onOpenSession={(sessionID) => { void chat.selectSession(sessionID) }}
+                />
+                {/* 活动流下方保留原生 composer：与控制流模式同一组件与发送路径。 */}
+                <ChatPanel
+                  composerOnly
+                  resolveExtension={services.slots.resolve}
+                  extensionRevision={extensionRevision}
+                  timeline={chat.timeline}
+                  guardrailUnavailable={guardrails.unavailable[chat.activeSessionID || ''] === true}
+                  guardrailReviews={guardrails.bySession[chat.activeSessionID || ''] || []}
+                  onResolveGuardrail={(review, approve) => guardrails.resolve(chat.activeSessionID!, review, approve)}
+                  aopEvents={chat.aopEvents}
+                  isThinking={chat.isThinking}
+                  isBusy={chat.busy}
+                  canPause={chat.canPause}
+                  error={chat.error}
+                  activeSessionID={chat.activeSessionID}
+                  hasActiveSession={chat.activeSessionID !== null}
+                  agentOffline={activeAgentOffline}
+                  agentName={activeSession?.agentName}
+                  agents={chat.agents.map((a) => ({ nodeID: a.hello?.nodeId || '', name: a.hello?.name || '' }))}
+                  onCreateSession={handleCreateSession}
+                  onOpenTerminal={handleOpenTerminal}
+                  onOpenIOA={openIOAConsole}
+                  mentionables={mentionables}
+                  renderMentionPopup={renderMentionPopup}
+                  injectText={composerSeed}
+                  onSend={chat.sendMessage}
+                  ensureSession={chat.ensureSession}
+                  onPause={chat.cancelMessage}
+                  onClearError={chat.clearError}
+                  localModelActive={activeNodeIsLocalModel}
+                />
+              </div>
             ) : executionSessionActive ? (
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 {executionData && executionData.entries.length > 0 ? (

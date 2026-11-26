@@ -1,0 +1,39 @@
+/* ── 任务活动流（UI-A1）────────────────────────────────────────────────────
+   版式按容器宽度（.activity-timeline 容器查询）：
+   ≥880 两栏（列表 | 详情 400），≥1280 详情 460；
+   <880 单列列表，点条目后详情从右侧 Sheet 弹出（由组件渲染）。
+   与执行时间线同样的画布/卡片层次：灰底画布 + 白卡片。 */
+.activity-timeline {
+  container: activity-timeline / inline-size;
+}
+
+.activity-layout {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  flex: 1;
+  gap: 12px;
+  overflow: hidden;
+}
+
+@media (max-width: 639px) {
+  .activity-layout { gap: 8px; }
+}
+
+.activity-detail-side { display: none; }
+
+@container activity-timeline (min-width: 880px) {
+  .activity-layout {
+    flex-direction: row;
+  }
+  .activity-detail-side {
+    display: flex;
+    flex-basis: 400px;
+    flex-shrink: 0;
+    overflow: hidden;
+  }
+}
+
+@container activity-timeline (min-width: 1280px) {
+  .activity-detail-side { flex-basis: 460px; }
+}

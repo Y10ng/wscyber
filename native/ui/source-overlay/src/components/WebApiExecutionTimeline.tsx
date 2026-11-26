@@ -586,7 +586,8 @@ function ApprovalRemaining({ expiresAt }: { expiresAt: number }) {
 }
 
 // 置顶待审批卡：live pending 行（actionable），直接批准/拒绝。
-function PendingApprovalCard({ approval, onResolve, busy }: {
+// 活动流（UI-A1）也复用它作为置顶“待审批”组，行为与样式保持一致。
+export function PendingApprovalCard({ approval, onResolve, busy }: {
   approval: ExecutionApproval
   onResolve: (approval: ExecutionApproval, approve: boolean) => Promise<void>
   busy: 'approve' | 'reject' | null
