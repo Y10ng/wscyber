@@ -169,10 +169,10 @@ export default function WebApiTaskDialog({ open, onClose, onSubmit }: Props) {
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
             <div className="space-y-3">
-              <Field label={t('webapi.knownInfo')} hint={t('webapi.knownInfoHint')}>
+              <Field label={t('webapi.knownInfo')}>
                 <Textarea value={knownInfo} onChange={(e) => setKnownInfo(e.target.value)} placeholder={t('webapi.knownInfoPlaceholder')} disabled={saving} />
               </Field>
-              <Field label={t('webapi.objective')} hint={t('webapi.objectiveHint')}>
+              <Field label={t('webapi.objective')}>
                 <Textarea value={objective} onChange={(e) => setObjective(e.target.value)} placeholder={t('webapi.objectivePlaceholder')} disabled={saving} />
               </Field>
             </div>
