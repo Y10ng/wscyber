@@ -5,12 +5,15 @@ import { Button, Callout, Popover, PopoverContent, PopoverTrigger, Spinner } fro
 import { cn } from '@cyber/theme'
 import { getWebApiTask, putWebApiTaskScenario, type WebApiScenario, type WebApiTask, type WebApiTaskPolicy } from '../api'
 import { formatDateTime } from '../lib/time'
-import { useWebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
+import type { WebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
 import { normalizeWebApiPolicy, useWebApiPolicySummary, WebApiPolicyFields, WebApiPolicySaver } from './WebApiPolicyShared'
 import WebApiScenarioPicker, { normalizeWebApiScenario, scenarioDraftOf, type WebApiScenarioDraft } from './WebApiScenarioPicker'
 import WebApiTaskUsageTotal from './WebApiTaskUsageTotal'
 
 export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'reports' | 'usage'
+
+/** 「工作区」页签下的二级子视图（流量/候选/报告/用量），顺序固定。 */
+export const WORKSPACE_VIEWS: WebApiView[] = ['findings', 'reports', 'traffic', 'usage']
 
 interface Props {
   task: WebApiTask
@@ -24,8 +27,10 @@ interface Props {
   onBack: () => void
   view: WebApiView
   onViewChange: (view: WebApiView) => void
-  /** 失效信号：新建验证/报告成功后 App bump，页签计数重取。 */
-  countsRevision?: number
+  /** 上次进入的工作区子视图：点「工作区」页签回到它（默认候选）。 */
+  lastWorkspaceView: WebApiView
+  /** 顶栏与工作区导航共用的计数（App 单次请求）。 */
+  counts: WebApiTaskViewCounts
   /** 本任务 pending 审批数（GET /tasks/{id}/approvals 的 pending_count，App 轮询）。 */
   pendingApprovals?: number
   /** 点击“待审批 N”：切执行视图并定位第一条待审批。 */
@@ -34,21 +39,18 @@ interface Props {
   running?: boolean
 }
 
-const VIEW_TABS: { view: WebApiView; labelKey: string; countKey: 'traffic' | 'board' | 'findings' | 'reports' | null }[] = [
+// 顶栏 4 个主视图页签：工作区承载流量/候选/报告/用量四个子视图。
+const TOP_TABS: { view: WebApiView | 'workspace'; labelKey: string; countKey: 'board' | null }[] = [
   { view: 'flow', labelKey: 'webapi.flow', countKey: null },
   { view: 'execution', labelKey: 'webapi.timeline', countKey: null },
-  { view: 'traffic', labelKey: 'webapi.traffic', countKey: 'traffic' },
   { view: 'board', labelKey: 'board.tab', countKey: 'board' },
-  { view: 'findings', labelKey: 'webapi.findings', countKey: 'findings' },
-  { view: 'reports', labelKey: 'webapi.reports', countKey: 'reports' },
-  { view: 'usage', labelKey: 'webapi.usageView', countKey: null },
+  { view: 'workspace', labelKey: 'webapi.workspaceTab', countKey: null },
 ]
 
 // 任务工作区顶栏（高 48px）：返回 · 资产标签 · 任务标题 · origin · 策略指示
-// …… 右侧视图页签（替代原左侧任务导航列；计数取数逻辑抽到 useWebApiTaskViewCounts）。
-export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, onOpenAsset, onBack, view, onViewChange, countsRevision = 0, pendingApprovals = 0, onLocatePending, running = false }: Props) {
+// …… 右侧 4 个主视图页签；工作区子视图见 WebApiWorkspaceFrame。
+export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, onOpenAsset, onBack, view, onViewChange, lastWorkspaceView, counts, pendingApprovals = 0, onLocatePending, running = false }: Props) {
   const { t } = useTranslation('chat')
-  const counts = useWebApiTaskViewCounts(task.id, countsRevision)
   const summary = `${task.known_info}\n\n${task.objective}`.trim()
   const policy = normalizeWebApiPolicy(task.policy)
   const summaryView = useWebApiPolicySummary(policy)
@@ -127,8 +129,8 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
   }
 
   return (
-    <div className="flex shrink-0 flex-col overflow-hidden border-b border-border bg-background 2xl:h-12 2xl:flex-row 2xl:items-center 2xl:gap-2 2xl:px-3">
-      <div className="flex min-w-0 items-center gap-2 px-3 pt-2 2xl:flex-1 2xl:px-0 2xl:pt-0">
+    <div className="flex shrink-0 flex-col overflow-hidden border-b border-border bg-background sm:h-12 sm:flex-row sm:items-center sm:gap-2 sm:px-3">
+      <div className="flex min-w-0 items-center gap-2 px-3 pt-2 sm:flex-1 sm:px-0 sm:pt-0">
       <Button
         type="button"
         variant="ghost"
@@ -140,7 +142,7 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
       >
         <ArrowLeft className="h-4 w-4" />
       </Button>
-      <div className="flex min-w-0 flex-1 items-center gap-2">
+      <div className="flex min-w-0 flex-1 items-center gap-2 overflow-hidden">
         {task.asset && onOpenAsset && (
           <Button
             type="button"
@@ -156,7 +158,8 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
         )}
         <Globe className="h-3.5 w-3.5 shrink-0 text-primary" />
         <span className="min-w-0 flex-1 truncate text-[13px] font-medium text-foreground" title={summary}>{task.objective}</span>
-        <span className="hidden shrink-0 items-center gap-1 text-muted-foreground sm:flex">
+        {/* origin / 场景 / 策略 / token 的文字在 <1440 收起（只留图标），给标题与 4 个页签让位。 */}
+        <span className="hidden shrink-0 items-center gap-1 text-muted-foreground min-[1440px]:flex">
           <ShieldCheck className="h-3 w-3 shrink-0" />
           {task.origins.map((origin) => (
             <span key={origin} className="font-mono text-[12px]" title={origin}>{origin}</span>
@@ -171,7 +174,7 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
               className="flex shrink-0 items-center gap-1 rounded px-1.5 py-0.5 text-[12px] text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
             >
               <Compass className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{scenarioName}</span>
+              <span className="hidden min-[1440px]:inline">{scenarioName}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-[min(22.5rem,calc(100vw-2rem))] rounded-lg border border-border p-0 shadow-md">
@@ -202,7 +205,7 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
               )}
             >
               <PolicyIcon className="h-3 w-3 shrink-0" aria-hidden="true" />
-              <span className="hidden sm:inline">{summaryView.text}</span>
+              <span className="hidden min-[1440px]:inline">{summaryView.text}</span>
             </button>
           </PopoverTrigger>
           <PopoverContent align="end" className="w-[min(22.5rem,calc(100vw-2rem))] rounded-lg border border-border p-0 shadow-md">
@@ -264,18 +267,18 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
         <WebApiTaskUsageTotal taskID={task.id} running={running} onOpenUsage={() => onViewChange('usage')} />
       </div>
       </div>
-      {/* 视图页签：时间线 / 控制流 / 流量 / 黑板 / 候选 / 报告 / 用量（原左侧任务导航列）。
-          宽度不足时单独一行、横向滚动；2xl 起回到右侧单行（7 个页签需要足够宽度）。 */}
-      <div role="group" aria-label={t('webapi.taskNav')} className="mt-1.5 flex w-full shrink-0 items-center gap-0.5 overflow-x-auto px-3 pb-2 2xl:mt-0 2xl:w-auto 2xl:rounded-md 2xl:border 2xl:border-border/60 2xl:p-0.5">
-        {VIEW_TABS.map((item) => {
-          const active = view === item.view
+      {/* 视图页签：控制流 / 时间线 / 黑板 / 工作区。≥640 与标题同一行靠右；
+          <640 换到第二行、可横向滚动。 */}
+      <div role="group" aria-label={t('webapi.taskNav')} className="mx-3 mb-2 mt-1.5 flex shrink-0 items-center gap-0.5 overflow-x-auto rounded-md border border-border/60 p-0.5 sm:m-0 sm:w-auto">
+        {TOP_TABS.map((item) => {
+          const active = item.view === 'workspace' ? WORKSPACE_VIEWS.includes(view) : view === item.view
           const count = item.countKey ? counts[item.countKey] : null
           return (
             <button
               key={item.view}
               type="button"
               aria-pressed={active}
-              onClick={() => onViewChange(item.view)}
+              onClick={() => onViewChange(item.view === 'workspace' ? lastWorkspaceView : item.view)}
               className={cn(
                 'flex h-6 shrink-0 items-center gap-1 rounded px-2 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
                 active ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground',

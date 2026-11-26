@@ -598,6 +598,11 @@ export default {
     execution: 'Execution',
     traffic: 'Traffic',
     taskNav: 'Task views',
+    // "Workspace" tab and its secondary nav groups (UI-T2).
+    workspaceTab: 'Workspace',
+    workspaceGroupResults: 'Results',
+    workspaceGroupObservables: 'Observables',
+    workspaceGroupStats: 'Stats',
     trafficHost: 'Host',
     trafficPath: 'Path',
     trafficFilterAll: 'All',

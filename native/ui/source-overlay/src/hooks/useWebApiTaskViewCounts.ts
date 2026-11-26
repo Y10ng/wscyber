@@ -18,11 +18,19 @@ export interface WebApiTaskViewCounts {
  * has_more 用 “N+” 表示；每类独立落地，失败只留空，不显示假 0。
  * countsRevision 由新建验证/报告成功后 bump，触发静默重取。
  */
+const EMPTY_COUNTS: WebApiTaskViewCounts = { traffic: null, board: null, findings: null, reports: null }
+
 export function useWebApiTaskViewCounts(taskId: string, countsRevision = 0): WebApiTaskViewCounts {
-  const [counts, setCounts] = useState<WebApiTaskViewCounts>({ traffic: null, board: null, findings: null, reports: null })
+  const [counts, setCounts] = useState<WebApiTaskViewCounts>(EMPTY_COUNTS)
   const seq = useRef(0)
 
   const load = useCallback(async () => {
+    // App 在任务工作区外也调用本 hook（无激活任务）：不发空 id 请求。
+    if (!taskId) {
+      seq.current++
+      setCounts(EMPTY_COUNTS)
+      return
+    }
     const current = ++seq.current
     const [evidence, board, findings, reports] = await Promise.all([
       listWebApiEvidence(taskId, 100).catch(() => null),
@@ -40,13 +48,23 @@ export function useWebApiTaskViewCounts(taskId: string, countsRevision = 0): Web
     })
   }, [taskId])
 
+  // 切任务即清零并重取（挂载首取也走这里）；卸载使迟到响应失效。
+  const taskRef = useRef<string | null>(null)
   useEffect(() => {
-    setCounts({ traffic: null, board: null, findings: null, reports: null })
+    if (taskRef.current === taskId) return
+    taskRef.current = taskId
+    setCounts(EMPTY_COUNTS)
     void load()
     return () => { seq.current++ }
-  }, [load])
+  }, [taskId, load])
 
-  useEffect(() => { void load() }, [countsRevision, load])
+  // 新建验证/报告成功后 bump revision 触发静默重取；挂载/切任务的那次已由上一条 effect 承担。
+  const revisionRef = useRef(countsRevision)
+  useEffect(() => {
+    if (revisionRef.current === countsRevision) return
+    revisionRef.current = countsRevision
+    void load()
+  }, [countsRevision, load])
 
   // 模型在研究会话里也可能提出/推进 Oracle；15 秒静默刷新让页签计数跟随黑板。
   usePolling(() => { void load() }, 15000)

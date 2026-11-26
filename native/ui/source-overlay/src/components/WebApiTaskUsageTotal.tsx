@@ -63,7 +63,7 @@ export default function WebApiTaskUsageTotal({ taskID, running, onOpenUsage }: P
           className="flex h-6 shrink-0 items-center gap-1 rounded px-1.5 text-muted-foreground transition-colors hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
         >
           <Gauge className="h-3.5 w-3.5 shrink-0" aria-hidden="true" />
-          <span className="hidden whitespace-nowrap font-mono text-[11px] tabular-nums sm:inline">{label}</span>
+          <span className="hidden whitespace-nowrap font-mono text-[11px] tabular-nums min-[1440px]:inline">{label}</span>
         </button>
       </TooltipTrigger>
       <TooltipContent className="w-[220px] p-2.5">

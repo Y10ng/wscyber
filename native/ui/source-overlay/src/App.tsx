@@ -16,7 +16,9 @@ import WebApiTaskDialog from './components/WebApiTaskDialog'
 import WebApiEvidencePanel from './components/WebApiEvidencePanel'
 import WebApiBoardPanel from './components/WebApiBoardPanel'
 import WebApiFindingsPanel from './components/WebApiFindingsPanel'
-import WebApiTaskBar, { type WebApiView } from './components/WebApiTaskBar'
+import WebApiTaskBar, { WORKSPACE_VIEWS, type WebApiView } from './components/WebApiTaskBar'
+import WebApiWorkspaceFrame from './components/WebApiWorkspaceFrame'
+import { useWebApiTaskViewCounts } from './hooks/useWebApiTaskViewCounts'
 import WebApiExecutionTimeline, { ExecutionModeTabs } from './components/WebApiExecutionTimeline'
 import { buildExecutionTimeline } from './lib/execution-timeline'
 import type { ExecutionApproval } from './lib/execution-timeline'
@@ -164,9 +166,16 @@ export default function App({ services }: { services: HubServices }) {
   const [approvalsRequested, setApprovalsRequested] = useState(false)
   const [activeWebApiTask, setActiveWebApiTask] = useState<WebApiTask | null>(null)
   const [workspaceView, setWorkspaceView] = useState<WebApiView>('flow')
-  // 任务导航计数失效信号：新建验证/报告成功时 bump，TaskNav 感知后重取计数。
+  // 上次进入的工作区子视图（工作区页签点击回到它）：默认候选；切会话/任务重置。
+  const [lastWorkspaceView, setLastWorkspaceView] = useState<WebApiView>('findings')
+  useEffect(() => {
+    if (WORKSPACE_VIEWS.includes(workspaceView)) setLastWorkspaceView(workspaceView)
+  }, [workspaceView])
+  // 任务导航计数失效信号：新建验证/报告成功时 bump，App 感知后重取计数。
   const [webApiCountsRevision, setWebApiCountsRevision] = useState(0)
   const bumpWebApiCountsRevision = useCallback(() => setWebApiCountsRevision((n) => n + 1), [])
+  // 计数在 App 单次请求，同时供顶栏页签与工作区导航使用（无激活任务时不发请求）。
+  const webApiViewCounts = useWebApiTaskViewCounts(activeWebApiTask?.id ?? '', webApiCountsRevision)
   const [webApiTaskError, setWebApiTaskError] = useState('')
   // 会话业务类型（任务/验证/复测/报告）异步解析中：只显示 Loader2，避免先闪原生
   // ChatPanel 控制流与通用会话标题栏。普通对话在解析链全部 404 后落回 false。
@@ -220,6 +229,7 @@ export default function App({ services }: { services: HubServices }) {
     setFocusReportId(null)
     setFocusEvidenceId(null)
     setWorkspaceView('flow')
+    setLastWorkspaceView('findings')
     setWebApiTaskError('')
     if (!webapiEnabled) return
     const id = chat.activeSessionID
@@ -879,7 +889,8 @@ export default function App({ services }: { services: HubServices }) {
                 onBack={() => navigate('tasks')}
                 view={workspaceView}
                 onViewChange={setWorkspaceView}
-                countsRevision={webApiCountsRevision}
+                lastWorkspaceView={lastWorkspaceView}
+                counts={webApiViewCounts}
                 pendingApprovals={executionApprovals.pendingCount}
                 onLocatePending={handleLocatePendingApproval}
                 running={chat.busy}
@@ -919,12 +930,49 @@ export default function App({ services }: { services: HubServices }) {
             )}
             {/* 视图行：左侧任务导航列已取消，面板独占整行（纯列方向）。 */}
             <div className="webapi-task-row flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-            {webApiTaskActive && activeWebApiTask && workspaceView === 'traffic' ? (
-              <WebApiEvidencePanel
-                task={activeWebApiTask}
-                focusEvidenceId={focusEvidenceId}
-                onFocusConsumed={() => setFocusEvidenceId(null)}
-              />
+            {webApiTaskActive && activeWebApiTask && WORKSPACE_VIEWS.includes(workspaceView) ? (
+              /* 工作区：左二级导航 + 当前子面板；黑板/控制流/时间线不在框架内。 */
+              <WebApiWorkspaceFrame view={workspaceView} onViewChange={setWorkspaceView} counts={webApiViewCounts}>
+                {workspaceView === 'traffic' ? (
+                  <WebApiEvidencePanel
+                    task={activeWebApiTask}
+                    focusEvidenceId={focusEvidenceId}
+                    onFocusConsumed={() => setFocusEvidenceId(null)}
+                  />
+                ) : workspaceView === 'findings' ? (
+                  <WebApiFindingsPanel
+                    task={activeWebApiTask}
+                    onStartVerification={chat.startWebApiVerification}
+                    onStartRetest={chat.startWebApiRetest}
+                    onViewExecution={chat.selectSession}
+                    verificationLaunch={chat.verificationLaunch}
+                    onDismissVerificationLaunch={chat.dismissVerificationLaunch}
+                    onResetVerificationLaunch={chat.resetVerificationLaunch}
+                    retestLaunch={chat.retestLaunch}
+                    onDismissRetestLaunch={chat.dismissRetestLaunch}
+                    onResetRetestLaunch={chat.resetRetestLaunch}
+                    focusFindingId={focusFindingId}
+                    onFocusConsumed={() => setFocusFindingId(null)}
+                    onVerificationStarted={bumpWebApiCountsRevision}
+                    onRetestStarted={bumpWebApiCountsRevision}
+                  />
+                ) : workspaceView === 'reports' ? (
+                  <WebApiReportsPanel
+                    task={activeWebApiTask}
+                    onStartReport={chat.startWebApiReport}
+                    onViewExecution={chat.selectSession}
+                    reportLaunch={chat.reportLaunch[activeWebApiTask.id] ?? null}
+                    onDismissReportLaunch={() => chat.dismissReportLaunch(activeWebApiTask.id)}
+                    onResetReportLaunch={() => chat.resetReportLaunch(activeWebApiTask.id)}
+                    onRetryReportLaunch={(items) => chat.startWebApiReport({ taskID: activeWebApiTask.id, items })}
+                    focusReportId={focusReportId}
+                    onFocusConsumed={() => setFocusReportId(null)}
+                    onReportStarted={bumpWebApiCountsRevision}
+                  />
+                ) : (
+                  <WebApiUsagePanel task={activeWebApiTask} onViewExecution={chat.selectSession} />
+                )}
+              </WebApiWorkspaceFrame>
             ) : webApiTaskActive && activeWebApiTask && workspaceView === 'board' ? (
               <WebApiBoardPanel
                 task={activeWebApiTask}
@@ -933,38 +981,6 @@ export default function App({ services }: { services: HubServices }) {
                 onOpenSession={(sessionID) => { void chat.selectSession(sessionID) }}
                 onCountsChanged={bumpWebApiCountsRevision}
               />
-            ) : webApiTaskActive && activeWebApiTask && workspaceView === 'findings' ? (
-              <WebApiFindingsPanel
-                task={activeWebApiTask}
-                onStartVerification={chat.startWebApiVerification}
-                onStartRetest={chat.startWebApiRetest}
-                onViewExecution={chat.selectSession}
-                verificationLaunch={chat.verificationLaunch}
-                onDismissVerificationLaunch={chat.dismissVerificationLaunch}
-                onResetVerificationLaunch={chat.resetVerificationLaunch}
-                retestLaunch={chat.retestLaunch}
-                onDismissRetestLaunch={chat.dismissRetestLaunch}
-                onResetRetestLaunch={chat.resetRetestLaunch}
-                focusFindingId={focusFindingId}
-                onFocusConsumed={() => setFocusFindingId(null)}
-                onVerificationStarted={bumpWebApiCountsRevision}
-                onRetestStarted={bumpWebApiCountsRevision}
-              />
-            ) : webApiTaskActive && activeWebApiTask && workspaceView === 'reports' ? (
-              <WebApiReportsPanel
-                task={activeWebApiTask}
-                onStartReport={chat.startWebApiReport}
-                onViewExecution={chat.selectSession}
-                reportLaunch={chat.reportLaunch[activeWebApiTask.id] ?? null}
-                onDismissReportLaunch={() => chat.dismissReportLaunch(activeWebApiTask.id)}
-                onResetReportLaunch={() => chat.resetReportLaunch(activeWebApiTask.id)}
-                onRetryReportLaunch={(items) => chat.startWebApiReport({ taskID: activeWebApiTask.id, items })}
-                focusReportId={focusReportId}
-                onFocusConsumed={() => setFocusReportId(null)}
-                onReportStarted={bumpWebApiCountsRevision}
-              />
-            ) : webApiTaskActive && activeWebApiTask && workspaceView === 'usage' ? (
-              <WebApiUsagePanel task={activeWebApiTask} onViewExecution={chat.selectSession} />
             ) : executionSessionActive && workspaceView === 'flow' ? (
               <ChatPanel
                 resolveExtension={services.slots.resolve}

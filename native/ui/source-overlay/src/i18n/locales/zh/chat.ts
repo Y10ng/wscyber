@@ -593,6 +593,11 @@ export default {
     execution: '执行',
     traffic: '流量',
     taskNav: '任务视图',
+    // 「工作区」页签与其二级导航分组（UI-T2）。
+    workspaceTab: '工作区',
+    workspaceGroupResults: '结果',
+    workspaceGroupObservables: '可观测',
+    workspaceGroupStats: '统计',
     trafficHost: 'Host',
     trafficPath: '路径',
     trafficFilterAll: '全部',
