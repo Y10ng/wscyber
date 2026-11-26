@@ -1,0 +1,71 @@
+# 出口代理（PX，设计 11-26，用户已确认生效范围）
+
+目标：平台访问**测试目标**的全部流量可以统一经用户配置的上游代理（HTTP / HTTPS / SOCKS4 / SOCKS4a / SOCKS5 / SOCKS5+TLS，可带账号口令）出网。典型场景：靶场或内网系统只能经跳板代理访问，平台所在机器本身连不到、甚至解析不了目标域名。
+
+## 1. 现状：出网只有两条路
+
+| 路径 | 覆盖的流量 | 现在怎么连 | 接代理的位置 |
+|---|---|---|---|
+| A. Hub 进程直发 | `webapi_http` 工具（研究/验证/复测/子 Agent）、`webapi_authz_compare` 越权对比、漏洞卡一键重放 | 全部经 `requestRecorder.send` → `directClient`（`directDialer` + `tls_chain.go` 自定义握手） | 只换**拨号**：`DialContext`/`dialTLSAt` 里把 `net.Dialer` 换成代理拨号器；TLS 握手、证书严格校验、AIA 补链、截取、存证都不变 |
+| B. 全工具出口 MITM 代理（B2） | 终端（bash/tmux 里的 curl、python 等读代理变量的程序）、浏览器 playwright、爬虫 katana | 工具 → 本机 ProxyHub（鉴权、按任务策略放行、记录）→ 上游直连 | 只换 ProxyHub 的**上游拨号**：上游 `State.SetProxyURL`/按租约 dial 已支持 socks/http 代理且按连接生效 |
+
+不经过这两条路的出网**不走代理**：模型 API（`modeltransport` 固定直连模型网关）、企业微信推送、AIA 证书补链（公网 CA 地址）。理由：这些是平台自己的出网，不是对测试目标的访问，混进目标代理既无必要又会让模型/推送依赖跳板可用性。
+
+代理协议实现复用已在依赖里的 `github.com/chainreactors/proxyclient`（上游 ProxyHub 也用它），不新增依赖。
+
+## 2. 数据与配置
+
+### 2.1 代理配置档（可多个）
+表 `webapi_proxies`（迁移 0004，带 `tenant_id`，与其它业务表同样 RLS，为 P5 多租户预留）：
+
+| 字段 | 说明 |
+|---|---|
+| `id` | `px-…` |
+| `name` | 显示名，唯一（如“靶场跳板”） |
+| `type` | `http` \| `https` \| `socks4` \| `socks4a` \| `socks5` \| `socks5_tls` |
+| `host`, `port` | 代理地址 |
+| `username` | 可空 |
+| `secret_cipher` | 口令，用现有 `secretBox`（AEAD，AAD=`proxy:<id>`）加密；接口只回 `has_password`，永不回显 |
+| `note` | 备注 |
+| `created_at`, `updated_at` | |
+
+口令/地址变更、删除、设为默认都登记审计（`proxy.create/update/delete/default/test`，detail 只含 name/type/host:port，不含口令）。被资产/任务引用时禁止删除（409，列出引用数）。
+
+### 2.2 生效规则：全局默认 + 资产/任务覆盖
+- **全局默认**（平台设置）：`直连` 或 某个代理档。
+- **资产**：`出口代理 = 跟随全局 | 直连 | 指定代理档`；从资产建任务、周期任务继承。
+- **任务**：建任务/任务设置里同样三选一（默认取资产值，无资产则“跟随全局”）。
+- 生效值 = 任务设置 → 资产设置 → 全局默认，按**每次连接现查**（改了下一次连接就生效，在途连接不打断）。验证/复测/报告/子 Agent 会话用所属任务的生效值。
+- 普通对话（非任务会话）的终端出网用全局默认。
+
+> 11-26 用户确认：全局默认 + 资产/任务可覆盖；模型 API、企业微信推送等平台自身出网不走代理，只代理测试目标流量。
+
+## 3. 行为细节
+
+- **失败即失败，绝不回落直连**（fail-closed）：生效值指向代理而代理不可用时，请求失败，不偷偷直连目标。
+- **失败分类**（`httpFailureReason` 新增固定类别，不含底层错误原文/口令）：`proxy_connect_failed`（连不上代理）、`proxy_auth_failed`（代理认证失败）、`proxy_target_refused`（代理拒绝或连不上目标）、`proxy_timeout`。这几类发生在**目标请求字节发出之前**，记为“未发送”（`sent=false`，不是 `unknown`），因此**不会触发未决 HTTP 保护**卡住模型下一步；模型拿到的工具结果写明“经代理连接失败，请求未发送”。
+- **范围检查不变**：origins / 测试策略按**目标 URL** 判断，与是否走代理无关；B2 代理照旧在连上游前做放行/拒绝。
+- **DNS**：`socks5` / `socks4a` / `http(s)` CONNECT 由代理端解析目标域名（满足“本机解析不了靶场内网域名”）；`socks4` 协议本身只能传 IP，需本机解析——界面选 socks4 时提示。IPv6 目标经 socks4 不支持，如实报错。
+- **TLS**：代理只是 TCP 隧道，平台到目标的 TLS 端到端不变：证书严格校验、AIA 补链照旧；`https` / `socks5_tls` 指“到代理这一段”再套 TLS（校验代理证书，系统根库）。
+- **明文 HTTP 目标**：一律经代理建隧道（HTTP 代理用 CONNECT）后原样发请求，保证存证的请求字节就是实际发出的字节。少数 HTTP 代理禁止对非 443 端口 CONNECT——由“测试连通”提前暴露。
+- **证据标注**：每条 `webapi_http`/越权对比/重放记录和每条出口流量记录带 `egress_proxy`（代理档 id+名称快照，“直连”为空），流量详情、证据详情显示“经代理：靶场跳板（socks5）”。不记口令。
+- **超时预算**：沿用现有 30s 总预算；连代理+握手计入原拨号预算（10s）。
+- **测试连通**：代理档上“测试”按钮：填一个目标 URL（默认取当前资产/任务的第一个 origin），经该代理发一次 `GET`（不跟随跳转、只读 4KiB），返回分阶段结果：连代理 / 代理认证 / 代理连目标 / TLS / HTTP 状态 + 耗时。人工动作，登记审计，不进任务证据。
+
+## 4. 已知边界（如实）
+- 终端里**不读代理变量**的程序（`nmap`、`nc`、原始 socket、DNS 查询工具等）不会走代理——这与 B2 现有限制一致；目标只能经代理到达时，它们就是连不上（不会绕到别处）。需要时后续可考虑在终端注入 proxychains 类包装，本期不做。
+- 不支持 UDP、不做代理链（多级跳板）、不做订阅/节点池（上游 clash 等协议能力不暴露）。
+- 模型网关、企业微信推送、AIA 补链不走目标代理（见 §1）；若平台自身需要代理出公网，另行设计。
+
+## 5. 拆片
+
+| 片 | 内容 | 执行 |
+|---|---|---|
+| PX1 后端 | 迁移 0004（`webapi_proxies` + 全局默认 + 资产/任务 `egress_proxy` 字段）；代理档 CRUD/默认/测试 API 与审计；生效值解析（按连接现查，带短缓存与变更失效）；路径 A 拨号替换 + 失败分类为“未发送”；路径 B ProxyHub 上游按租约→任务现查；证据 `egress_proxy` 标注；契约写本文 §6。测试：用例内起本机 SOCKS5 / HTTP CONNECT 代理替身（含认证、拒绝、只认某虚构域名）覆盖四类失败、远端解析、fail-closed、范围检查不变、证据标注。 | wangsu-o-latest |
+| PX2 演示环境 | `demo-stack.py` 增加本机演示代理（SOCKS5+HTTP，带口令），并让演示靶场额外以虚构域名 `inventory.lab.example` 暴露、**只有经代理才能解析/到达**；新增 `proxy-demo` 剧本：配代理 → 任务走代理全链 → 关掉代理后请求“未发送”且不卡住。 | wangsu-o-latest（可与 PX1 同片） |
+| PX3 前端 | 设置“网络代理”页（列表、新建/编辑抽屉：类型/地址/端口/账号/口令〔只写〕/备注、测试连通分阶段结果、设为全局默认）；资产表单与任务设置“出口代理”三选一；流量/证据详情“经代理”标注；审计页动作名。 | wangsu-ds-flash-latest |
+
+验收：主会话只用演示环境（演示代理 + 虚构域名靶场）走用户链；之后由你在预览上用真实靶场代理自测。
+
+## 6. 接口契约（PX1 落地时补全）
+`GET/POST /api/webapi/proxies`、`PUT/DELETE /api/webapi/proxies/{id}`、`POST /api/webapi/proxies/{id}/test {url}`、`GET/PUT /api/webapi/settings/egress {default_proxy_id|null}`；资产/任务读写接口增加 `egress_proxy: {mode: "inherit"|"direct"|"proxy", proxy_id}`。
