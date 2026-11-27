@@ -148,6 +148,10 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 
 **R-AV 候选自动验证 + AI 初判等级（11-27，已提交 525f72c）：** 用户诉求“候选 AI 自动验证、漏洞等级 AI 初步定级”。任务级开关 `auto_verify`（默认开，`PUT /tasks/{id}/auto-verify`，审计 `task.autoverify`）；研究一轮结束（RunEnd，含 Goal 每轮）与候选保存（研究空闲时）唤醒串行队列，每任务同时 1 个，按编号顺序把尚无同修订判读的候选走与人工验证完全相同的服务端路径（抽出 `startVerificationSession`，计划后续共用）；失败/无判读/中断只记一次不重试（迁移 0007 两表，schema 7）。生效等级 `effectiveSeverity`：人工 triage 优先，否则最新验证 `suggested_severity`，返回 `severity_effective`/`severity_source`，列表/资产/筛选/计数/总览/推送标题/SLA 逾期统一按它；`PUT triage` 空串回落 AI。`GET /vulns` 加 `task_id=` 过滤（工作区漏洞 tab 用）。执行者自决：候选按编号排序、SLA 也按生效等级、canceled 不挡重开、会话结束无判读记 failed(no_result)。主会话：全包测试通过；演示 `selftest --chain` 4 候选依次自动验证完成（3 supported/1 inconclusive），开关关闭不触发、重开恢复；`proxy-demo`/`egress-demo`/`approval-demo` 回归通过。未验：真实模型 Goal 多轮触发时机、Hub 重启中断路径、跨任务并发排队。前端未做（开关、AI/人工徽标、全部验证按钮、工作区漏洞 tab）。
 
+**R-RP Repeater（11-27，后端已提交 fd5b6a4）：** `POST /api/webapi/tasks/{id}/repeater/send` 解析原始包（CRLF/LF、origin-form+`target.url` 或绝对 URL、Content-Length 重算、头校验同一键重放、≤1MiB），复用 `requestRecorder`（证据 `source=repeater`、同指纹未决保护、unknown 不重试），出口代理/证书放宽/AIA/30s/64KiB 与 `webapi_http` 一致；人工动作不走审批拦截，DELETE 照发并标 `destructive`，审计 `repeater.send`；证据可被候选/事实引用。主会话：全包测试通过；演示冒烟（普通 GET、DELETE、越界 denied、Host 不一致 422、自签 HTTPS 经 SOCKS5 代理）通过。契约 `native/REPEATER.md`。顺带：`internal/buildinfo` 测试 schema 改为跟随迁移版本；proxy-demo h 只取本步 HTTPS 证据（R-AV 自动验证会在同任务产生证据）。前端 `var/r-rp-ui` 进行中（多标签、RAW/格式化/HEX、解码区、从流量与漏洞卡发送到重放）。
+
+**R-AV 前端（11-27，已提交 c52bcb3）：** 任务栏策略弹窗“研究结束后自动验证候选”开关（切换即存、失败回滚）；候选行自动验证徽标（待验证/验证中/失败）与详情“AI 初判/人工定级”；“全部验证”串行按钮带进度；工作区新增“漏洞”tab（`vulns?task_id=`）；全局漏洞页与漏洞卡显示等级来源。主会话演示环境看截图：漏洞 tab 4 条含 AI 初判低/中危与未定级、开关 Popover、候选状态正常。未目测：started/failed 徽标（演示验证 <1s 且总能给出判读）、开关保存失败回滚、候选列表自动轮询（后台验证完成后需手动刷新）。
+
 ## 下一步
 
 1. **（11-22 用户定顺序）先把平台做好，部署更新与登录放后**：P1 ∥ D1（进行中，做完即停部署线）→ P2 → P3（Hub 接 PG，演示全链）→ P4 删 SQLite → **平台功能与打磨**（真实模型验证新能力〔用户自测〕、真实任务复盘遗留 B-R3、E 阶段按需；审批记录与通知登记持久化已由 R2 b112762 完成，R1 遗留的报告列表标题与工具拒绝文案已由 U2e/F2/7fd5bbd 修复，U2b 遗留缺口已由 U2e/U2g 补齐）→ 之后再做 D2–D4 部署更新与 P5–P7 租户/RLS/登录/管理界面。D3 SDL 需接口文档。
