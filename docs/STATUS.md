@@ -136,6 +136,16 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 
 **11-26 三片（主会话验收，均已提交）：** ① UI-T1（470d4c4，ds-flash）任务流量页两张表改 Burp 式可拖动列宽（`useResizableColumns`：拖动/双击贴合/键盘 ±16/localStorage 按来源分键/重置按钮，路径列弹性），HTTP 来源加方法筛选。主会话演示环境亲自拖动 Host 240→540、刷新保持、重置回 240 且清键、行点击选中与详情正常、390 宽表格横向滚动（372/922）doc=390。② B-A1（d850b21，o-latest + kimi 修 stopped 映射）只读聚合接口 `GET /api/webapi/tasks/{id}/activity`（契约 `native/ACTIVITY.md`）：Oracle 事件/事实/候选/验证/复测/报告/研究会话模型最终文字/会话结束统一成 ActivityItem，`at` 倒序 + 不透明游标分页 + 整任务 counts，RLS 同现有读接口；主会话复跑 Activity/Board/Usage/TaskList/Overview/Capability 定向测试通过，vet 仅旧 copylocks 两条；演示 Hub（当前源码构建 `var/demo/wscyber-hub-ba1`，`demo-stack.py up --hub`）实调返回 20 条、按 kind/lane/severity 计数正确、limit=0 与不存在任务 400/404。原把上游 `stopped`（MaxTurns 正常收尾）记为 interrupted 的问题已改（kimi，B-A1f）。③ UI-T2（ab8f56d，ds-flash）任务顶栏 7 页签收为控制流/时间线/黑板/工作区，工作区 188px 二级导航（结果/可观测/统计，带计数，<1024 转顶部横条），记住上次子视图，计数 hook 提到 App 单次请求，删除 WebApiTaskNav。主会话复核 1440 工作区/候选、子视图记忆、token 合计→工作区·用量、768 横条（528×852→navH 42）、390 无溢出（doc=390）、深色。记下：演示数据 4 候选未覆盖已定级人工项；`var/demo/wscyber-hub` 旧二进制仍为 11-23 构建，本日演示用 `wscyber-hub-ba1`。
 
+**B-R4 真实任务复盘后放宽（11-27）：** 用户真实新任务（18 分半完成，2 轮 Goal，3 候选，未用代理）由 wangsu-kimi-latest 只读复盘；主会话逐条核对代码后按“只修平台挡路/少给信息、不评价探索路径”取舍，B-R4 已提交（`0942d02` 后端 + `3fbb57a` 前端）：
+- 审批：`high_risk` 下动态展开只对破坏性/解释执行类程序（rm/dd/shred/find/systemctl/eval/sh/bash/tmux 等）审批；curl/wget/数据库客户端/playwright/katana 只按字面参数信号（实测真实任务 15 次 curl 动态展开全部挂起、全部获批后用户关闭审批）。
+- `webapi_http` 模型结果附有界响应头（≤8KiB、经遮盖、入 48KiB 预算）；越权对比每变体 ≤2KiB。
+- 文本类非 UTF-8 响应按 BOM/charset/meta/常见回退转码预览并标 `preview_charset`（真实任务 25/37 预览为 base64）；原始字节不变，二进制仍 base64。
+- 终端/浏览器/爬虫出口记录（`wx_…`）可直接作为事实/候选/验证证据引用（同任务、allowed 且 sent），快照带 `source_kind/egress_tool/egress_preview`，bash 结果末尾附 `egress_records`；前端候选/漏洞卡显示来源徽标、预览与跳转。
+- 可修正的 0 发送输入错误（参数、占位符、URL 构造、越界）不再终止本轮；仅缺上下文/无授权/读策略密钥失败/unknown 等仍终止。
+- 上下文压缩调用登记为用量角色 `compactor`（迁移 0006，schema 6）。
+- 未做（主会话判定）：Goal 完成标准与评估提示词、Oracle 认领纪律、每轮内层 stop_reason 持久化；不因“探索多/换方向”提修复。
+- 主会话：全包测试与依赖检查通过；演示环境 `proxy-demo`/`selftest --chain`/`egress-demo`/`approval-demo` 回归通过，`证据引用演示` 剧本可产生引用 `wx_` 的候选并实机验收。未验：真实模型是否会用 `wx_` 引用与响应头、真实压缩用量、浏览器/katana 出口记录作证据、390 深色。预览已升级到 B-R4（schema 6）。
+
 ## 下一步
 
 1. **（11-22 用户定顺序）先把平台做好，部署更新与登录放后**：P1 ∥ D1（进行中，做完即停部署线）→ P2 → P3（Hub 接 PG，演示全链）→ P4 删 SQLite → **平台功能与打磨**（真实模型验证新能力〔用户自测〕、真实任务复盘遗留 B-R3、E 阶段按需；审批记录与通知登记持久化已由 R2 b112762 完成，R1 遗留的报告列表标题与工具拒绝文案已由 U2e/F2/7fd5bbd 修复，U2b 遗留缺口已由 U2e/U2g 补齐）→ 之后再做 D2–D4 部署更新与 P5–P7 租户/RLS/登录/管理界面。D3 SDL 需接口文档。
