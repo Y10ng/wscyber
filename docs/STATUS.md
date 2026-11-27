@@ -10,7 +10,7 @@ R1 发现的两个问题（工具拒绝文案不指明字段、报告列表草�
 
 **长期方向（11-17 用户提出）：** 企业自动化渗透 Harness（资产登记、周期任务、审批拦截、全工具出口、企业微信/SDL 推送、审计）。分阶段计划见 [roadmap](roadmap.md)。
 
-**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 06:50 UTC 从 0942d02 构建、加载 3fbb57a 前端，schema 6，含出口代理（PX1/PX1b/PX3）与 B-R4；wangsu-kimi-latest 部署/重启，用户定开发期不备份、旧备份已删；日志 `var/preview-restart-br4/hub-20261127T065028Z.log`；当前以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
+**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 13:13 UTC 从 be1cc7f 构建（后端+前端），schema 7，含出口代理、B-R4、R-AV 自动验证与 AI 初判、工作区漏洞 tab、Repeater；wangsu-kimi-latest 部署，开发期不留备份；部署时把 3 个已有任务的自动验证关闭（避免部署即触发真实验证，用户可在任务栏打开），新任务默认开；日志 `var/preview-upgrade-rav/hub-serve-20261127T131334Z.log`；以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
 
 ```bash
 cd /root/桌面/wscyber
@@ -148,7 +148,7 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 
 **R-AV 候选自动验证 + AI 初判等级（11-27，已提交 525f72c）：** 用户诉求“候选 AI 自动验证、漏洞等级 AI 初步定级”。任务级开关 `auto_verify`（默认开，`PUT /tasks/{id}/auto-verify`，审计 `task.autoverify`）；研究一轮结束（RunEnd，含 Goal 每轮）与候选保存（研究空闲时）唤醒串行队列，每任务同时 1 个，按编号顺序把尚无同修订判读的候选走与人工验证完全相同的服务端路径（抽出 `startVerificationSession`，计划后续共用）；失败/无判读/中断只记一次不重试（迁移 0007 两表，schema 7）。生效等级 `effectiveSeverity`：人工 triage 优先，否则最新验证 `suggested_severity`，返回 `severity_effective`/`severity_source`，列表/资产/筛选/计数/总览/推送标题/SLA 逾期统一按它；`PUT triage` 空串回落 AI。`GET /vulns` 加 `task_id=` 过滤（工作区漏洞 tab 用）。执行者自决：候选按编号排序、SLA 也按生效等级、canceled 不挡重开、会话结束无判读记 failed(no_result)。主会话：全包测试通过；演示 `selftest --chain` 4 候选依次自动验证完成（3 supported/1 inconclusive），开关关闭不触发、重开恢复；`proxy-demo`/`egress-demo`/`approval-demo` 回归通过。未验：真实模型 Goal 多轮触发时机、Hub 重启中断路径、跨任务并发排队。前端未做（开关、AI/人工徽标、全部验证按钮、工作区漏洞 tab）。
 
-**R-RP Repeater（11-27，后端已提交 fd5b6a4）：** `POST /api/webapi/tasks/{id}/repeater/send` 解析原始包（CRLF/LF、origin-form+`target.url` 或绝对 URL、Content-Length 重算、头校验同一键重放、≤1MiB），复用 `requestRecorder`（证据 `source=repeater`、同指纹未决保护、unknown 不重试），出口代理/证书放宽/AIA/30s/64KiB 与 `webapi_http` 一致；人工动作不走审批拦截，DELETE 照发并标 `destructive`，审计 `repeater.send`；证据可被候选/事实引用。主会话：全包测试通过；演示冒烟（普通 GET、DELETE、越界 denied、Host 不一致 422、自签 HTTPS 经 SOCKS5 代理）通过。契约 `native/REPEATER.md`。顺带：`internal/buildinfo` 测试 schema 改为跟随迁移版本；proxy-demo h 只取本步 HTTPS 证据（R-AV 自动验证会在同任务产生证据）。前端 `var/r-rp-ui` 进行中（多标签、RAW/格式化/HEX、解码区、从流量与漏洞卡发送到重放）。
+**R-RP Repeater（11-27，后端已提交 fd5b6a4）：** `POST /api/webapi/tasks/{id}/repeater/send` 解析原始包（CRLF/LF、origin-form+`target.url` 或绝对 URL、Content-Length 重算、头校验同一键重放、≤1MiB），复用 `requestRecorder`（证据 `source=repeater`、同指纹未决保护、unknown 不重试），出口代理/证书放宽/AIA/30s/64KiB 与 `webapi_http` 一致；人工动作不走审批拦截，DELETE 照发并标 `destructive`，审计 `repeater.send`；证据可被候选/事实引用。主会话：全包测试通过；演示冒烟（普通 GET、DELETE、越界 denied、Host 不一致 422、自签 HTTPS 经 SOCKS5 代理）通过。契约 `native/REPEATER.md`。顺带：`internal/buildinfo` 测试 schema 改为跟随迁移版本；proxy-demo h 只取本步 HTTPS 证据（R-AV 自动验证会在同任务产生证据）。前端已提交 be1cc7f（多标签、左右两栏、RAW/格式化/HEX、响应美化、解码 Sheet 插入光标处、遮蔽仅显示、从流量/出口记录/漏洞卡发送到重放；两轮纠正）。未目测：502/409/413 失败文案、HTML 渲染、表单/XML 美化样本、原始 TCP 记录无入口。
 
 **R-AV 前端（11-27，已提交 c52bcb3）：** 任务栏策略弹窗“研究结束后自动验证候选”开关（切换即存、失败回滚）；候选行自动验证徽标（待验证/验证中/失败）与详情“AI 初判/人工定级”；“全部验证”串行按钮带进度；工作区新增“漏洞”tab（`vulns?task_id=`）；全局漏洞页与漏洞卡显示等级来源。主会话演示环境看截图：漏洞 tab 4 条含 AI 初判低/中危与未定级、开关 Popover、候选状态正常。未目测：started/failed 徽标（演示验证 <1s 且总能给出判读）、开关保存失败回滚、候选列表自动轮询（后台验证完成后需手动刷新）。
 
