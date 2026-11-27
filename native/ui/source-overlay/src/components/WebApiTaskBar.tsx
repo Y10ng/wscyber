@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, Compass, Globe, ShieldAlert, ShieldCheck } from 'lucide-react'
 import { Button, Callout, Popover, PopoverContent, PopoverTrigger, Spinner } from '@cyber/ui'
 import { cn } from '@cyber/theme'
-import { getWebApiTask, putWebApiTaskScenario, type WebApiScenario, type WebApiTask, type WebApiTaskPolicy } from '../api'
+import { getWebApiTask, listWebApiProxies, putWebApiTaskEgress, putWebApiTaskScenario, type WebApiProxy, type WebApiScenario, type WebApiTask, type WebApiTaskPolicy } from '../api'
 import { formatDateTime } from '../lib/time'
 import type { WebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
 import { normalizeWebApiPolicy, useWebApiPolicySummary, WebApiPolicyFields, WebApiPolicySaver } from './WebApiPolicyShared'
 import WebApiScenarioPicker, { normalizeWebApiScenario, scenarioDraftOf, type WebApiScenarioDraft } from './WebApiScenarioPicker'
+import { egressEffectiveText, normalizeEgressSetting, WebApiEgressField } from './WebApiEgressShared'
 import WebApiTaskUsageTotal from './WebApiTaskUsageTotal'
 
 export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'reports' | 'usage'
@@ -61,6 +62,13 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
   const [saved, setSaved] = useState<WebApiTaskPolicy>(policy)
   const [open, setOpen] = useState(false)
   const [reloadError, setReloadError] = useState('')
+  // PX 出口代理：与策略同在一个 Popover，但用独立草稿与保存（不改策略保存行为）。
+  const [proxies, setProxies] = useState<WebApiProxy[]>([])
+  const [egressDraft, setEgressDraft] = useState(normalizeEgressSetting(task.egress_proxy))
+  const [egressSaved, setEgressSaved] = useState(normalizeEgressSetting(task.egress_proxy))
+  const [egressEffective, setEgressEffective] = useState(task.egress_effective)
+  const [egressSaving, setEgressSaving] = useState(false)
+  const [egressError, setEgressError] = useState('')
   // 场景指示：独立 Popover（策略指示左侧）。打开时同样重新拉取任务，以最新值为基线。
   const [scenarioOpen, setScenarioOpen] = useState(false)
   const [scenarioSaved, setScenarioSaved] = useState<WebApiScenario>(normalizeWebApiScenario(task.scenario))
@@ -76,14 +84,24 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
     setDraft(policy)
     setSaved(policy)
     setReloadError('')
+    setEgressDraft(normalizeEgressSetting(task.egress_proxy))
+    setEgressSaved(normalizeEgressSetting(task.egress_proxy))
+    setEgressEffective(task.egress_effective)
+    setEgressError('')
     getWebApiTask(task.id)
       .then((fresh) => {
         if (cancelled) return
         const freshPolicy = normalizeWebApiPolicy(fresh.policy)
         setDraft(freshPolicy)
         setSaved(freshPolicy)
+        setEgressDraft(normalizeEgressSetting(fresh.egress_proxy))
+        setEgressSaved(normalizeEgressSetting(fresh.egress_proxy))
+        setEgressEffective(fresh.egress_effective)
       })
       .catch((err) => { if (!cancelled) setReloadError(err instanceof Error ? err.message : String(err)) })
+    listWebApiProxies()
+      .then((list) => { if (!cancelled) setProxies(list.proxies) })
+      .catch((err) => { if (!cancelled) setEgressError(err instanceof Error ? err.message : String(err)) })
     return () => { cancelled = true }
     // policy 不进依赖：打开瞬间以上次渲染值为基线，异步再校正，避免闭包旧值。
     // eslint-disable-next-line react-hooks/exhaustive-deps
@@ -125,6 +143,27 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
       setScenarioError(err instanceof Error ? err.message : String(err))
     } finally {
       setScenarioSaving(false)
+    }
+  }
+
+  // 出口设置独立保存：成功回写任务对象并关闭 Popover；失败保留草稿在卡内提示。
+  const egressChanged = egressDraft.mode !== egressSaved.mode || egressDraft.proxy_id !== egressSaved.proxy_id
+  const egressValid = egressDraft.mode !== 'proxy' || !!egressDraft.proxy_id
+  const saveEgress = async () => {
+    if (egressSaving || !egressChanged || !egressValid) return
+    setEgressSaving(true)
+    setEgressError('')
+    try {
+      const next = await putWebApiTaskEgress(task.id, { mode: egressDraft.mode, proxy_id: egressDraft.proxy_id })
+      setEgressSaved(next.egress_proxy)
+      setEgressDraft(next.egress_proxy)
+      setEgressEffective(next.egress_effective)
+      onPolicySaved({ ...task, egress_proxy: next.egress_proxy, egress_effective: next.egress_effective })
+      setOpen(false)
+    } catch (err) {
+      setEgressError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setEgressSaving(false)
     }
   }
 
@@ -226,6 +265,23 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
                 onApprovalChange={(approval) => setDraft((current) => ({ ...current, approval }))}
                 compact
               />
+              {/* 出口代理：独立草稿与保存；下方显示后端给出的实际生效值。 */}
+              <div className="space-y-1.5 border-t border-border pt-2">
+                <WebApiEgressField proxies={proxies} value={egressDraft} onChange={setEgressDraft} compact />
+                {egressEffective ? (
+                  <p className="text-[11px] text-muted-foreground">
+                    {t('webapi.egressEffective', { text: egressEffectiveText(t, egressEffective) })}
+                  </p>
+                ) : null}
+                {egressError && <p role="status" className="min-w-0 break-words text-[11px] text-destructive">{egressError}</p>}
+                {egressChanged && (
+                  <div className="flex justify-end">
+                    <Button type="button" className="h-8 text-[12px]" disabled={egressSaving || !egressValid} onClick={() => { void saveEgress() }}>
+                      {egressSaving && <Spinner className="h-3.5 w-3.5" />}{t('webapi.egressSave')}
+                    </Button>
+                  </div>
+                )}
+              </div>
               {/* 工具出口的边界如实写明：scope 决定终端、浏览器与爬虫经代理的请求是否被拦截。 */}
               <p className="text-[11px] text-muted-foreground">
                 {draft.scope === 'unrestricted' ? t('webapi.egressScopeNoteUnrestricted') : t('webapi.egressScopeNoteOrigins')}

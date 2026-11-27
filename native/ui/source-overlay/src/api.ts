@@ -71,7 +71,12 @@ const cyberRPC = new Proxy({} as import('./runtime/connection').ConnectionServic
 export const CONFIG_CHANGED_EVENT = 'cyber:config-changed'
 
 export class APIError extends Error {
-  constructor(message: string, public readonly status: number) {
+  constructor(
+    message: string,
+    public readonly status: number,
+    /** 部分接口的附加错误字段（如删除代理 409 的 code/references/is_default）。 */
+    public readonly meta?: { code?: string; references?: { assets: number; tasks: number }; is_default?: boolean },
+  ) {
     super(message)
     this.name = 'APIError'
   }
@@ -559,6 +564,33 @@ export async function getScan(id: string): Promise<Scan> {
 // 保存/读取走同源原生鉴权内的 apiJSON，仅声明后端已冻结的 JSON 形状；
 // Flow 原件在展示组件中用 @cyber/aop 生成类型解码，不在本层猜字段。
 
+// --- 出口代理（PX，契约 native/PROXY.md §6） ---
+// proxy 档的 id/名称/类型快照；直连为空。任务/资产的设置与生效值分开：
+// 设置是用户选的（inherit/direct/proxy），生效值按 任务→资产→全局 现查。
+export type WebApiEgressMode = 'inherit' | 'direct' | 'proxy'
+export interface WebApiEgressSetting {
+  mode: WebApiEgressMode
+  proxy_id: string | null
+}
+export interface WebApiEgressProxyRef {
+  id: string
+  name: string
+  type: string
+}
+export interface WebApiEgressEffective {
+  mode: 'direct' | 'proxy'
+  source: 'global' | 'asset' | 'task'
+  proxy?: WebApiEgressProxyRef
+}
+// PX1b：目标证书未通过校验仍照常发送时的标注（类别固定，subject/issuer 为叶证书 DN）。
+export type WebApiTlsWarningCategory = 'tls_unknown_authority' | 'tls_expired' | 'tls_hostname_mismatch' | 'tls_other'
+export interface WebApiTlsWarning {
+  category: WebApiTlsWarningCategory | string
+  subject: string
+  issuer: string
+  not_after: string
+}
+
 export interface WebApiTask {
   id: string
   known_info: string
@@ -572,6 +604,9 @@ export interface WebApiTask {
   scenario?: WebApiScenario
   // 从资产发起的任务带资产引用；普通任务为 null/缺省。
   asset?: { id: string; name: string } | null
+  // PX：出口设置（缺省＝inherit）与实际生效值（后端按 任务→资产→全局 现查）。
+  egress_proxy?: WebApiEgressSetting
+  egress_effective?: WebApiEgressEffective
 }
 
 // M1 研究场景：任务/资产视图里的 scenario。done_criteria 为保存的自定义文本
@@ -662,6 +697,10 @@ export interface WebApiEvidence {
   completed_at?: string
   // M5b：证据来源（replay=一键重放，authz_compare=多账号身份对比变体）；普通请求省略。
   source?: 'replay' | 'authz_compare' | string
+  // PX：经代理发送时的快照；直连/未发送为空。
+  egress_proxy?: WebApiEgressProxyRef | null
+  // PX1b：目标证书未通过校验仍照常发送时的标注；无异常为空/缺省。
+  tls_warning?: WebApiTlsWarning | null
 }
 
 export type WebApiAuthzCompareStatus = 'sent' | 'review_required' | 'denied' | 'unknown' | 'error'
@@ -2298,6 +2337,8 @@ export interface WebApiAsset {
   credentials: WebApiAssetCredential[]
   // M1 默认研究场景；旧响应缺省时按默认场景处理。
   scenario?: WebApiScenario
+  // PX：出口设置（不返回生效值；缺省＝inherit）。
+  egress_proxy?: WebApiEgressSetting
   // 列表接口返回的逾期漏洞数；单资产详情接口不返回，故可选。
   overdue_vulns?: number
 }
@@ -2382,6 +2423,8 @@ export interface WebApiAssetSaveInput {
   // M1 资产默认研究场景；未提供＝保留当前值，done_criteria 空串＝场景默认。
   scenario?: string
   done_criteria?: string
+  // PX：省略＝保留原值；新资产缺省 inherit。
+  egress_proxy?: WebApiEgressSetting
 }
 
 export interface WebApiAssetCredentialInput {
@@ -2666,6 +2709,8 @@ export interface WebApiEgressItem {
   error: string
   created_at: string
   completed_at: string
+  // PX：实际经代理拨号建立的记录才有快照；denied/直连为空。
+  egress_proxy?: WebApiEgressProxyRef | null
 }
 
 export interface WebApiEgressList {
@@ -2714,6 +2759,142 @@ export function webApiEvidenceImageURL(taskId: string, evidenceId: string, opts?
 export function webApiEgressImageURL(taskId: string, flowId: string, opts?: { mask?: boolean }): string {
   const mask = opts?.mask === false ? '0' : '1'
   return `/api/webapi/tasks/${encodeURIComponent(taskId)}/egress/${encodeURIComponent(flowId)}/image.png?mask=${mask}`
+}
+
+// --- 出口代理（PX，契约 native/PROXY.md §6） ---
+export type WebApiProxyType = 'http' | 'https' | 'socks4' | 'socks4a' | 'socks5' | 'socks5_tls'
+
+export interface WebApiProxy {
+  id: string
+  name: string
+  type: WebApiProxyType
+  host: string
+  port: number
+  username: string
+  has_password: boolean
+  note: string
+  is_default: boolean
+  references: { assets: number; tasks: number }
+  created_at: string
+  updated_at: string
+}
+
+export interface WebApiProxyInput {
+  name: string
+  type: WebApiProxyType
+  host: string
+  port: number
+  username?: string
+  password?: string
+  note?: string
+}
+
+export interface WebApiProxyList {
+  proxies: WebApiProxy[]
+  default_proxy_id: string | null
+}
+
+export interface WebApiProxyTestStage {
+  stage: 'proxy_connect' | 'proxy_auth' | 'target_connect' | 'tls' | 'http'
+  ok: boolean
+  ms: number | null
+  reason: string | null
+}
+
+export interface WebApiProxyTestResult {
+  proxy_id: string
+  url: string
+  ok: boolean
+  stages: WebApiProxyTestStage[]
+  status_code: number | null
+  total_ms: number
+}
+
+export interface WebApiEgressSettingsView {
+  default_proxy_id: string | null
+  mode: 'direct' | 'proxy'
+  proxy: WebApiEgressProxyRef | null
+  updated_at: string | null
+  // PX1b：本机是否装了 libproxychains（终端里不读代理变量的工具能否走出口）。
+  tool_wrapper?: { available: boolean }
+}
+
+export async function listWebApiProxies(): Promise<WebApiProxyList> {
+  return apiJSON<WebApiProxyList>('/api/webapi/proxies', 'Failed to load proxies')
+}
+
+export async function getWebApiProxy(id: string): Promise<WebApiProxy> {
+  return apiJSON<WebApiProxy>(`/api/webapi/proxies/${encodeURIComponent(id)}`, 'Failed to load proxy')
+}
+
+export async function createWebApiProxy(input: WebApiProxyInput): Promise<WebApiProxy> {
+  return apiJSON<WebApiProxy>('/api/webapi/proxies', 'Failed to create proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+// password：省略＝不变、空串＝清除（契约 §6.1）。
+export async function updateWebApiProxy(id: string, input: WebApiProxyInput): Promise<WebApiProxy> {
+  return apiJSON<WebApiProxy>(`/api/webapi/proxies/${encodeURIComponent(id)}`, 'Failed to save proxy', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+// 删除被引用/默认的代理返回 409，附加字段（code/references/is_default）在
+// APIError.meta；apiJSON 会丢弃附加字段，这里直接读原始响应。
+export async function deleteWebApiProxy(id: string): Promise<{ id: string; deleted: boolean }> {
+  const res = await authenticatedFetch(`/api/webapi/proxies/${encodeURIComponent(id)}`, { method: 'DELETE' })
+  if (!res.ok) {
+    let body: Record<string, unknown> | null = null
+    try { body = await res.json() as Record<string, unknown> } catch { /* 非 JSON 错误体 */ }
+    const message = typeof body?.error === 'string' ? body.error : 'Failed to delete proxy'
+    throw new APIError(message, res.status, {
+      code: typeof body?.code === 'string' ? body.code : undefined,
+      references: body?.references as { assets: number; tasks: number } | undefined,
+      is_default: typeof body?.is_default === 'boolean' ? body.is_default : undefined,
+    })
+  }
+  return res.json() as Promise<{ id: string; deleted: boolean }>
+}
+
+export async function testWebApiProxy(id: string, url: string): Promise<WebApiProxyTestResult> {
+  return apiJSON<WebApiProxyTestResult>(`/api/webapi/proxies/${encodeURIComponent(id)}/test`, 'Failed to test proxy', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ url }),
+  })
+}
+
+export async function getWebApiEgressSettings(): Promise<WebApiEgressSettingsView> {
+  return apiJSON<WebApiEgressSettingsView>('/api/webapi/settings/egress', 'Failed to load egress settings')
+}
+
+export async function putWebApiEgressSettings(defaultProxyID: string | null): Promise<WebApiEgressSettingsView> {
+  return apiJSON<WebApiEgressSettingsView>('/api/webapi/settings/egress', 'Failed to save egress settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ default_proxy_id: defaultProxyID }),
+  })
+}
+
+// 任务出口设置随时保存，下一次连接即生效（契约 §6.3）。
+export async function putWebApiTaskEgress(
+  taskID: string,
+  setting: { mode: string; proxy_id: string | null },
+): Promise<{ task_id: string; egress_proxy: WebApiEgressSetting; egress_effective: WebApiTask['egress_effective'] }> {
+  return apiJSON<{ task_id: string; egress_proxy: WebApiEgressSetting; egress_effective: WebApiTask['egress_effective'] }>(
+    `/api/webapi/tasks/${encodeURIComponent(taskID)}/egress`,
+    'Failed to save task egress',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(setting),
+    },
+  )
 }
 
 // --- 企业微信推送（D2）：配置、测试与通知记录（契约 native/NOTIFY.md） ---

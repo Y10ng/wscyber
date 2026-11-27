@@ -29,6 +29,7 @@ import HttpPairBlock, { requestTargetText } from './HttpPairBlock'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 import { AuthzHintBadge, OracleNumber } from './ui-badges'
 import { useResizableColumns, type ResizableColumn } from '../hooks/useResizableColumns'
+import { formatDateTime } from '../lib/time'
 
 interface Props {
   task: WebApiTask
@@ -107,6 +108,8 @@ const STATUS_LABEL_KEYS: Record<string, string> = {
   review_canceled: 'webapi.status_review_canceled',
   unknown: 'webapi.status_unknown',
   capture_failed: 'webapi.status_capture_failed',
+  // PX：代理阶段失败（发生在目标请求发出前，sent=false）。
+  proxy_failed: 'webapi.status_proxy_failed',
 }
 
 function statusLabel(t: (key: string) => string, status: string): string {
@@ -115,7 +118,7 @@ function statusLabel(t: (key: string) => string, status: string): string {
 
 function statusTone(status: string): string {
   if (status === 'completed') return 'text-emerald-600 dark:text-emerald-400'
-  if (status === 'denied' || status === 'capture_failed' || status === 'review_denied') return 'text-red-600 dark:text-red-400'
+  if (status === 'denied' || status === 'capture_failed' || status === 'review_denied' || status === 'proxy_failed') return 'text-red-600 dark:text-red-400'
   if (status === 'review_required') return 'text-amber-600 dark:text-amber-400'
   if (status === 'review_expired' || status === 'review_canceled') return 'text-orange-600 dark:text-orange-400'
   if (status === 'unknown') return 'text-orange-600 dark:text-orange-400'
@@ -167,6 +170,46 @@ function egressToolLabel(t: (key: string) => string, tool: string): string {
   return key ? t(key) : tool
 }
 
+// PX：经出口代理发送的标注；title 带代理名称与类型。样式与证据来源徽标一致。
+function ViaProxyTag({ proxy }: { proxy: { name: string; type: string } }) {
+  const { t } = useTranslation('chat')
+  return <EvidenceSourceTag label={t('webapi.viaProxy')} title={t('webapi.viaProxyTitle', { name: proxy.name, type: proxy.type })} />
+}
+
+// PX1b：目标证书未通过校验但仍照常发送；琥珀色，title 带类别与 subject。
+function TlsWarningTag({ warning }: { warning: { category: string; subject: string } }) {
+  const { t } = useTranslation('chat')
+  return (
+    <span
+      className="ws-st-badge shrink-0 bg-amber-100 px-1.5 text-[10.5px] font-medium text-amber-700 dark:bg-amber-950/60 dark:text-amber-300"
+      title={`${tlsCategoryLabel(t, warning.category)}${warning.subject ? ` · ${warning.subject}` : ''}`}
+    >
+      {t('webapi.tlsUnverified')}
+    </span>
+  )
+}
+
+const TLS_CATEGORY_LABEL_KEYS: Record<string, string> = {
+  tls_unknown_authority: 'webapi.tlsCatUnknownAuthority',
+  tls_expired: 'webapi.tlsCatExpired',
+  tls_hostname_mismatch: 'webapi.tlsCatHostnameMismatch',
+  tls_other: 'webapi.tlsCatOther',
+}
+
+function tlsCategoryLabel(t: (key: string) => string, category: string): string {
+  const key = TLS_CATEGORY_LABEL_KEYS[category]
+  return key ? t(key) : category
+}
+
+function tlsWarningText(t: (key: string, options?: Record<string, unknown>) => string, warning: { category: string; subject: string; issuer: string; not_after: string }): string {
+  const base = t('webapi.tlsWarningLine', { category: tlsCategoryLabel(t, warning.category) })
+  const extra: string[] = []
+  if (warning.subject) extra.push(warning.subject)
+  if (warning.issuer) extra.push(`${t('shell.tlsIssuedBy')} ${warning.issuer}`)
+  if (warning.not_after) extra.push(`${t('shell.tlsExpiresAt')} ${warning.not_after}`)
+  return extra.length > 0 ? `${base} · ${extra.join(' · ')}` : base
+}
+
 function EgressToolTag({ tool }: { tool: string }) {
   const { t } = useTranslation('chat')
   return (
@@ -216,8 +259,22 @@ function splitUrl(url: string): { host: string; path: string } {
 // 工具出口的 CONNECT 记录 url 只有 host:port（没有 scheme）：主机列显示整条，
 // 路径列显示「—」；带 scheme 的普通请求仍按 splitUrl 拆分。
 function splitEgressUrl(url: string): { host: string; path: string } {
+  // PX1b 原始 TCP：CONNECT tcp://host:port，Host 列显示主机名，路径列显示 :端口。
+  if (/^tcp:\/\//i.test(url)) {
+    const match = /^tcp:\/\/(\[[^\]]+\]|[^:/]+)(?::(\d+))?/i.exec(url)
+    if (match) return { host: match[1], path: match[2] ? `:${match[2]}` : '' }
+    return { host: url.replace(/^tcp:\/\//i, ''), path: '' }
+  }
   if (!/^[a-z][a-z0-9+.-]*:\/\//i.test(url)) return { host: url, path: '—' }
   return splitUrl(url)
+}
+
+function isRawTcp(item: { method: string; url: string }): boolean {
+  return item.method.toUpperCase() === 'CONNECT' && /^tcp:\/\//i.test(item.url)
+}
+
+function egressMethodLabel(item: { method: string; url: string }): string {
+  return isRawTcp(item) ? 'TCP' : item.method
 }
 
 interface ColumnResizeHandleProps {
@@ -271,7 +328,7 @@ function ColumnResizeHandle({ columnKey, name, resizing, startResize, nudge, aut
 // 流量表列宽（两表一致）：默认 / 最小宽度；路径列为弹性列，colgroup 不设宽。
 const TRAFFIC_COLUMNS: ResizableColumn[] = [
   { key: 'time', defaultWidth: 76, minWidth: 64 },
-  { key: 'method', defaultWidth: 132, minWidth: 72 },
+  { key: 'method', defaultWidth: 200, minWidth: 72 },
   { key: 'host', defaultWidth: 240, minWidth: 80 },
   { key: 'path', defaultWidth: 360, minWidth: 120 },
   { key: 'result', defaultWidth: 110, minWidth: 64 },
@@ -352,6 +409,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
 
   const view = useMemo(() => (flow ? aopFlowToHttpView(flow) : null), [flow])
   const egressView = useMemo(() => (egressFlow ? aopFlowToHttpView(egressFlow) : null), [egressFlow])
+  const egressRawTCP = egressDetail ? isRawTcp(egressDetail.summary) : false
   // 两个来源各自独立的列宽（localStorage 键不同），互不影响。
   const httpColumns = useResizableColumns(HTTP_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
   const egressColumns = useResizableColumns(EGRESS_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
@@ -557,7 +615,8 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     try {
       const result = await getWebApiEgress(task.id, flowId)
       if (seq !== egressDetailSeq.current) return
-      const decoded = decodeFlow(result.flow_protobuf_base64)
+      // 原始 TCP 记录没有 HTTP Flow 原件（flow_protobuf_base64 为空），不尝试解码。
+      const decoded = result.flow_protobuf_base64 ? decodeFlow(result.flow_protobuf_base64) : null
       if (seq !== egressDetailSeq.current) return
       setEgressDetail(result)
       setEgressFlow(decoded)
@@ -988,6 +1047,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                 {item.source === 'replay' && (
                                   <EvidenceSourceTag label={t('webapi.sourceReplay')} title={t('webapi.sourceReplayHint')} />
                                 )}
+                                {item.tls_warning && <TlsWarningTag warning={item.tls_warning} />}
                               </span>
                             </td>
                             <td data-col="host" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
@@ -1075,7 +1135,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                             </td>
                             <td data-col="method" className="border-b border-border/40 px-1 align-middle">
                               <span className="flex min-w-0 items-center gap-1.5">
-                                <span className={cn('font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
+                                <span className={cn('font-mono text-[12px] font-semibold', methodTone(egressMethodLabel(item)))}>{egressMethodLabel(item) || '-'}</span>
                                 {item.tool ? <EgressToolTag tool={item.tool} /> : null}
                                 {subagentOracleBySession.has(item.session_id) && (
                                   <SubagentSourceTag number={subagentOracleBySession.get(item.session_id)!} />
@@ -1091,6 +1151,10 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                             <td data-col="result" className="border-b border-border/40 px-3 align-middle text-[12px]">
                               {item.decision === 'denied' ? (
                                 <span className="text-[12px] font-medium text-destructive">{t('webapi.egressIntercepted')}</span>
+                              ) : isRawTcp(item) && item.sent === true ? (
+                                <span className="text-[12px] font-medium text-emerald-600 dark:text-emerald-400">{t('webapi.rawTcpConnected')}</span>
+                              ) : isRawTcp(item) && item.sent === false ? (
+                                <span className="text-[12px] font-medium text-red-600 dark:text-red-400">{t('webapi.rawTcpNotConnected')}</span>
                               ) : item.http_status != null ? (
                                 <span className={cn('font-mono text-[12px] tabular-nums', httpStatusTone(item.http_status))}>{item.http_status}</span>
                               ) : (
@@ -1145,6 +1209,11 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                   {detail?.metadata.http_status != null && <span className="font-mono">{detail.metadata.http_status}</span>}
                   {detail?.metadata.sent === false && <span className="text-muted-foreground">{t('webapi.notSent')}</span>}
                   {detail?.metadata.sent === true && <span className="text-muted-foreground">{t('webapi.sent')}</span>}
+                  {detail?.metadata.egress_proxy ? (
+                    <span className="text-[12px] text-muted-foreground" title={detail.metadata.egress_proxy.type}>
+                      {t('webapi.viaProxy')}「{detail.metadata.egress_proxy.name}」
+                    </span>
+                  ) : null}
                   {detail?.metadata.reason ? <span className="min-w-0 truncate text-muted-foreground" title={detail.metadata.reason}>{detail.metadata.reason}</span> : null}
                   {detail?.capture.capture_truncated && <span className="text-warning">{t('webapi.captureTruncated')}</span>}
                   <span className="text-muted-foreground">{t('webapi.reconstructionNote')}</span>
@@ -1183,6 +1252,11 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                     {copied ? t('webapi.copied') : copyError ? t('webapi.copyFailed') : t('webapi.copyDisplay')}
                   </Button>
                 </div>
+                {detail?.metadata.tls_warning ? (
+                  <div role="status" className="shrink-0 break-words border-b border-border/60 bg-amber-500/5 px-3 py-1.5 text-[12px] leading-relaxed text-amber-600 dark:text-amber-400">
+                    {tlsWarningText(t, detail.metadata.tls_warning)}
+                  </div>
+                ) : null}
                 <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden p-3 max-[768px]:block max-[768px]:overflow-auto">
                   {authzOriginalSorted.length > 0 && (
                     <section className="mb-3 shrink-0 rounded-lg border border-border bg-card p-3">
@@ -1243,6 +1317,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
               <>
                 <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1.5 text-xs">
                   {egressDetail?.summary.tool ? <EgressToolTag tool={egressDetail.summary.tool} /> : null}
+                  {egressDetail?.summary.egress_proxy ? <ViaProxyTag proxy={egressDetail.summary.egress_proxy} /> : null}
                   {egressDetail?.summary.decision === 'denied' && egressDetail.summary.error ? (
                     <span className="min-w-0 truncate text-destructive" title={egressDetail.summary.error}>{egressDetail.summary.error}</span>
                   ) : null}
@@ -1256,10 +1331,12 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                     </span>
                   ) : null}
                   <span className="ml-auto" />
-                  <label className="flex select-none items-center gap-1.5 text-[12px] text-secondary-foreground">
-                    <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
-                    <span>{t('vulnCard.maskSensitive')}</span>
-                  </label>
+                  {!egressRawTCP && (
+                    <label className="flex select-none items-center gap-1.5 text-[12px] text-secondary-foreground">
+                      <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
+                      <span>{t('vulnCard.maskSensitive')}</span>
+                    </label>
+                  )}
                   {egressRequestBody?.length ? (
                     <Button type="button" variant="ghost" size="xs" onClick={() => downloadBytes(egressRequestBody, `${egressDetail?.summary.id || 'request'}.request.body`)} className="text-muted-foreground">
                       {t('webapi.downloadRequestBody')}
@@ -1270,34 +1347,70 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                       {t('webapi.downloadResponseBody')}
                     </Button>
                   ) : null}
-                  <Button
-                    type="button"
-                    variant="ghost"
-                    size="xs"
-                    className="gap-1 text-muted-foreground"
-                    onClick={() => {
-                      const id = egressDetail?.summary.id || egressSelectedId
-                      if (id) setImageDialog({ url: webApiEgressImageURL(task.id, id), filename: `egress-${id}.png` })
-                    }}
-                  >
-                    <ImageIcon className="h-3.5 w-3.5" />
-                    {t('webapi.evidenceImage')}
-                  </Button>
-                  <Button type="button" variant="ghost" size="xs" onClick={copyEgress} className="gap-1 text-muted-foreground">
-                    {copied ? t('webapi.copied') : copyError ? t('webapi.copyFailed') : t('webapi.copyDisplay')}
-                  </Button>
+                  {!egressRawTCP && (
+                    <>
+                      <Button
+                        type="button"
+                        variant="ghost"
+                        size="xs"
+                        className="gap-1 text-muted-foreground"
+                        onClick={() => {
+                          const id = egressDetail?.summary.id || egressSelectedId
+                          if (id) setImageDialog({ url: webApiEgressImageURL(task.id, id), filename: `egress-${id}.png` })
+                        }}
+                      >
+                        <ImageIcon className="h-3.5 w-3.5" />
+                        {t('webapi.evidenceImage')}
+                      </Button>
+                      <Button type="button" variant="ghost" size="xs" onClick={copyEgress} className="gap-1 text-muted-foreground">
+                        {copied ? t('webapi.copied') : copyError ? t('webapi.copyFailed') : t('webapi.copyDisplay')}
+                      </Button>
+                    </>
+                  )}
                 </div>
                 <div className="min-h-0 min-w-0 flex-1 overflow-auto p-3">
-                  <HttpPairBlock
-                    view={egressView}
-                    loading={false}
-                    error=""
-                    retry={() => { if (egressSelectedId) void loadEgressDetail(egressSelectedId) }}
-                    requestMarks={[]}
-                    responseMarks={[]}
-                    masked={masked}
-                    foldHeaders={false}
-                  />
+                  {egressRawTCP ? (
+                    <div className="min-w-0">
+                      <div className="space-y-1.5 text-[13px]">
+                        <div className="flex min-w-0 gap-2">
+                          <span className="w-20 shrink-0 text-muted-foreground">{t('webapi.rawTcpTarget')}</span>
+                          <span className="min-w-0 break-all font-mono">{egressDetail?.summary.url.replace(/^tcp:\/\//i, '')}</span>
+                        </div>
+                        <div className="flex min-w-0 gap-2">
+                          <span className="w-20 shrink-0 text-muted-foreground">{t('webapi.rawTcpEgress')}</span>
+                          <span className="min-w-0 break-words">
+                            {egressDetail?.summary.egress_proxy
+                              ? t('webapi.egressEffectiveProxy', { name: egressDetail.summary.egress_proxy.name, type: egressDetail.summary.egress_proxy.type })
+                              : t('webapi.egressEffectiveDirect')}
+                          </span>
+                        </div>
+                        <div className="flex min-w-0 gap-2">
+                          <span className="w-20 shrink-0 text-muted-foreground">{t('webapi.rawTcpBytes')}</span>
+                          <span className="min-w-0 font-mono tabular-nums">{egressDetail?.capture.request_bytes ?? 0} B / {egressDetail?.capture.response_bytes ?? 0} B</span>
+                        </div>
+                        <div className="flex min-w-0 gap-2">
+                          <span className="w-20 shrink-0 text-muted-foreground">{t('webapi.rawTcpTime')}</span>
+                          <span className="min-w-0">
+                            {formatDateTime(egressDetail?.summary.created_at) || '—'}
+                            {' → '}
+                            {egressDetail?.summary.completed_at ? formatDateTime(egressDetail.summary.completed_at) : t('webapi.rawTcpOngoing')}
+                          </span>
+                        </div>
+                      </div>
+                      <p className="mt-3 text-[12px] text-muted-foreground">{t('webapi.rawTcpNoContent')}</p>
+                    </div>
+                  ) : (
+                    <HttpPairBlock
+                      view={egressView}
+                      loading={false}
+                      error=""
+                      retry={() => { if (egressSelectedId) void loadEgressDetail(egressSelectedId) }}
+                      requestMarks={[]}
+                      responseMarks={[]}
+                      masked={masked}
+                      foldHeaders={false}
+                    />
+                  )}
                 </div>
               </>
             )

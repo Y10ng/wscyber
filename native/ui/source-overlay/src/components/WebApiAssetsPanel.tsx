@@ -17,6 +17,7 @@ import {
   listWebApiAssetTasks,
   listWebApiAssetVulns,
   listWebApiAssets,
+  listWebApiProxies,
   listWebApiScheduleRuns,
   listWebApiSchedules,
   saveWebApiAsset,
@@ -27,6 +28,8 @@ import {
   type WebApiAssetCredentialInput,
   type WebApiAssetSaveInput,
   type WebApiAssetTaskItem,
+  type WebApiEgressSetting,
+  type WebApiProxy,
   type WebApiSchedule,
   type WebApiScheduleRun,
   type WebApiVulnStatus,
@@ -34,6 +37,7 @@ import {
 import { usePolling } from '../hooks/usePolling'
 import { formatDateTime, formatShortDateTime } from '../lib/time'
 import { normalizeWebApiPolicy, useWebApiPolicySummary, WebApiPolicyFields } from './WebApiPolicyShared'
+import { normalizeEgressSetting, WebApiEgressField } from './WebApiEgressShared'
 import WebApiScenarioPicker, { scenarioDraftOf } from './WebApiScenarioPicker'
 import WebApiAssetLaunchDialog from './WebApiAssetLaunchDialog'
 import WebApiAssetVulns from './WebApiAssetVulns'
@@ -94,6 +98,7 @@ interface AssetForm {
   approval: string
   scenario: string
   doneCriteria: string
+  egressProxy: WebApiEgressSetting
 }
 
 function formFromAsset(asset: WebApiAsset | null): AssetForm {
@@ -115,6 +120,7 @@ function formFromAsset(asset: WebApiAsset | null): AssetForm {
     approval: policy.approval,
     scenario: scenario.scenario,
     doneCriteria: scenario.doneCriteria,
+    egressProxy: normalizeEgressSetting(asset?.egress_proxy),
   }
 }
 
@@ -131,6 +137,8 @@ function assetInput(asset: WebApiAsset, archived: boolean): WebApiAssetSaveInput
     scope: asset.scope,
     approval: asset.approval,
     archived,
+    // 归档切换只改 archived，保留已保存的出口设置。
+    ...(asset.egress_proxy ? { egress_proxy: asset.egress_proxy } : {}),
   }
 }
 
@@ -148,6 +156,16 @@ function errorText(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
 }
 
+// 资产详情只显示设置本身，不推断生效值（生效值是任务级的，由后端现查）。
+function assetEgressText(t: (key: string, options?: Record<string, unknown>) => string, setting: WebApiEgressSetting, proxies: WebApiProxy[]): string {
+  if (setting.mode === 'direct') return t('webapi.egressDirect')
+  if (setting.mode === 'proxy') {
+    const proxy = proxies.find((item) => item.id === setting.proxy_id)
+    return proxy ? t('webapi.egressEffectiveProxy', { name: proxy.name, type: proxy.type }) : t('webapi.egressProxy')
+  }
+  return t('webapi.egressInherit')
+}
+
 type AssetDetailTab = 'info' | 'vulns'
 
 // 资产视图：左列表（360px @≥1100px）+ 右详情。详情内为基本信息表单、测试账号、
@@ -155,6 +173,8 @@ type AssetDetailTab = 'info' | 'vulns'
 export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusConsumed, onFocusVulnConsumed, onOpenTask, onOpenAssetVulnCard, onOpenMenu }: Props) {
   const { t } = useTranslation('chat')
   const [assets, setAssets] = useState<WebApiAsset[]>([])
+  // PX：资产表单的出口代理下拉需要代理档名称；加载失败只影响下拉，不阻塞资产。
+  const [proxies, setProxies] = useState<WebApiProxy[]>([])
   const [schedules, setSchedules] = useState<Record<string, WebApiSchedule>>({})
   const [showArchived, setShowArchived] = useState(false)
   const [search, setSearch] = useState('')
@@ -190,6 +210,13 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
   }, [])
 
   useEffect(() => { void load(showArchived) }, [load, showArchived])
+  useEffect(() => {
+    let cancelled = false
+    listWebApiProxies()
+      .then((list) => { if (!cancelled) setProxies(list.proxies) })
+      .catch(() => { /* 下拉为空即可，不显示假数据 */ })
+    return () => { cancelled = true }
+  }, [])
   useEffect(() => () => { loadSeq.current++ }, [])
 
   // 外部定位资产（任务顶栏标签 / 用量等）：找不到时先打开“显示已归档”再按 ID 拉取。
@@ -390,6 +417,7 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
                   onOpenTask={onOpenTask}
                   onOpenAssetVulnCard={onOpenAssetVulnCard}
                   onBack={() => setShowDetail(false)}
+                  proxies={proxies}
                 />
               ) : selected ? (
                 <AssetDetail
@@ -407,6 +435,7 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
                   onOpenTask={onOpenTask}
                   onOpenAssetVulnCard={onOpenAssetVulnCard}
                   onBack={() => setShowDetail(false)}
+                  proxies={proxies}
                 />
               ) : (
                 <div className="flex flex-1 items-center justify-center px-4 text-sm text-muted-foreground">{t('webapi.assetSelect')}</div>
@@ -512,10 +541,11 @@ function SwitchRow({ label, hint, children }: { label: ReactNode; hint?: ReactNo
 
 function AssetDetail({
   asset, creatingId, schedule, tab, onTabChange, focusVulnId, onFocusVulnConsumed,
-  onSaved, onAssetUpdated, onScheduleChange, onOpenTask, onOpenAssetVulnCard, onBack,
+  onSaved, onAssetUpdated, onScheduleChange, onOpenTask, onOpenAssetVulnCard, onBack, proxies,
 }: {
   asset: WebApiAsset | null
   creatingId: string | null
+  proxies: WebApiProxy[]
   schedule: WebApiSchedule | null
   tab: AssetDetailTab
   onTabChange: (tab: AssetDetailTab) => void
@@ -596,6 +626,7 @@ function AssetDetail({
         scenario: form.scenario,
         done_criteria: form.doneCriteria.trim(),
         archived: asset?.archived ?? false,
+        egress_proxy: form.egressProxy,
       })
       onSaved(saved)
       setSavedFlash(true)
@@ -768,6 +799,16 @@ function AssetDetail({
                         onApprovalChange={(approval) => patch({ approval })}
                         disabled={saving}
                       />
+                      <div className="space-y-1">
+                        <WebApiEgressField
+                          proxies={proxies}
+                          value={form.egressProxy}
+                          onChange={(egressProxy) => patch({ egressProxy })}
+                          disabled={saving}
+                        />
+                        {/* 资产没有生效值（生效值在任务上现查），只显示保存的设置本身。 */}
+                        <p className="text-[11px] text-muted-foreground">{assetEgressText(t, form.egressProxy, proxies)}</p>
+                      </div>
                     </div>
                   </DetailSection>
 

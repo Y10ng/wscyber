@@ -31,6 +31,7 @@ import WebApiAssetsPanel from './components/WebApiAssetsPanel'
 import WebApiUsagePanel from './components/WebApiUsagePanel'
 import WebApiUsageDialog from './components/WebApiUsageDialog'
 import IntegrationsPage from './components/IntegrationsPage'
+import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
 import { assetMentionables } from './components/AssetPanel'
 import MentionPicker from './components/MentionPicker'
@@ -54,10 +55,10 @@ import { useObservable, WorkbenchSlots } from './runtime/react'
 import type { HubServices } from './runtime/services'
 import type { CapabilityManifest } from './runtime/capabilities'
 
-export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'reports' | 'models' | 'nodes' | 'integrations' | 'audit'
+export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'reports' | 'models' | 'nodes' | 'proxies' | 'integrations' | 'audit'
 
 // 已实现页面：总览/任务/对话/资产/漏洞/报告/集成/审计/模型/节点；URL 里出现未实现的占位入口时归一为总览。
-const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'reports', 'models', 'nodes', 'integrations', 'audit']
+const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'reports', 'models', 'nodes', 'proxies', 'integrations', 'audit']
 const sidebarCollapsedStorageKey = 'wscyber.sidebar.collapsed'
 
 const EMPTY_SEED = { text: '', nonce: 0 }
@@ -1334,6 +1335,15 @@ export default function App({ services }: { services: HubServices }) {
                   {/* Agent 控制台以页面模式内嵌：同一份内容 JSX，不渲染 ToolDrawer。 */}
                   <AgentPanel variant="page" open agents={chat.agents} onClose={() => {}} />
                 </Page>
+              )}
+              {page === 'proxies' && (
+                webapiEnabled ? (
+                  <NetworkProxyPage onOpenMenu={() => setSidebarOpen(true)} />
+                ) : (
+                  <Page>
+                    <PageHeader title={tc('shell.proxiesTitle')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')} />
+                  </Page>
+                )
               )}
               {page === 'integrations' && (
                 webapiEnabled ? (
