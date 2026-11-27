@@ -1026,7 +1026,21 @@ export default function App({ services }: { services: HubServices }) {
                     onViewEgress={handleViewEgress}
                   />
                 ) : workspaceView === 'vulns' ? (
-                  <WebApiTaskVulnsPanel task={activeWebApiTask} onOpenVuln={openVulnCard} />
+                  <WebApiTaskVulnsPanel
+                    task={activeWebApiTask}
+                    onOpenGlobalVuln={openVulnCard}
+                    onViewEvidence={handleViewEvidence}
+                    onViewEgress={handleViewEgress}
+                    onViewFinding={handleViewFinding}
+                    onViewRepeater={handleSendToRepeater}
+                    onOpenTaskFinding={handleOpenTaskFinding}
+                    onOpenTaskEvidence={handleOpenTaskEvidence}
+                    onOpenTaskEgress={handleOpenTaskEgress}
+                    onOpenTaskRepeater={handleOpenTaskRepeater}
+                    onOpenSession={openTaskSession}
+                    onOpenAssetVuln={handleOpenAssetVuln}
+                    onOpenIntegrations={() => navigate('integrations')}
+                  />
                 ) : workspaceView === 'reports' ? (
                   <WebApiReportsPanel
                     task={activeWebApiTask}

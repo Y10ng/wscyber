@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
-import type { KeyboardEvent as ReactKeyboardEvent } from 'react'
+import type { KeyboardEvent as ReactKeyboardEvent, ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
 import { Binary, Copy, Loader2, Plus, Send, X } from 'lucide-react'
 import { Button, Input, Sheet, SheetContent, Switch, Textarea, useConfirm } from '@cyber/ui'
@@ -64,14 +64,6 @@ function parseRequest(raw: string): ParsedRequest {
     headers,
     body,
   }
-}
-
-function serializeRequest(parsed: ParsedRequest): string {
-  const start = `${parsed.method.trim() || 'GET'} ${parsed.target.trim() || '/'} ${parsed.version.trim() || 'HTTP/1.1'}`
-  const headers = parsed.headers
-    .filter(([name]) => name.trim() !== '')
-    .map(([name, value]) => `${name.trim()}: ${value.trim()}`)
-  return `${[start, ...headers].join('\r\n')}\r\n\r\n${parsed.body}`
 }
 
 // textarea 会把 CRLF 显示为 LF；把「显示文本位置」映射回原始字符串位置，插入时才能保留原有 CRLF。
@@ -197,6 +189,55 @@ function formatResponseBody(body: string, contentType: string): string {
       .join('\n')
   }
   return body
+}
+
+function contentTypeOf(headers: [string, string][]): string {
+  return headers.find(([name]) => name.toLowerCase() === 'content-type')?.[1] || ''
+}
+
+/** 正文确实是可解析 JSON（与 formatResponseBody 的 JSON 判定一致）时才着色。 */
+function isJsonBody(body: string, contentType: string): boolean {
+  const trimmed = body.trim()
+  if (!(/json/i.test(contentType) || trimmed.startsWith('{') || trimmed.startsWith('['))) return false
+  try {
+    JSON.parse(trimmed)
+    return true
+  } catch {
+    return false
+  }
+}
+
+/** 请求“美化”文本：请求行与头部保持原文逐行，只把正文交给 formatResponseBody。 */
+function buildRequestPretty(raw: string): string {
+  const normalized = normalizeNewlines(raw)
+  const split = normalized.indexOf('\n\n')
+  const head = split >= 0 ? normalized.slice(0, split) : normalized
+  const body = split >= 0 ? normalized.slice(split + 2) : ''
+  return `${head}\n\n${formatResponseBody(body, contentTypeOf(parseRequest(raw).headers))}`
+}
+
+const JSON_KEY_CLASS = 'text-sky-700 dark:text-sky-300'
+const JSON_STRING_CLASS = 'text-emerald-700 dark:text-emerald-300'
+
+/** 轻量 JSON 逐行着色：键名与字符串值各一色；简单正则，无依赖。 */
+function highlightJsonLine(line: string, keyPrefix: string): ReactNode[] {
+  const nodes: ReactNode[] = []
+  const token = /"(?:\\.|[^"\\])*"/g
+  let last = 0
+  let index = 0
+  let match: RegExpExecArray | null
+  while ((match = token.exec(line)) !== null) {
+    if (match.index > last) nodes.push(line.slice(last, match.index))
+    const rest = line.slice(match.index + match[0].length)
+    const isKey = /^\s*:/.test(rest)
+    nodes.push(
+      <span key={`${keyPrefix}-${index}`} className={isKey ? JSON_KEY_CLASS : JSON_STRING_CLASS}>{match[0]}</span>,
+    )
+    index += 1
+    last = match.index + match[0].length
+  }
+  if (last < line.length) nodes.push(line.slice(last))
+  return nodes
 }
 
 function decodeBase64Text(value: string): string {
@@ -574,7 +615,8 @@ export default function WebApiRepeaterPanel({ task }: Props) {
   const [sentIds, setSentIds] = useState<Set<string>>(() => new Set())
   const [requestView, setRequestView] = useState<RequestView>('raw')
   const [responseView, setResponseView] = useState<ResponseView>('pretty')
-  const [pretty, setPretty] = useState<ParsedRequest | null>(null)
+  // 请求“美化”是整段可编辑 HTTP 文本；编辑直接回写 RAW（不再二次格式化）。
+  const [prettyDraft, setPrettyDraft] = useState('')
   const [masked, setMasked] = useState(false)
   const [sending, setSending] = useState(false)
   const [result, setResult] = useState<WebApiRepeaterResult | null>(null)
@@ -627,7 +669,6 @@ export default function WebApiRepeaterPanel({ task }: Props) {
     if (id === state.activeId) return
     setState((previous) => ({ ...previous, activeId: id }))
     setRequestView('raw')
-    setPretty(null)
     resetResponse()
   }
 
@@ -635,7 +676,6 @@ export default function WebApiRepeaterPanel({ task }: Props) {
     const tab = newRepeaterTab()
     setState((previous) => ({ tabs: [...previous.tabs, tab], activeId: tab.id }))
     setRequestView('raw')
-    setPretty(null)
     resetResponse()
   }
 
@@ -671,7 +711,7 @@ export default function WebApiRepeaterPanel({ task }: Props) {
   }
 
   const changeRequestView = (next: RequestView) => {
-    if (next === 'pretty') setPretty(parseRequest(activeTab.raw))
+    if (next === 'pretty') setPrettyDraft(buildRequestPretty(activeTab.raw))
     setRequestView(next)
   }
 
@@ -680,10 +720,10 @@ export default function WebApiRepeaterPanel({ task }: Props) {
     updateActive({ raw, target })
   }
 
-  const patchPretty = (patch: Partial<ParsedRequest>) => {
-    const next = { ...(pretty ?? parseRequest(activeTab.raw)), ...patch }
-    setPretty(next)
-    updateActive({ raw: serializeRequest(next) })
+  /** 美化视图编辑：整段文本原样回写 RAW，发送时由后端重算 Content-Length。 */
+  const handlePrettyChange = (text: string) => {
+    setPrettyDraft(text)
+    updateActive({ raw: text })
   }
 
   const rememberRawCursor = (element: HTMLTextAreaElement) => {
@@ -717,26 +757,8 @@ export default function WebApiRepeaterPanel({ task }: Props) {
       })
       return
     }
-    const parsed = pretty ?? parseRequest(activeTab.raw)
-    patchPretty({ body: `${parsed.body}${text}` })
-  }
-
-  const setHeader = (index: number, field: 0 | 1, value: string) => {
-    const headers = (pretty ?? parseRequest(activeTab.raw)).headers.map((header, itemIndex) => {
-      if (itemIndex !== index) return header
-      return field === 0 ? [value, header[1]] as [string, string] : [header[0], value] as [string, string]
-    })
-    patchPretty({ headers })
-  }
-
-  const removeHeader = (index: number) => {
-    const headers = (pretty ?? parseRequest(activeTab.raw)).headers.filter((_header, itemIndex) => itemIndex !== index)
-    patchPretty({ headers })
-  }
-
-  const addHeader = () => {
-    const headers = [...(pretty ?? parseRequest(activeTab.raw)).headers, ['', ''] as [string, string]]
-    patchPretty({ headers })
+    const next = prettyDraft + text
+    handlePrettyChange(next)
   }
 
   const handleSend = async () => {
@@ -793,12 +815,24 @@ export default function WebApiRepeaterPanel({ task }: Props) {
   const contentType = responseHeaders.find((header) => header.name.toLowerCase() === 'content-type')?.value || ''
   const isHtml = /text\/html|application\/xhtml/i.test(contentType)
   const prettyResponseBody = useMemo(() => formatResponseBody(responseBody, contentType), [responseBody, contentType])
+  const prettyBodyIsJson = useMemo(() => isJsonBody(responseBody, contentType), [responseBody, contentType])
   const statusLine = result?.http_status != null
     ? `HTTP/1.1 ${result.http_status} ${result.reason_phrase || ''}`.trim()
     : ''
   const rawResponseText = result?.http_status != null
     ? [statusLine, ...responseHeaders.map((header) => `${header.name}: ${header.value}`)].join('\r\n') + `\r\n\r\n${responseBody}`
     : ''
+  // 响应标题行的紧凑 meta（完整文本放 title）；证书警告/截断提示在正文区顶部。
+  const responseMeta = result?.status === 'completed' && result.http_status != null
+    ? [
+      result.reason_phrase || '',
+      `${result.elapsed_ms} ms`,
+      `${result.response_bytes} B`,
+      result.egress_proxy ? t('webapi.repeaterViaProxy', { name: result.egress_proxy.name }) : '',
+      result.destructive ? t('webapi.repeaterDestructive') : '',
+    ].filter(Boolean).join(' · ')
+    : ''
+  const prettyResponseLines = prettyResponseBody.split('\n')
 
   const requestViewOptions: { key: RequestView; label: string }[] = [
     { key: 'raw', label: t('webapi.repeaterViewRaw') },
@@ -807,7 +841,7 @@ export default function WebApiRepeaterPanel({ task }: Props) {
   ]
   const responseViewOptions: { key: ResponseView; label: string }[] = [
     { key: 'raw', label: t('webapi.repeaterViewRaw') },
-    { key: 'pretty', label: t('webapi.repeaterViewBeautify') },
+    { key: 'pretty', label: t('webapi.repeaterViewPretty') },
     { key: 'hex', label: t('webapi.repeaterViewHex') },
   ]
 
@@ -862,44 +896,47 @@ export default function WebApiRepeaterPanel({ task }: Props) {
         </button>
       </div>
 
-      <div className="repeater-body workspace-card flex min-h-0 min-w-0 flex-1 overflow-hidden">
-        <section className="repeater-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="repeater-request-toolbar flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
-            <span className="shrink-0 text-[12px] font-medium text-foreground">{t('webapi.repeaterRequest')}</span>
-            <label className="repeater-target-field flex min-w-0 flex-1 items-center gap-1.5 max-[639px]:basis-full">
-              <span className="shrink-0 text-[12px] text-muted-foreground">{t('webapi.repeaterTarget')}</span>
-              <Input
-                value={activeTab.target}
-                onChange={(event) => updateActive({ target: event.target.value })}
-                placeholder={t('webapi.repeaterTargetPlaceholder')}
-                aria-label={t('webapi.repeaterTarget')}
-                className="h-7 min-w-0 flex-1 font-mono text-[12px]"
-              />
-            </label>
-            <Button
-              type="button"
-              size="sm"
-              className="h-7 shrink-0 gap-1 px-2.5"
-              disabled={sending || !activeTab.raw.trim()}
-              onClick={() => void handleSend()}
-            >
-              {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
-              {sending ? t('webapi.repeaterSending') : t('webapi.repeaterSend')}
-            </Button>
-            <ViewToggle value={requestView} options={requestViewOptions} onChange={changeRequestView} label={t('webapi.repeaterRequest')} />
-            <label className="flex shrink-0 select-none items-center gap-1.5 text-[12px] text-secondary-foreground" title={t('webapi.repeaterMaskHint')}>
-              <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
-              <span>{t('webapi.repeaterMask')}</span>
-            </label>
+      <div className="repeater-body workspace-card flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+        {/* 顶部共享工具条：横跨左右两栏。 */}
+        <div className="repeater-toolbar flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-1.5">
+          <Button
+            type="button"
+            size="sm"
+            className="h-7 shrink-0 gap-1 px-2.5"
+            disabled={sending || !activeTab.raw.trim()}
+            onClick={() => void handleSend()}
+          >
+            {sending ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <Send className="h-3.5 w-3.5" />}
+            {sending ? t('webapi.repeaterSending') : t('webapi.repeaterSend')}
+          </Button>
+          <Input
+            value={activeTab.target}
+            onChange={(event) => updateActive({ target: event.target.value })}
+            placeholder={t('webapi.repeaterTargetPlaceholder')}
+            aria-label={t('webapi.repeaterTarget')}
+            className="repeater-target-field h-7 min-w-0 flex-1 font-mono text-[12px]"
+          />
+          <div className="repeater-toolbar-tools flex shrink-0 items-center gap-2">
             <Button type="button" variant="outline" size="sm" className="h-7 shrink-0 gap-1 px-2 text-[12px]" onClick={() => setDecodeOpen(true)}>
               <Binary className="h-3.5 w-3.5" />
               {t('webapi.repeaterDecodeDecode')}
             </Button>
+            <label className="flex shrink-0 select-none items-center gap-1.5 text-[12px] text-secondary-foreground" title={t('webapi.repeaterMaskHint')}>
+              <Switch checked={masked} onCheckedChange={setMasked} className="scale-75" />
+              <span>{t('webapi.repeaterMask')}</span>
+            </label>
           </div>
-          {masked && <div className="shrink-0 border-b border-border/40 bg-muted/20 px-3 py-1 text-[11px] text-muted-foreground">{t('webapi.repeaterMaskHint')}</div>}
-          {requestError && (
-            <div role="alert" className="shrink-0 border-b border-border/40 bg-destructive/5 px-3 py-1.5 text-[12px] leading-relaxed text-destructive">{requestError}</div>
-          )}
+        </div>
+
+        <div className="repeater-panes flex min-h-0 min-w-0 flex-1 overflow-hidden">
+          <section className="repeater-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
+            <div className="flex h-9 shrink-0 items-center justify-between gap-2 border-b border-border/60 px-3">
+              <span className="shrink-0 text-[12px] font-medium text-foreground">{t('webapi.repeaterRequest')}</span>
+              <ViewToggle value={requestView} options={requestViewOptions} onChange={changeRequestView} label={t('webapi.repeaterRequest')} />
+            </div>
+            {requestError && (
+              <div role="alert" className="shrink-0 border-b border-border/40 bg-destructive/5 px-3 py-1.5 text-[12px] leading-relaxed text-destructive">{requestError}</div>
+            )}
 
           {requestView === 'raw' && (
             <Textarea
@@ -924,87 +961,18 @@ export default function WebApiRepeaterPanel({ task }: Props) {
           )}
 
           {requestView === 'pretty' && (
-            <div className="flex min-h-0 flex-1 flex-col overflow-auto p-3">
-              <div className="flex shrink-0 flex-wrap items-center gap-2">
-                <Input
-                  value={(pretty ?? parseRequest(activeTab.raw)).method}
-                  readOnly={masked}
-                  onChange={(event) => patchPretty({ method: event.target.value })}
-                  aria-label={t('webapi.method')}
-                  className="h-7 w-[90px] font-mono text-[12px]"
-                />
-                <Input
-                  value={(pretty ?? parseRequest(activeTab.raw)).target}
-                  readOnly={masked}
-                  onChange={(event) => patchPretty({ target: event.target.value })}
-                  aria-label={t('webapi.repeaterPath')}
-                  className="h-7 min-w-0 flex-1 font-mono text-[12px]"
-                />
-                <span className="shrink-0 font-mono text-[12px] text-muted-foreground">HTTP/1.1</span>
-              </div>
-              <div className="mt-3 shrink-0 overflow-x-auto">
-                <table className="w-full border-collapse text-[12px]">
-                  <thead>
-                    <tr className="text-left text-muted-foreground">
-                      <th className="w-[32%] py-1 pr-1 font-medium">{t('webapi.repeaterHeaderName')}</th>
-                      <th className="py-1 pr-1 font-medium">{t('webapi.repeaterHeaderValue')}</th>
-                      <th className="w-8 py-1" />
-                    </tr>
-                  </thead>
-                  <tbody>
-                    {(pretty ?? parseRequest(activeTab.raw)).headers.map(([name, value], index) => {
-                      const sensitive = masked && SENSITIVE_HEADERS.has(name.toLowerCase())
-                      return (
-                        <tr key={`${index}-${name}`}>
-                          <td className="py-0.5 pr-1">
-                            <Input
-                              value={name}
-                              readOnly={masked}
-                              onChange={(event) => setHeader(index, 0, event.target.value)}
-                              className="h-7 font-mono text-[12px]"
-                            />
-                          </td>
-                          <td className="py-0.5 pr-1">
-                            <Input
-                              value={sensitive ? MASK_TEXT : value}
-                              readOnly={masked}
-                              onChange={(event) => setHeader(index, 1, event.target.value)}
-                              className="h-7 font-mono text-[12px]"
-                            />
-                          </td>
-                          <td className="py-0.5">
-                            <button
-                              type="button"
-                              aria-label={t('webapi.repeaterDeleteHeader')}
-                              title={t('webapi.repeaterDeleteHeader')}
-                              disabled={masked}
-                              onClick={() => removeHeader(index)}
-                              className="flex h-6 w-6 items-center justify-center rounded text-muted-foreground hover:bg-muted/40 hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 disabled:opacity-40"
-                            >
-                              <X className="h-3.5 w-3.5" />
-                            </button>
-                          </td>
-                        </tr>
-                      )
-                    })}
-                  </tbody>
-                </table>
-                <Button type="button" variant="ghost" size="xs" className="mt-1 text-muted-foreground" onClick={addHeader} disabled={masked}>
-                  <Plus className="h-3 w-3" />
-                  {t('webapi.repeaterAddHeader')}
-                </Button>
-              </div>
-              <div className="mt-3 flex min-h-0 flex-1 flex-col gap-1">
-                <span className="text-[11px] text-muted-foreground">{t('webapi.repeaterBody')}</span>
-                <Textarea
-                  value={(pretty ?? parseRequest(activeTab.raw)).body}
-                  readOnly={masked}
-                  onChange={(event) => patchPretty({ body: event.target.value })}
-                  onKeyDown={onSendKey}
-                  spellCheck={false}
-                  className="repeater-raw min-h-0 flex-1 resize-none"
-                />
-              </div>
+            <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
+              <p className="shrink-0 border-b border-border/40 bg-muted/20 px-3 py-1 text-[11px] text-muted-foreground">{t('webapi.repeaterPrettyNote')}</p>
+              <Textarea
+                value={masked ? maskRawText(prettyDraft) : prettyDraft}
+                readOnly={masked}
+                onChange={(event) => handlePrettyChange(event.target.value)}
+                onKeyDown={onSendKey}
+                spellCheck={false}
+                aria-label={t('webapi.repeaterRequest')}
+                placeholder={t('webapi.repeaterEmpty')}
+                className="repeater-raw min-h-0 flex-1 resize-none rounded-none border-0 bg-transparent px-3 py-2 focus-visible:ring-0"
+              />
             </div>
           )}
 
@@ -1021,17 +989,14 @@ export default function WebApiRepeaterPanel({ task }: Props) {
         <div className="repeater-divider" aria-hidden="true" />
 
         <section className="repeater-pane flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
-          <div className="flex shrink-0 flex-wrap items-center gap-2 border-b border-border/60 px-3 py-2">
+          <div className="flex h-9 shrink-0 items-center gap-2 border-b border-border/60 px-3">
             <span className="shrink-0 text-[12px] font-medium text-foreground">{t('webapi.repeaterResponse')}</span>
             {result?.status === 'completed' && result.http_status != null && (
-              <>
-                <span className={cn('font-mono text-[12px] font-semibold tabular-nums', httpStatusTone(result.http_status))}>{result.http_status}</span>
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{result.elapsed_ms} ms</span>
-                <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{result.response_bytes} B</span>
-              </>
+              <span className={cn('shrink-0 font-mono text-[12px] font-semibold tabular-nums', httpStatusTone(result.http_status))}>{result.http_status}</span>
             )}
-            {result?.destructive ? <span className="text-[12px] font-medium text-destructive">{t('webapi.repeaterDestructive')}</span> : null}
-            {result?.egress_proxy ? <span className="text-[12px] text-muted-foreground">{t('webapi.repeaterViaProxy', { name: result.egress_proxy.name })}</span> : null}
+            <div className="min-w-0 flex-1 overflow-hidden" title={responseMeta}>
+              {responseMeta ? <span className="block truncate text-[11px] text-muted-foreground">{responseMeta}</span> : null}
+            </div>
             {(result?.status === 'completed') && <ViewToggle value={responseView} options={responseViewOptions} onChange={setResponseView} label={t('webapi.repeaterResponse')} />}
           </div>
           {result?.tls_warning ? (
@@ -1058,36 +1023,45 @@ export default function WebApiRepeaterPanel({ task }: Props) {
             ) : responseView === 'hex' ? (
               <pre className="repeater-hex m-0 min-h-0 flex-1 overflow-auto p-3">{hexDump(responseBytes)}</pre>
             ) : (
-              <div className="flex min-h-0 flex-1 flex-col overflow-auto p-3">
-                {statusLine && <div className={cn('shrink-0 font-mono text-[12px] font-semibold', result.http_status != null ? httpStatusTone(result.http_status) : '')}>{statusLine}</div>}
-                <div className="mt-2 shrink-0 overflow-x-auto">
-                  <table className="w-full border-collapse text-[12px]">
-                    <tbody>
-                      {responseHeaders.map((header, index) => (
-                        <tr key={`${index}-${header.name}`}>
-                          <td className="w-[32%] border-b border-border/40 py-0.5 pr-2 align-top font-mono text-muted-foreground">{header.name}</td>
-                          <td className="break-all border-b border-border/40 py-0.5 font-mono">{header.value}</td>
-                        </tr>
-                      ))}
-                    </tbody>
-                  </table>
-                </div>
+              <div className="flex min-h-0 flex-1 flex-col overflow-hidden">
                 {isHtml && (
-                  <div className="mt-2 flex shrink-0 items-center gap-2">
+                  <div className="flex shrink-0 justify-end px-3 pt-2">
                     <Button type="button" variant="ghost" size="xs" className="text-muted-foreground" onClick={() => setRenderHtml((value) => !value)}>
                       {renderHtml ? t('webapi.repeaterStopRender') : t('webapi.repeaterRender')}
                     </Button>
                   </div>
                 )}
                 {renderHtml && isHtml ? (
-                  <iframe title={t('webapi.repeaterResponse')} sandbox="" srcDoc={responseBody} className="mt-2 min-h-[240px] w-full flex-1 rounded-md border border-border/60 bg-white" />
+                  <iframe title={t('webapi.repeaterResponse')} sandbox="" srcDoc={responseBody} className="m-3 min-h-[240px] w-auto flex-1 rounded-md border border-border/60 bg-white" />
                 ) : (
-                  <pre className="repeater-raw m-0 mt-2 shrink-0 whitespace-pre-wrap break-words text-[12px]">{prettyResponseBody}</pre>
+                  <div className="repeater-raw m-0 min-h-0 flex-1 overflow-auto px-3 py-2">
+                    <div className="whitespace-pre-wrap break-words">
+                      {statusLine && (
+                        <div>
+                          <span>HTTP/1.1 </span>
+                          <span className={result.http_status != null ? httpStatusTone(result.http_status) : undefined}>{result.http_status}</span>
+                          {result.reason_phrase ? <span> {result.reason_phrase}</span> : null}
+                        </div>
+                      )}
+                      {responseHeaders.map((header, index) => (
+                        <div key={`${index}-${header.name}`}>
+                          <span className="font-semibold text-muted-foreground">{header.name}</span>
+                          <span className="text-muted-foreground">: </span>
+                          <span>{header.value}</span>
+                        </div>
+                      ))}
+                      <div className="h-3" aria-hidden="true" />
+                      {prettyResponseLines.map((line, index) => (
+                        <div key={`body-${index}`}>{prettyBodyIsJson ? highlightJsonLine(line, `l${index}`) : (line || ' ')}</div>
+                      ))}
+                    </div>
+                  </div>
                 )}
               </div>
             )}
           </div>
         </section>
+        </div>
       </div>
 
       <Sheet open={decodeOpen} onOpenChange={setDecodeOpen}>

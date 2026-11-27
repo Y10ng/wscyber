@@ -1,4 +1,4 @@
-/* R-RP 工作区「重放」：标签栏 + 左右两栏（容器 ≥760）→ 上下堆叠。 */
+/* R-RP 工作区「重放」：顶部共享工具条 + 左右两栏（容器 ≥760）→ 上下堆叠。 */
 .repeater-root {
   container-type: inline-size;
 }
@@ -18,6 +18,15 @@
 }
 
 .repeater-body {
+  min-height: 0;
+}
+
+/* 共享工具条：两栏之上，高 44px（窄屏目标输入换到第二行时允许变高）。 */
+.repeater-toolbar {
+  min-height: 44px;
+}
+
+.repeater-panes {
   min-height: 0;
 }
 
@@ -54,7 +63,8 @@
   tab-size: 4;
 }
 
-.repeater-root pre.repeater-raw {
+.repeater-root pre.repeater-raw,
+.repeater-root div.repeater-raw {
   white-space: pre;
   overflow-wrap: normal;
   font-size: 12px;
@@ -71,7 +81,7 @@
 
 /* 容器宽度不足 760px：上下堆叠，各自固定高度并独立滚动。 */
 @container (max-width: 759px) {
-  .repeater-body {
+  .repeater-panes {
     flex-direction: column;
     overflow-y: auto;
   }
@@ -82,22 +92,26 @@
     align-self: auto;
   }
 
-  .repeater-body .repeater-pane {
+  .repeater-panes .repeater-pane {
     flex: none;
     height: min(320px, 46vh);
     min-height: 260px;
   }
-}
 
-/* 单栏约半屏宽时，目标输入独占一行，避免被其它工具压到不可见。 */
-@container (max-width: 700px) {
-  .repeater-request-toolbar .repeater-target-field {
+  /* 目标输入独占一行：发送与解码/遮蔽留在第一行。 */
+  .repeater-toolbar .repeater-target-field {
+    order: 3;
     flex-basis: 100%;
+  }
+
+  .repeater-toolbar .repeater-toolbar-tools {
+    order: 2;
+    margin-left: auto;
   }
 }
 
 @container (max-width: 639px) {
-  .repeater-body .repeater-pane {
+  .repeater-panes .repeater-pane {
     height: min(300px, 44vh);
     min-height: 240px;
   }

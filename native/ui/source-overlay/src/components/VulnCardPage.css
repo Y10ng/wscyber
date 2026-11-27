@@ -1,0 +1,19 @@
+/* 工作区内的漏洞详情：宽度由工作区卡片决定，按容器宽度而非视口断点排版。 */
+.vuln-card-embedded {
+  container-type: inline-size;
+}
+
+@container (min-width: 1100px) {
+  .vuln-card-embedded .vuln-card-main {
+    flex-direction: row;
+    align-items: flex-start;
+  }
+
+  .vuln-card-embedded .vuln-card-aside {
+    width: 320px;
+  }
+
+  .vuln-card-embedded .vuln-card-grid {
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+}

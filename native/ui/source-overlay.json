@@ -21,7 +21,7 @@
       "source_sha256": "6213828f615839613c74e222f2df5507b085daf1935e845898c292bb3d70a02a"
     },
     "src/App.tsx": {
-      "sha256": "1e51f27f447ba4d679651ce76ab34599db1714e1d7ec257aa5d5cc9fea2b4ce4",
+      "sha256": "2bdf66334b9453125cedb74344eac8e8dbcaaf85cd6fb7fe1cb7df7b482ef173",
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192"
     },
     "src/api.ts": {
@@ -92,8 +92,12 @@
       "sha256": "e9e572a51764de8d519478209cf49b2a3adb525725c2aa2f179a57bfca7e2ba8",
       "source_sha256": null
     },
+    "src/components/VulnCardPage.css": {
+      "sha256": "db753bcffde94fdbe27ca53061347c2ec43e04a5db2d5819927abf801a2d7c93",
+      "source_sha256": null
+    },
     "src/components/VulnCardPage.tsx": {
-      "sha256": "f5a8644dbf9468b703f8f411500d2ab72b3d15ea748e7e9a7228b5bdd2fa7f86",
+      "sha256": "a6b098c31c3cfc0bd576136ee286061a0974a9d55a6b8e39758af155971fccb5",
       "source_sha256": null
     },
     "src/components/VulnNotifyDialog.tsx": {
@@ -189,11 +193,11 @@
       "source_sha256": null
     },
     "src/components/WebApiRepeaterPanel.css": {
-      "sha256": "7135b02c488886954245aa4326a7fd7ac8851a4dffdcc861a33ad5da76e8f629",
+      "sha256": "3c4e06d611acda912c7f2b1072babf76d561441eeb15c089af9ce4b5fc7fc6f1",
       "source_sha256": null
     },
     "src/components/WebApiRepeaterPanel.tsx": {
-      "sha256": "f399cd2143e8a2e38385f245f71e7cd609db6bfb356a0e896bb535e266e93ca4",
+      "sha256": "bd6b757a7994063f090d48a365a7708ae651938c85a79e9ce9bdd2544233f137",
       "source_sha256": null
     },
     "src/components/WebApiReportBar.tsx": {
@@ -233,7 +237,7 @@
       "source_sha256": null
     },
     "src/components/WebApiTaskVulnsPanel.tsx": {
-      "sha256": "04bdc9877944d516cd8b2b39b7c97abf9edb3f2f90cba82f69d0db86193ea7b8",
+      "sha256": "90cab4351c81ff2ddd94c00130e288de847c90c3e9a87b6797d2ba8aa929c9e1",
       "source_sha256": null
     },
     "src/components/WebApiUsageDialog.tsx": {
@@ -297,7 +301,7 @@
       "source_sha256": "89b2538c2cde139efa811bb420fda520465add49d2d4f41a619f760610629452"
     },
     "src/i18n/locales/en/chat.ts": {
-      "sha256": "4d951fd2e9da0e50c025eeb0201f33d318659ce0cea4f0b5bc8cff7944498a98",
+      "sha256": "fd24592ff9ebcc77b154bc6c3bb49de0051966a83466a9d67ff32af31340ced1",
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b"
     },
     "src/i18n/locales/en/config.ts": {
@@ -313,7 +317,7 @@
       "source_sha256": "251e50a3df1b23ba5fd4437177b7d8f10fe2baae83a413596c15335e9dd89537"
     },
     "src/i18n/locales/zh/chat.ts": {
-      "sha256": "26efddb28823d9a21ba69309bc40a367d400f8f5bc0d635f7ef359e98ed7ef26",
+      "sha256": "ccf52413e014a392b07b7dd24e4f4c1ae1cb1961bb945b768347b8ef610a0e6b",
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d"
     },
     "src/i18n/locales/zh/config.ts": {

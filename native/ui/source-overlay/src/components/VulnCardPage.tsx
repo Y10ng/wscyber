@@ -38,6 +38,7 @@ import VulnNotifyDialog from './VulnNotifyDialog'
 import { DialogFooterRow, DialogHeaderRow } from './ui-dialog'
 import { downloadText } from '../lib/download'
 import type { RepeaterDraft } from '../lib/repeaterStore'
+import './VulnCardPage.css'
 
 interface VulnCardPageProps {
   vulnKey: string
@@ -56,6 +57,10 @@ interface VulnCardPageProps {
   /** 推送对话框“前往集成”（未配置时）。 */
   onOpenIntegrations: () => void
   onOpenMenu: () => void
+  /** page：全局漏洞页整页（默认）；embedded：任务工作区内详情，页面级顶栏由工作区详情头替代。 */
+  variant?: 'page' | 'embedded'
+  /** embedded 详情头展示用：卡片加载/刷新后回报编号与标题。 */
+  onCardLoaded?: (meta: { key: string; code: string; title: string }) => void
 }
 
 function pad(value: number): string {
@@ -171,18 +176,18 @@ function SectionTitle({ children, actions }: { children: ReactNode; actions?: Re
   )
 }
 
-function Skeleton() {
+function Skeleton({ embedded = false }: { embedded?: boolean }) {
   return (
     <div className="space-y-4">
       <div className="h-4 w-56 animate-pulse rounded bg-muted" />
       <div className="h-[104px] animate-pulse rounded-lg border border-border bg-card" />
-      <div className="flex flex-col items-start gap-5 min-[1024px]:flex-row">
+      <div className={cn('flex flex-col items-start gap-5', !embedded && 'min-[1024px]:flex-row')}>
         <div className="flex-1 space-y-4">
           {[150, 260, 150, 90].map((height, index) => (
             <div key={index} className="animate-pulse rounded-lg border border-border bg-card" style={{ height }} />
           ))}
         </div>
-        <div className="w-full space-y-3 min-[1024px]:w-[340px] min-[1440px]:w-[376px]">
+        <div className={cn('w-full space-y-3', !embedded && 'min-[1024px]:w-[340px] min-[1440px]:w-[376px]')}>
           {[220, 130, 220].map((height, index) => (
             <div key={index} className="animate-pulse rounded-lg border border-border bg-card" style={{ height }} />
           ))}
@@ -1043,8 +1048,10 @@ function LifecycleTimeline({ events }: { events: WebApiVulnCardEvent[] }) {
 
 export default function VulnCardPage({
   vulnKey, onBack, onSwitch, onOpenAssetVuln, onOpenTaskFinding, onOpenTaskEvidence, onOpenTaskEgress, onSendToRepeater, onOpenSession, onOpenIntegrations, onOpenMenu,
+  variant = 'page', onCardLoaded,
 }: VulnCardPageProps) {
   const { t } = useTranslation('chat')
+  const embedded = variant === 'embedded'
   const [card, setCard] = useState<WebApiVulnCard | null>(null)
   const [loading, setLoading] = useState(true)
   const [notFound, setNotFound] = useState(false)
@@ -1104,6 +1111,7 @@ export default function VulnCardPage({
       setCard(next)
       setNotFound(false)
       setError('')
+      onCardLoaded?.({ key: next.header.key, code: next.header.code, title: next.header.title_template })
     } catch (err) {
       if (current !== seq.current) return
       if ((err as { status?: number }).status === 404) {
@@ -1115,7 +1123,7 @@ export default function VulnCardPage({
     } finally {
       if (current === seq.current) setLoading(false)
     }
-  }, [vulnKey])
+  }, [vulnKey, onCardLoaded])
 
   useEffect(() => {
     setCard(null)
@@ -1439,17 +1447,19 @@ export default function VulnCardPage({
   const showDeadline = Boolean(card && (card.header.status === 'fixed' || card.header.due_effective || card.header.overdue))
 
   return (
-    <div ref={scrollRef} className="flex min-h-0 flex-1 flex-col overflow-auto px-4 py-5 sm:px-6">
-      <div className="mx-auto w-full max-w-[1600px] space-y-4">
+    <div ref={scrollRef} className={cn('flex min-h-0 flex-1 flex-col overflow-auto', embedded ? 'p-4' : 'px-4 py-5 sm:px-6')}>
+      <div className={cn('w-full space-y-4', embedded ? 'vuln-card-embedded' : 'mx-auto max-w-[1600px]')}>
         {loading ? (
           <>
-            <div className="flex items-center gap-2">
-              <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-muted-foreground" onClick={onBack}>
-                <ChevronLeft className="h-3.5 w-3.5" />
-                {t('vulnCard.back')}
-              </Button>
-            </div>
-            <Skeleton />
+            {!embedded && (
+              <div className="flex items-center gap-2">
+                <Button type="button" variant="ghost" size="sm" className="h-7 gap-1 px-1.5 text-muted-foreground" onClick={onBack}>
+                  <ChevronLeft className="h-3.5 w-3.5" />
+                  {t('vulnCard.back')}
+                </Button>
+              </div>
+            )}
+            <Skeleton embedded={embedded} />
           </>
         ) : notFound ? (
           <div className="flex min-h-[320px] flex-col items-center justify-center gap-3">
@@ -1468,7 +1478,8 @@ export default function VulnCardPage({
           </div>
         ) : (
           <>
-            {/* 顶部导航条 */}
+            {/* 顶部导航条（embedded 时由工作区详情头替代） */}
+            {!embedded && (
             <div className="flex flex-wrap items-center justify-between gap-2 text-[12px]">
               <div className="flex min-w-0 items-center gap-2 text-muted-foreground">
                 <Button
@@ -1523,6 +1534,7 @@ export default function VulnCardPage({
                 </Button>
               </div>
             </div>
+            )}
 
             {/* 操作失败错误条 */}
             {actionError && (
@@ -1575,6 +1587,7 @@ export default function VulnCardPage({
                           : card.header.severity_source === 'ai' ? t('webapi.severitySourceAI') : t('webapi.unrated')}
                       </span>
                     )}
+                    {!embedded && (
                     <h1 className="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-tight text-foreground sm:text-[17px]">
                       {card.header.title_template.split(' · ').map((segment, index) => (
                         <span key={`${segment}-${index}`}>
@@ -1583,6 +1596,7 @@ export default function VulnCardPage({
                         </span>
                       ))}
                     </h1>
+                    )}
                   </div>
                   <div className="flex flex-wrap items-center gap-x-2 gap-y-1 text-[12px] text-muted-foreground">
                     <StatusBadge status={card.header.status} />
@@ -1598,8 +1612,12 @@ export default function VulnCardPage({
                         <span>·</span>
                       </>
                     ) : null}
-                    <span className="font-mono">{card.header.code}</span>
-                    <span>·</span>
+                    {!embedded && (
+                      <>
+                        <span className="font-mono">{card.header.code}</span>
+                        <span>·</span>
+                      </>
+                    )}
                     <span>{t('vulnCard.firstSeen', { time: formatFull(card.header.first_seen_at) })}</span>
                   </div>
                 </div>
@@ -1734,7 +1752,7 @@ export default function VulnCardPage({
             </Card>
 
             {/* 主栏 + 右栏 */}
-            <div className="flex w-full flex-col items-stretch gap-5 min-[1024px]:flex-row min-[1024px]:items-start">
+            <div className={cn('vuln-card-main flex w-full flex-col items-stretch gap-5', !embedded && 'min-[1024px]:flex-row min-[1024px]:items-start')}>
               <div className={cn('w-full min-w-0 flex-1 space-y-4', card.header.disposition === 'false_positive' && 'opacity-[.68]')}>
                 {repro ? (
                   <>
@@ -1828,7 +1846,7 @@ export default function VulnCardPage({
 
                     {repro.contrast ? <ContrastSection repro={repro} masked={masked} /> : null}
 
-                    <div className="grid grid-cols-1 gap-4 min-[1024px]:grid-cols-2">
+                    <div className={cn('vuln-card-grid grid grid-cols-1 gap-4', !embedded && 'min-[1024px]:grid-cols-2')}>
                       <Card className="space-y-2.5">
                         <SectionTitle>
                           <span className="inline-flex items-center gap-1.5"><Wrench className="h-3.5 w-3.5 text-blue-600" />{t('vulnCard.remediation')}</span>
@@ -1969,7 +1987,7 @@ export default function VulnCardPage({
                 />
               </div>
 
-              <aside className="w-full shrink-0 space-y-3.5 min-[1024px]:sticky min-[1024px]:top-4 min-[1024px]:w-[340px] min-[1440px]:w-[376px]">
+              <aside className={cn('vuln-card-aside w-full shrink-0 space-y-3.5', !embedded && 'min-[1024px]:sticky min-[1024px]:top-4 min-[1024px]:w-[340px] min-[1440px]:w-[376px]')}>
                 <Card className="space-y-3">
                   <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.triageTitle')}</h3>
                   <VulnTriageForm
