@@ -265,6 +265,9 @@ type AssetVuln struct {
 	Triage *TriageView `json:"triage"`
 	// SuggestedSeverity 是成员中最新一条带建议等级的 supported 验证给出的 AI 建议等级（K1）；无为 ""。不写处置。
 	SuggestedSeverity string `json:"suggested_severity"`
+	// SeverityEffective/SeveritySource：生效等级与来源（human|ai|none），由 HTTP 层按处置填入（R-AV）。
+	SeverityEffective string `json:"severity_effective"`
+	SeveritySource    string `json:"severity_source"`
 
 	// 内部：排序时间、复测代表（最新决定性“存在”事件所属候选）与第一条“存在”事件时间（SLA 起算）。
 	sortAt         time.Time

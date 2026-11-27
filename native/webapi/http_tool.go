@@ -64,7 +64,7 @@ func (c *Capability) ToolExtension() extension.Extension {
 			if err := extension.Add[coretool.Tool](scope, &authzCompareTool{store: c.store, secrets: c.secrets}); err != nil {
 				return err
 			}
-			if err := extension.Add[coretool.Tool](scope, &findingTool{store: c.store}); err != nil {
+			if err := extension.Add[coretool.Tool](scope, &findingTool{store: c.store, onSaved: func(context.Context, string) { c.kickAutoVerify() }}); err != nil {
 				return err
 			}
 			if err := extension.Add[coretool.Tool](scope, &verificationTool{store: c.store}); err != nil {
@@ -103,6 +103,8 @@ func (c *Capability) ToolExtension() extension.Extension {
 				return err
 			}
 			subscriptions = append(subscriptions, explore)
+			// 研究轮结束/Goal 结束（任何 stop_reason）与验证会话结束：非阻塞唤醒候选自动验证队列（R-AV）。
+			subscriptions = append(subscriptions, agenthooks.RunEnd.On(registry, "wscyber-webapi-autoverify", c.autoVerifyRunEnd))
 			return nil
 		},
 		CloseFunc: func(ctx context.Context) error {

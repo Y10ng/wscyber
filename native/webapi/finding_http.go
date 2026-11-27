@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"context"
 	"encoding/base64"
 	"fmt"
 	"net/http"
@@ -89,7 +90,21 @@ func (c *Capability) handleFindingCurrent(w http.ResponseWriter, r *http.Request
 		writeJSON(w, 404, map[string]string{"error": "任务内候选不存在"})
 		return
 	}
+	c.decorateFindingDetail(r.Context(), taskID, detail)
 	writeJSON(w, 200, detail)
+}
+
+// decorateFindingDetail 给候选视图补生效等级与自动验证状态；读失败保留空值，不影响候选本体。
+func (c *Capability) decorateFindingDetail(ctx context.Context, taskID string, detail *FindingDetail) {
+	if detail == nil {
+		return
+	}
+	if effective, source, err := c.findingEffectiveSeverity(ctx, taskID, detail.FindingID); err == nil {
+		detail.SeverityEffective, detail.SeveritySource = effective, source
+	}
+	if state, err := c.findingAutoVerifyView(ctx, taskID, detail); err == nil {
+		detail.AutoVerify = state
+	}
 }
 
 func (c *Capability) handleFindingHistory(w http.ResponseWriter, r *http.Request) {

@@ -40,8 +40,11 @@ type GlobalVuln struct {
 	MemberCount     int             `json:"member_count"`
 	TaskCount       int             `json:"task_count"`
 	Triage          *TriageView     `json:"triage"`
-	// SuggestedSeverity：AI 建议等级（K1，同 AssetVuln）；无为 ""。
+	// SuggestedSeverity：AI 建议等级（K1，同 AssetVuln）；无为 ""。保留兼容旧前端。
 	SuggestedSeverity string `json:"suggested_severity"`
+	// SeverityEffective/SeveritySource：生效等级（人工处置 > AI 建议 > 未定级），由 triage 视图填入。
+	SeverityEffective string `json:"severity_effective"`
+	SeveritySource    string `json:"severity_source"`
 
 	sortAt time.Time
 	// assetID/firstConfirmed 供处置视图计算（firstConfirmed 为条目第一条“存在”事件时间）。
@@ -65,6 +68,7 @@ func globalVulnFrom(view *AssetVuln, kind string, asset *TaskAssetRef, events ma
 	if len(view.Members) > 0 {
 		item.TaskID = view.Members[0].TaskID // 成员按候选创建时间倒序：最新成员任务
 	}
+	item.SeverityEffective, item.SeveritySource = effectiveSeverity("", view.SuggestedSeverity)
 	for _, member := range view.Members {
 		item.findingTasks[member.FindingID] = member.TaskID
 		item.events = append(item.events, events[member.FindingID]...)
@@ -206,6 +210,16 @@ func (s *taskStore) standaloneEvents(ctx context.Context) (map[string][]vulnEven
 	return out, nil
 }
 
+// vulnHasTaskMember：条目是否有成员来自该任务。
+func vulnHasTaskMember(item *GlobalVuln, taskID string) bool {
+	for _, member := range item.members {
+		if member.TaskID == taskID {
+			return true
+		}
+	}
+	return false
+}
+
 // sortGlobalVulns 同 C3：new, present, pending, unconfirmed, fixed；同状态按 last_event 时间（无事件用最新成员创建时间）倒序。
 func sortGlobalVulns(items []*GlobalVuln) {
 	sort.SliceStable(items, func(i, j int) bool {
@@ -260,7 +274,7 @@ func parseTriageFilter(raw, name string, known map[string]bool, allowed string) 
 	return values, nil
 }
 
-// handleGlobalVulns: GET /api/webapi/vulns?status=&severity=&disposition=&overdue=&asset_id=&q=&limit=&cursor=
+// handleGlobalVulns: GET /api/webapi/vulns?status=&severity=&disposition=&overdue=&asset_id=&task_id=&q=&limit=&cursor=
 func (c *Capability) handleGlobalVulns(w http.ResponseWriter, r *http.Request) {
 	limit, needle, assetID, err := listParams(r)
 	if err != nil {
@@ -283,6 +297,11 @@ func (c *Capability) handleGlobalVulns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusBadRequest, err.Error())
 		return
 	}
+	taskID := strings.TrimSpace(query.Get("task_id"))
+	if taskID != "" && validPathID(taskID) != nil {
+		writeError(w, http.StatusBadRequest, "task_id 非法")
+		return
+	}
 	overdueOnly := false
 	switch query.Get("overdue") {
 	case "", "0":
@@ -302,13 +321,24 @@ func (c *Capability) handleGlobalVulns(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "读取漏洞列表失败")
 		return
 	}
+	if taskID != "" {
+		// task_id 精确过滤：只保留本任务是成员的条目（与 asset_id/q 交集；不传行为不变）。
+		filtered := all[:0]
+		for _, item := range all {
+			if vulnHasTaskMember(item, taskID) {
+				filtered = append(filtered, item)
+			}
+		}
+		all = filtered
+	}
 	triage, err := c.loadTriageContext(r.Context())
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取漏洞处置失败")
 		return
 	}
 	for _, item := range all {
-		item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed)
+		item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed, item.SuggestedSeverity)
+		item.SeverityEffective, item.SeveritySource = item.Triage.SeverityEffective, item.Triage.SeveritySource
 	}
 	sortGlobalVulns(all)
 	counts := newVulnCounts()
@@ -322,7 +352,7 @@ func (c *Capability) handleGlobalVulns(w http.ResponseWriter, r *http.Request) {
 		counts[item.Status]++
 		// by_severity 与 overdue 只计“待修复”（new/present 且处置 open/fixing）条目。
 		if triageOpen(item.Status, item.Triage.Disposition) {
-			bySeverity[severityBucket(item.Triage.Severity)]++
+			bySeverity[severityBucket(item.Triage.SeverityEffective)]++
 			if item.Triage.Overdue {
 				overdueCount++
 			}
@@ -330,7 +360,7 @@ func (c *Capability) handleGlobalVulns(w http.ResponseWriter, r *http.Request) {
 		if status != "" && item.Status != status {
 			continue
 		}
-		if severities != nil && !severities[severityBucket(item.Triage.Severity)] {
+		if severities != nil && !severities[severityBucket(item.Triage.SeverityEffective)] {
 			continue
 		}
 		if dispositions != nil && !dispositions[item.Triage.Disposition] {

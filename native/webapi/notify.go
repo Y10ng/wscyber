@@ -593,10 +593,15 @@ func (c *Capability) buildNotifyMessage(ctx context.Context, item notificationMo
 	if fields.Title == "" {
 		fields.Title = source.Content.Title
 	}
-	if triage != nil && triage.Severity != "" {
-		fields.Severity = severityLabels[triage.Severity]
-	} else if suggested := result.Payload.SuggestedSeverity; triageSeveritySet[suggested] {
-		fields.Severity = "AI 建议·" + severityLabels[suggested]
+	human := ""
+	if triage != nil {
+		human = triage.Severity
+	}
+	if effective, source := effectiveSeverity(human, result.Payload.SuggestedSeverity); effective != "" {
+		fields.Severity = severityLabels[effective]
+		if source == SeveritySourceAI {
+			fields.Severity = "AI 建议·" + fields.Severity
+		}
 	}
 	stepTexts := []string{}
 	for _, step := range source.Content.Steps {

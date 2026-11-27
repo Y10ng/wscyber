@@ -354,6 +354,20 @@ func (c *Capability) auditTaskPolicy(ctx context.Context, taskID string, from, t
 		Detail:  map[string]any{"from": policyDetail(from.Scope, from.Approval), "to": policyDetail(to.Scope, to.Approval)}})
 }
 
+// auditTaskAutoVerify 登记任务级自动验证开关变化（detail {from,to}）。
+func (c *Capability) auditTaskAutoVerify(ctx context.Context, taskID string, from, to bool) {
+	label := func(value bool) string {
+		if value {
+			return "开"
+		}
+		return "关"
+	}
+	assetID, _ := c.store.taskAssetID(ctx, taskID)
+	c.audit(ctx, auditEntry{Actor: auditActorUser, Action: "task.autoverify", TargetKind: "task", TargetID: taskID, TaskID: taskID, AssetID: assetID,
+		Summary: "修改研究结束后自动验证候选：" + label(from) + " → " + label(to),
+		Detail:  map[string]any{"from": from, "to": to}})
+}
+
 // auditSessionStart 登记新建验证/复测会话（kind = verification | retest）。
 func (c *Capability) auditSessionStart(ctx context.Context, kind, taskID, findingID, targetID, sessionID string) {
 	number := c.findingNumberOf(ctx, findingID)

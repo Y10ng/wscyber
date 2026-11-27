@@ -90,6 +90,9 @@ func (c *Capability) verificationDetailResponse(w http.ResponseWriter, r *http.R
 		writeJSON(w, 404, map[string]string{"error": "独立验证不存在"})
 		return
 	}
+	if detail.Source != nil {
+		c.decorateFindingDetail(r.Context(), model.TaskID, detail.Source)
+	}
 	writeJSON(w, 200, detail)
 }
 

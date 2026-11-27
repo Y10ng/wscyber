@@ -40,7 +40,11 @@ type findingToolArguments struct {
 	Content          findingContent `json:"content" jsonschema:"required"`
 }
 
-type findingTool struct{ store *taskStore }
+// findingTool：onSaved 在候选保存/更新成功后唤醒自动验证队列（研究空闲时由队列自行判定，失败不影响保存）。
+type findingTool struct {
+	store   *taskStore
+	onSaved func(ctx context.Context, taskID string)
+}
 
 func (*findingTool) Name() string { return "webapi_finding" }
 func (*findingTool) Description() string {
@@ -198,6 +202,9 @@ func (t *findingTool) Execute(ctx context.Context, arguments string) (*aop.ToolR
 	detail, err := t.store.saveFinding(ctx, inv, task.ID, args, canonical)
 	if err != nil {
 		return coretool.ErrorResult(publicFindingError(err)), nil
+	}
+	if t.onSaved != nil {
+		t.onSaved(ctx, task.ID)
 	}
 	result := map[string]any{
 		"finding_id": detail.FindingID, "number": detail.Number, "status": detail.Status,

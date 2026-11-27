@@ -26,15 +26,17 @@
 
 - `owner_effective` = `owner`，为空时取条目所属资产的负责人（`webapi_assets.owner`）；无资产为空串。
 - `first_confirmed_at`（内部，不输出）= 条目全部成员第一条“存在”事件（验证 `supported` / 复测 `reproducible`）的结果保存时间。
-- `due_effective` = `due_date`（非空时）；否则 严重度有 SLA 且有 `first_confirmed_at` 时 = 该时间的 **Hub 本地日** + SLA 天数（`YYYY-MM-DD`）；否则 `null`。
+- `severity_effective` / `severity_source`（R-AV）= 生效等级与来源：人工 `severity` 非空 → 用它/`human`；否则该条目最新可用验证的 `suggested_severity` → 用它/`ai`；都没有 → 空串/`none`。见 `VERIFICATION.md`「生效等级」。
+- `due_effective` = `due_date`（非空时）；否则**生效等级**有 SLA 且有 `first_confirmed_at` 时 = 该时间的 **Hub 本地日** + SLA 天数（`YYYY-MM-DD`）；否则 `null`（R-AV 起 AI 等级同样触发默认期限）。
 - `overdue` = 派生状态 ∈ {new, present} 且 处置 ∈ {open, fixing} 且 今天（Hub 本地日）> `due_effective`。期限当天不算逾期；已修复/待验证/未确认、接受风险、误报都不算逾期。
 - “待修复” = 派生状态 ∈ {new, present} 且 处置 ∈ {open, fixing}（计数用）。
 
-Triage View：`{vuln_key, severity, disposition, owner, owner_effective, due_date, due_effective|null, overdue, note, updated_at|null}`（无记录时 `updated_at` 为 null）。
+Triage View：`{vuln_key, severity, severity_effective, severity_source, disposition, owner, owner_effective, due_date, due_effective|null, overdue, note, updated_at|null}`（无记录时 `updated_at` 为 null；`severity` 仍只是人工值）。
 
 ## API（原生鉴权内 `/api/webapi`；错误体 `{error}`；未知字段 400）
 
 - `PUT /vulns/{key}/triage` `{severity?, disposition?, owner?, due_date?, note?}` → 200 Triage View。
+  - `severity` 传 `""` = 清除人工等级，生效等级回落到该条目最新可用验证的 AI 建议（若也无则为未定级）；传值 = 人工覆盖。审计 `vuln.triage` 的 `changes` 另带 `severity_effective`/`severity_source` 的前后值。
   - 部分更新：省略的字段保持原值。取值非法 400；请求体必须是一个 JSON 对象（空体 400）；`key` 不符合路径 id 规则 400。
   - `key` 路径段支持 URL 编码（`finding%3A<id>` 与 `finding:<id>` 等价）。
   - 404：不存在的条目；已移空的条目；`finding:<id>` 的候选不存在或其任务已关联资产（此时它的键是资产条目 `vid`）。资产条目找不到时先按资产锁同步全部资产（含归档）的漏洞库再找一次，故未访问过漏洞库的条目也能设置。归档资产的条目可以设置（`/assets/{id}/vulns` 仍展示）。
@@ -44,7 +46,7 @@ Triage View：`{vuln_key, severity, disposition, owner, owner_effective, due_dat
 
 ## 扩展的现有输出（只加字段）
 
-- `GET /vulns`：每项加 `triage`（Triage View）。新参数 `severity=`（逗号分隔多值，`critical|high|medium|low|info|none`，`none` = 未定级）、`disposition=`（逗号分隔多值）、`overdue=1`（`0`/空 = 不过滤；其他值 400）；与 `status`、`q`、`asset_id` 取交集。`counts` 增 `overdue`（逾期条目数）与 `by_severity:{critical,high,medium,low,info,none}`（只计“待修复”条目）；与原 counts 一样受 `q`/`asset_id` 影响、不受 `status`/`severity`/`disposition`/`overdue` 影响。默认排序不变。
+- `GET /vulns`：每项加 `triage`（Triage View）与 `severity_effective`/`severity_source`（`suggested_severity` 保留）；新参数 `task_id=`（精确过滤本任务是成员的条目，与 `asset_id`/`q` 交集；不传行为不变）。`severity=`（逗号分隔多值，`critical|high|medium|low|info|none`，`none` = 未定级）、`disposition=`（逗号分隔多值）、`overdue=1`（`0`/空 = 不过滤；其他值 400）；与 `status`、`q`、`asset_id` 取交集。`counts` 增 `overdue`（逾期条目数）与 `by_severity:{critical,high,medium,low,info,none}`（只计“待修复”条目，按**生效等级**；`none`＝人工与 AI 都没有）；与原 counts 一样受 `q`/`asset_id` 影响、不受 `status`/`severity`/`disposition`/`overdue` 影响。默认排序不变。
 - `GET /assets/{id}/vulns`、`GET /assets/{id}/vulns/{vid}`，以及返回条目 View 的 `PUT …/vulns/{vid}`、`PUT …/members/{finding_id}`、`POST …/merge`：每个条目加 `triage`。资产漏洞列表的 `counts` 不变。
 - `GET /overview`：`vulns` 增 `open_by_severity:{critical,high,medium,low,info,none}`（待修复条目）与 `overdue`（逾期条目数），范围同 `vulns.counts`（未归档资产 + 无资产候选）。
 
@@ -58,7 +60,7 @@ Triage View：`{vuln_key, severity, disposition, owner, owner_effective, due_dat
 - 企业微信推送（`NOTIFY.md`）：登记时去重键（即本键）的处置为 `false_positive` → 不登记（new 与 regression 都不登记）；`risk_accepted` 照常登记、照常推 regression。markdown 标题行在类别后加等级：`**【新确认漏洞】【高危】<标题>**`（严重/高危/中危/低危/信息；未定级不加），取**发送时**的严重度。
 - 计划后续复测（C2b，`ASSETS.md`）：规划时处置为 `false_positive` 的条目不复测；`risk_accepted`、`fixing` 照常复测。自动验证（auto_verify）不受处置影响。
 - 审计（`AUDIT.md` 的表与 helper）：
-  - `vuln.triage`（user）：target `vuln`/`<key>`，`asset_id` 为条目资产；detail `{vuln_key, title, changes:{字段:{from,to}}（severity/disposition/owner/due_date 中变化的）, note_changed}`——备注正文不入审计。summary 如“修改漏洞处置「订单越权」：严重度 未定级 → 高危；备注已修改”。
+  - `vuln.triage`（user）：target `vuln`/`<key>`，`asset_id` 为条目资产；detail `{vuln_key, title, changes:{字段:{from,to}}（severity/disposition/owner/due_date 中变化的；严重度变化时另带 `severity_effective`/`severity_source` 的前后值）, note_changed}`——备注正文不入审计。summary 如“修改漏洞处置「订单越权」：严重度 未定级 → 高危；备注已修改”。
   - `vuln.sla`（user）：target `vuln_sla`/`default`；detail `{from, to}`（四个天数）；summary 如“修改修复期限 SLA：高危 7 → 5 天”。
 
 ## 旧库

@@ -81,7 +81,7 @@ func (c *Capability) assetOverdueCounts(ctx context.Context, assets []*Asset) (m
 	for id, model := range models {
 		// new 与 present 在 vulnTodo 中完全等价；无需为最新任务额外查询。
 		view := buildAssetVuln(model, members[id], events, "")
-		item := triage.view(id, model.AssetID, view.Status, view.firstConfirmed)
+		item := triage.view(id, model.AssetID, view.Status, view.firstConfirmed, view.SuggestedSeverity)
 		if _, _, overdue := vulnTodo(view.Status, item); overdue {
 			counts[model.AssetID]++
 		}

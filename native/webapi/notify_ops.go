@@ -404,7 +404,7 @@ func (c *Capability) weeklyDigestPayload(ctx context.Context, slot time.Time) (*
 				total.Fixed++
 			}
 		})
-		item := triage.view(vuln.ID, vuln.assetID, vuln.Status, vuln.firstConfirmed)
+		item := triage.view(vuln.ID, vuln.assetID, vuln.Status, vuln.firstConfirmed, vuln.SuggestedSeverity)
 		if _, unrated, overdue := vulnTodo(vuln.Status, item); unrated || overdue {
 			if unrated {
 				row.Stat.Unrated++

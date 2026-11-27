@@ -24,6 +24,11 @@ const (
 	SeverityInfo     = "info"
 	severityNone     = "none" // 过滤与计数里的“未定级”
 
+	// 生效等级的来源：人工处置 > 最新可用验证的 AI 建议 > 未定级。
+	SeveritySourceHuman = "human"
+	SeveritySourceAI    = "ai"
+	SeveritySourceNone  = "none"
+
 	DispositionOpen          = "open"
 	DispositionFixing        = "fixing"
 	DispositionRiskAccepted  = "risk_accepted"
@@ -105,16 +110,20 @@ func (s VulnSLA) values() map[string]any {
 
 // TriageView 是条目的处置视图（PUT 响应与列表项 triage 字段）。
 type TriageView struct {
-	VulnKey        string  `json:"vuln_key"`
-	Severity       string  `json:"severity"`
-	Disposition    string  `json:"disposition"`
-	Owner          string  `json:"owner"`
-	OwnerEffective string  `json:"owner_effective"`
-	DueDate        string  `json:"due_date"`
-	DueEffective   *string `json:"due_effective"`
-	Overdue        bool    `json:"overdue"`
-	Note           string  `json:"note"`
-	UpdatedAt      *string `json:"updated_at"`
+	VulnKey string `json:"vuln_key"`
+	// Severity 是人工处置保存的严重度（空串＝未定级）；SeverityEffective/SeveritySource 是生效等级与来源
+	// （human：人工；ai：该条目最新可用验证的 suggested_severity；none：两者皆无）。见 native/TRIAGE.md。
+	Severity          string  `json:"severity"`
+	SeverityEffective string  `json:"severity_effective"`
+	SeveritySource    string  `json:"severity_source"`
+	Disposition       string  `json:"disposition"`
+	Owner             string  `json:"owner"`
+	OwnerEffective    string  `json:"owner_effective"`
+	DueDate           string  `json:"due_date"`
+	DueEffective      *string `json:"due_effective"`
+	Overdue           bool    `json:"overdue"`
+	Note              string  `json:"note"`
+	UpdatedAt         *string `json:"updated_at"`
 }
 
 // ---- 存储 ----
@@ -223,19 +232,33 @@ func (c *Capability) loadTriageContext(ctx context.Context) (*triageContext, err
 	return &triageContext{records: records, sla: sla, owners: owners, loc: loc, today: c.scheduleClock().In(loc).Format(triageDateLayout)}, nil
 }
 
-// view 计算条目处置视图：firstConfirmed 为条目第一条“存在”事件时间（无为零值）。
-func (t *triageContext) view(key, assetID, status string, firstConfirmed time.Time) *TriageView {
+// effectiveSeverity 是生效等级的唯一计算点：人工处置非空优先，否则取该漏洞最新可用验证的
+// suggested_severity（AI 建议），都没有为未定级。列表/筛选/计数/总览/推送标题/卡片与候选视图共用。
+func effectiveSeverity(human, suggested string) (string, string) {
+	if human != "" {
+		return human, SeveritySourceHuman
+	}
+	if suggested != "" {
+		return suggested, SeveritySourceAI
+	}
+	return "", SeveritySourceNone
+}
+
+// view 计算条目处置视图：firstConfirmed 为条目第一条“存在”事件时间（无为零值），
+// suggested 为该条目最新可用验证的 AI 建议等级（无为空串）。
+func (t *triageContext) view(key, assetID, status string, firstConfirmed time.Time, suggested string) *TriageView {
 	view := &TriageView{VulnKey: key, Disposition: DispositionOpen}
 	if record, ok := t.records[key]; ok {
 		at := record.UpdatedAt
 		view.Severity, view.Disposition, view.Owner, view.DueDate, view.Note, view.UpdatedAt = record.Severity, record.Disposition, record.Owner, record.DueDate, record.Note, &at
 	}
+	view.SeverityEffective, view.SeveritySource = effectiveSeverity(view.Severity, suggested)
 	view.OwnerEffective = view.Owner
 	if view.OwnerEffective == "" {
 		view.OwnerEffective = t.owners[assetID]
 	}
 	due := view.DueDate
-	if days, ok := t.sla.days(view.Severity); due == "" && ok && !firstConfirmed.IsZero() {
+	if days, ok := t.sla.days(view.SeverityEffective); due == "" && ok && !firstConfirmed.IsZero() {
 		local := firstConfirmed.In(t.loc)
 		due = time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, t.loc).Format(triageDateLayout)
 	}
@@ -269,7 +292,8 @@ func (c *Capability) attachAssetTriage(ctx context.Context, assetID string, view
 		return err
 	}
 	for _, view := range views {
-		view.Triage = triage.view(view.ID, assetID, view.Status, view.firstConfirmed)
+		view.Triage = triage.view(view.ID, assetID, view.Status, view.firstConfirmed, view.SuggestedSeverity)
+		view.SeverityEffective, view.SeveritySource = view.Triage.SeverityEffective, view.Triage.SeveritySource
 	}
 	return nil
 }
@@ -279,6 +303,8 @@ func (c *Capability) attachAssetTriage(ctx context.Context, assetID string, view
 type triageTarget struct {
 	assetID, title, status string
 	firstConfirmed         time.Time
+	// suggested 是该条目最新可用验证的 AI 建议等级（审计与响应计算生效等级用）。
+	suggested string
 }
 
 // resolveVulnKey 找到全局漏洞条目：finding:<id> 须是未关联资产任务的候选；否则为非空资产条目（含归档资产）。
@@ -291,7 +317,7 @@ func (c *Capability) resolveVulnKey(ctx context.Context, key string) (*triageTar
 		}
 		for _, item := range items {
 			if item.ID == "finding:"+findingID {
-				return &triageTarget{title: item.Title, status: item.Status, firstConfirmed: item.firstConfirmed}, func() {}, nil
+				return &triageTarget{title: item.Title, status: item.Status, firstConfirmed: item.firstConfirmed, suggested: item.SuggestedSeverity}, func() {}, nil
 			}
 		}
 		return nil, nil, errTriageNotFound
@@ -322,7 +348,7 @@ func (c *Capability) resolveVulnKey(ctx context.Context, key string) (*triageTar
 		}
 		return nil, nil, err
 	}
-	return &triageTarget{assetID: vuln.AssetID, title: view.Title, status: view.Status, firstConfirmed: view.firstConfirmed}, unlock, nil
+	return &triageTarget{assetID: vuln.AssetID, title: view.Title, status: view.Status, firstConfirmed: view.firstConfirmed, suggested: view.SuggestedSeverity}, unlock, nil
 }
 
 // syncAllAssetVulns 按资产加锁同步全部资产（含归档）的漏洞库。
@@ -464,7 +490,7 @@ func (c *Capability) handleVulnTriagePut(w http.ResponseWriter, r *http.Request)
 		writeError(w, http.StatusInternalServerError, "读取漏洞处置失败")
 		return
 	}
-	writeJSON(w, http.StatusOK, triage.view(key, target.assetID, target.status, target.firstConfirmed))
+	writeJSON(w, http.StatusOK, triage.view(key, target.assetID, target.status, target.firstConfirmed, target.suggested))
 }
 
 func (c *Capability) handleVulnSLAGet(w http.ResponseWriter, r *http.Request) {
@@ -541,7 +567,23 @@ func triageValueLabel(field, value string) string {
 	return value
 }
 
+// severityEffectiveLabel 是审计/摘要里的生效等级文案：未定级，或“高危（人工）/高危（AI 初判）”。
+func severityEffectiveLabel(severity, source string) string {
+	if severity == "" {
+		return "未定级"
+	}
+	label := severityLabels[severity]
+	switch source {
+	case SeveritySourceHuman:
+		return label + "（人工）"
+	case SeveritySourceAI:
+		return label + "（AI 初判）"
+	}
+	return label
+}
+
 // auditVulnTriage：detail 为变化字段前后值；备注只记是否修改（note_changed），不记正文。
+// 严重度变化时另记生效等级与来源变化（人工覆盖、传空串回落 AI）。
 func (c *Capability) auditVulnTriage(ctx context.Context, key string, target *triageTarget, before, after vulnTriageModel) {
 	from, to := triageValues(before), triageValues(after)
 	changes := map[string]any{}
@@ -551,6 +593,13 @@ func (c *Capability) auditVulnTriage(ctx context.Context, key string, target *tr
 			changes[field.key] = map[string]string{"from": from[field.key], "to": to[field.key]}
 			parts = append(parts, field.label+" "+triageValueLabel(field.key, from[field.key])+" → "+triageValueLabel(field.key, to[field.key]))
 		}
+	}
+	beforeEffective, beforeSource := effectiveSeverity(before.Severity, target.suggested)
+	afterEffective, afterSource := effectiveSeverity(after.Severity, target.suggested)
+	if beforeEffective != afterEffective || beforeSource != afterSource {
+		changes["severity_effective"] = map[string]string{"from": beforeEffective, "to": afterEffective}
+		changes["severity_source"] = map[string]string{"from": beforeSource, "to": afterSource}
+		parts = append(parts, "生效等级 "+severityEffectiveLabel(beforeEffective, beforeSource)+" → "+severityEffectiveLabel(afterEffective, afterSource))
 	}
 	noteChanged := before.Note != after.Note
 	if noteChanged {

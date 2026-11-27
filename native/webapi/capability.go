@@ -48,6 +48,8 @@ type Task struct {
 	// EgressProxy / EgressEffective 只在接口响应中附带（PX1）：任务自身的出口设置与按 任务→资产→全局 解析的生效值。
 	EgressProxy     *EgressSetting   `json:"egress_proxy,omitempty"`
 	EgressEffective *EgressEffective `json:"egress_effective,omitempty"`
+	// AutoVerify 是任务级自动验证开关（R-AV，无记录默认开），只在接口响应中附带。
+	AutoVerify bool `json:"auto_verify"`
 }
 
 // taskAuthorization 是规范保存的授权部分（已规范化 origins）。
@@ -352,6 +354,8 @@ type Capability struct {
 	evalClaims *evalClaimRegistry
 	// compactions 是正在压缩上下文的会话（压缩调用用量归属，见 compact_usage.go）。
 	compactions *compactionTracker
+	// autoVerify 是候选自动验证队列（R-AV，见 auto_verify.go）。
+	autoVerify autoVerifyRuntime
 }
 
 // NewCapability 创建能力。database 是已迁移的 PostgreSQL 库（与原生存储同库、分池）；
@@ -367,7 +371,7 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 	capability := &Capability{store: store, approvals: newApprovalRuntime(), instance: "hub_" + newSessionID() + newSessionID(),
 		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName),
 		egressToolDir: egressToolDir(stateDir),
-		evalClaims:    newEvalClaimRegistry(), compactions: newCompactionTracker()}
+		evalClaims:    newEvalClaimRegistry(), compactions: newCompactionTracker(), autoVerify: newAutoVerifyRuntime()}
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }
@@ -397,6 +401,7 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		}
 		c.startScheduler()
 		c.startNotifier()
+		c.startAutoVerify()
 	}
 	return []web.Route{
 		{Pattern: "PUT /api/webapi/tasks/{id}", Handler: http.HandlerFunc(c.handlePutTask)},
@@ -404,6 +409,7 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/tasks", Handler: http.HandlerFunc(c.handleGetTaskBySession)},
 		{Pattern: "GET /api/webapi/tasks/{id}", Handler: http.HandlerFunc(c.handleGetTask)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/policy", Handler: http.HandlerFunc(c.handlePutPolicy)},
+		{Pattern: "PUT /api/webapi/tasks/{id}/auto-verify", Handler: http.HandlerFunc(c.handlePutAutoVerify)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/scenario", Handler: http.HandlerFunc(c.handlePutTaskScenario)},
 		{Pattern: "PUT /api/webapi/tasks/{id}/egress", Handler: http.HandlerFunc(c.handlePutTaskEgress)},
 		{Pattern: "GET /api/webapi/scenarios", Handler: http.HandlerFunc(c.handleScenarioList)},
@@ -501,6 +507,7 @@ func (c *Capability) RegisterNamespaces(_ *aop.NamespaceMux) error { return nil 
 func (c *Capability) Close(_ context.Context) error {
 	c.stopScheduler()
 	c.stopNotifier()
+	c.stopAutoVerify()
 	if c.store != nil {
 		notifyCapabilities.Delete(c.store)
 		return c.store.Close()

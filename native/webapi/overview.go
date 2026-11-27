@@ -55,8 +55,11 @@ type OverviewSupported struct {
 	Asset             *TaskAssetRef `json:"asset"`
 	TaskID            string        `json:"task_id"`
 	At                string        `json:"at"`
-	Severity          string        `json:"severity"` // OV2：triage 严重度，空串 = 未定级
+	Severity          string        `json:"severity"` // OV2：人工处置严重度，空串 = 未定级（保留兼容）
 	SuggestedSeverity string        `json:"suggested_severity"`
+	// SeverityEffective/SeveritySource：生效等级与来源（human|ai|none），R-AV。
+	SeverityEffective string `json:"severity_effective"`
+	SeveritySource    string `json:"severity_source"`
 }
 
 // ---- OV2 ----
@@ -252,9 +255,9 @@ func (c *Capability) buildOverview(ctx context.Context, days int) (*Overview, er
 	for _, vuln := range vulns {
 		view.Vulns.Counts[vuln.Status]++
 		// 待修复（new/present 且处置 open/fixing）的严重度分布与逾期数（V1）。
-		item := triage.view(vuln.ID, vuln.assetID, vuln.Status, vuln.firstConfirmed)
+		item := triage.view(vuln.ID, vuln.assetID, vuln.Status, vuln.firstConfirmed, vuln.SuggestedSeverity)
 		if open, unrated, overdue := vulnTodo(vuln.Status, item); open {
-			view.Vulns.OpenBySeverity[severityBucket(item.Severity)]++
+			view.Vulns.OpenBySeverity[severityBucket(item.SeverityEffective)]++
 			if unrated {
 				view.Todo.Unrated++
 			}
@@ -265,7 +268,7 @@ func (c *Capability) buildOverview(ctx context.Context, days int) (*Overview, er
 		sla.add(vuln, item, triage, start, end)
 		latestSupported := vulnPeriodMarks(vuln, start, end, func(date, kind string) { mark(date, kind, vuln.ID) })
 		if latestSupported != nil {
-			supported = append(supported, OverviewSupported{VulnID: vuln.ID, Title: vuln.Title, Asset: vuln.Asset, TaskID: vuln.findingTasks[latestSupported.FindingID], At: latestSupported.At, Severity: item.Severity, SuggestedSeverity: vuln.SuggestedSeverity})
+			supported = append(supported, OverviewSupported{VulnID: vuln.ID, Title: vuln.Title, Asset: vuln.Asset, TaskID: vuln.findingTasks[latestSupported.FindingID], At: latestSupported.At, Severity: item.Severity, SeverityEffective: item.SeverityEffective, SeveritySource: item.SeveritySource, SuggestedSeverity: vuln.SuggestedSeverity})
 		}
 	}
 	view.SLA = sla.finish()
@@ -433,7 +436,7 @@ func vulnTodo(status string, item *TriageView) (open, unrated, overdue bool) {
 	if !triageOpen(status, item.Disposition) {
 		return false, false, false
 	}
-	return true, item.Severity == "", item.Overdue
+	return true, item.SeverityEffective == "", item.Overdue
 }
 
 // ---- OV2 helpers ----
@@ -470,9 +473,9 @@ func (a *overviewSLAAcc) add(vuln *GlobalVuln, item *TriageView, triage *triageC
 			a.onTime++
 		}
 	}
-	if !vuln.firstConfirmed.IsZero() && slices.Contains(overviewFixSeverities, item.Severity) {
-		a.fixSum[item.Severity] += fixedAt.Sub(vuln.firstConfirmed).Hours() / 24
-		a.fixN[item.Severity]++
+	if !vuln.firstConfirmed.IsZero() && slices.Contains(overviewFixSeverities, item.SeverityEffective) {
+		a.fixSum[item.SeverityEffective] += fixedAt.Sub(vuln.firstConfirmed).Hours() / 24
+		a.fixN[item.SeverityEffective]++
 	}
 }
 

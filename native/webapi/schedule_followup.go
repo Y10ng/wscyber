@@ -265,8 +265,6 @@ func (c *Capability) launchFollowup(ctx context.Context, item scheduleFollowupMo
 	if task == nil {
 		return fail("create", "候选所属任务不存在")
 	}
-	subject, variant := "验证", verificationMessageVariant
-	var sessionID string
 	if item.Kind == FollowupVerify {
 		existing, err := readOptional[verificationModel](ctx, c.store, "id = ?", item.TargetID)
 		if err != nil {
@@ -281,43 +279,46 @@ func (c *Capability) launchFollowup(ctx context.Context, item scheduleFollowupMo
 				return FollowupSkipped, "候选已有验证", nil
 			}
 		}
-		summary, isNew, conflict, err := c.store.saveVerification(ctx, item.TargetID, item.TaskID, item.FindingID, item.RevisionID)
-		if status, message, ok := pinnedSaveFailure(err, conflict); ok {
-			return status, message, nil
-		} else if err != nil {
-			return "", "", err
-		}
-		if isNew {
-			c.auditSessionStart(withAuditActor(ctx, auditActorSystem), "verification", item.TaskID, item.FindingID, item.TargetID, summary.SessionID)
-		}
-		sessionID = summary.SessionID
-	} else {
-		subject, variant = "复测", retestMessageVariant
-		summary, isNew, conflict, err := c.store.saveRetest(ctx, item.TargetID, item.TaskID, item.FindingID, item.RevisionID)
-		if status, message, ok := pinnedSaveFailure(err, conflict); ok {
-			return status, message, nil
-		} else if err != nil {
-			return "", "", err
-		}
-		if isNew {
-			c.auditSessionStart(withAuditActor(ctx, auditActorSystem), "retest", item.TaskID, item.FindingID, item.TargetID, summary.SessionID)
-		}
-		sessionID = summary.SessionID
+		// 与自动验证共用同一服务端启动路径（saveVerification + 同一首条消息 + startPinnedSession）。
+		return followupLaunchResult(ctx, c.startVerificationSession(withAuditActor(ctx, auditActorSystem), task, item.FindingID, item.RevisionID, item.TargetID))
 	}
-	if err := c.startPinnedSession(ctx, task, item.FindingID, item.RevisionID, sessionID, subject, variant); err != nil {
-		if errors.Is(err, errPinnedSourceMissing) {
-			return fail("create", "候选修订不存在")
-		}
-		if ctx.Err() != nil {
-			return "", "", ctx.Err()
-		}
-		var launchErr *AssetLaunchError
-		if errors.As(err, &launchErr) {
-			return fail(launchErr.Stage, launchErr.Msg)
-		}
+	summary, isNew, conflict, err := c.store.saveRetest(ctx, item.TargetID, item.TaskID, item.FindingID, item.RevisionID)
+	if status, message, ok := pinnedSaveFailure(err, conflict); ok {
+		return status, message, nil
+	} else if err != nil {
 		return "", "", err
 	}
-	return FollowupLaunched, "", nil
+	if isNew {
+		c.auditSessionStart(withAuditActor(ctx, auditActorSystem), "retest", item.TaskID, item.FindingID, item.TargetID, summary.SessionID)
+	}
+	return followupLaunchResult(ctx, c.startPinnedSession(ctx, task, item.FindingID, item.RevisionID, summary.SessionID, "复测", retestMessageVariant))
+}
+
+// followupLaunchResult 把验证/复测启动错误转成后续项的终态；存储异常与 Hub 关闭保持 pending。
+func followupLaunchResult(ctx context.Context, err error) (string, string, error) {
+	if err == nil {
+		return FollowupLaunched, "", nil
+	}
+	if errors.Is(err, errPinnedSourceMissing) {
+		return FollowupFailed, "create：候选修订不存在", nil
+	}
+	if errors.Is(err, errVerificationConflict) || errors.Is(err, errRetestConflict) {
+		return FollowupFailed, "create：确定性 ID 已对应不同来源", nil
+	}
+	if errors.Is(err, errVerificationStale) || errors.Is(err, errRetestStale) {
+		return FollowupFailed, "create：候选已有新修订，未按旧修订发起", nil
+	}
+	if errors.Is(err, errFindingNotFound) {
+		return FollowupFailed, "create：" + errFindingNotFound.Error(), nil
+	}
+	if ctx.Err() != nil {
+		return "", "", ctx.Err()
+	}
+	var launchErr *AssetLaunchError
+	if errors.As(err, &launchErr) {
+		return FollowupFailed, launchErr.Stage + "：" + launchErr.Msg, nil
+	}
+	return "", "", err
 }
 
 var errPinnedSourceMissing = errors.New("候选修订不存在")

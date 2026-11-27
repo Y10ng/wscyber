@@ -98,6 +98,8 @@ type FindingRevisionSummary struct {
 	Source     FindingSource `json:"source"`
 }
 
+// FindingDetail 是候选当前修订视图。SeverityEffective/SeveritySource 是生效等级（R-AV）：
+// 所属漏洞条目的人工处置优先，否则该候选最新可用验证的 AI 建议；AutoVerify 是平台自动验证状态。
 type FindingDetail struct {
 	FindingID         string                    `json:"finding_id"`
 	TaskID            string                    `json:"task_id"`
@@ -111,6 +113,9 @@ type FindingDetail struct {
 	Content           findingContent            `json:"content"`
 	Evidence          []FindingEvidenceSnapshot `json:"evidence"`
 	Source            FindingSource             `json:"source"`
+	SeverityEffective string                    `json:"severity_effective"`
+	SeveritySource    string                    `json:"severity_source"`
+	AutoVerify        *FindingAutoVerify        `json:"auto_verify"`
 }
 
 type storedFindingPayload struct {

@@ -29,6 +29,7 @@
 | `task.create` | `PUT /tasks/{id}` 新建（`capability.go`）；从资产发起新建任务（`asset_launch.go`，HTTP 与调度共用） | user / 调度发起为 system | `origins`、`policy{scope,approval}`、`session_id`；从资产发起另带 `asset_id` |
 | `task.delete` | `DELETE /tasks/{id}` 删除成功（`task_delete.go`，与业务数据删除同一写事务；400/404/409/500 不登记） | user | `task_id`、`title`（objective 首行摘要）、`requests`/`findings`/`verifications`/`reports`/`retests`/`egress_flows`/`board_endpoints`/`board_facts`/`board_oracles`/`authz_compares`/`subsessions`/`sessions` 计数、`orphan_vulns_removed`；行 `task_id`/`asset_id` 为空、target_id = 任务 id；summary 如“删除任务：检查越权” |
 | `task.policy` | `PUT /tasks/{id}/policy` 值有变化 | user | `from`/`to` `{scope, approval}`；summary 如“修改任务测试策略：仅授权 origins/仅高危 → 不限制/仅高危” |
+| `task.autoverify` | `PUT /tasks/{id}/auto-verify` 值有变化（`auto_verify.go`） | user | `from`/`to`（布尔）；summary 如“修改研究结束后自动验证候选：开 → 关” |
 | `verification.start` / `retest.start` | 新建验证/复测（HTTP PUT 201；计划后续新建为 system） | user / system | `finding_id`、`finding_number`、`session_id` |
 | `report.start` | 新建报告（PUT 201） | user | `finding_numbers`、`session_id` |
 | `approval.approve` / `approval.deny` | 审批经 Hub 控制通道批准/拒绝后，工具边界拿到终态（`approval.go admitTool`；R2 起与审批记录 `webapi_approvals` 终态同一事务写入，见 `POLICY.md`「审批记录」） | user | `tool`、`operation`、`session_id`、`approval_id`；target_id = operation_id |

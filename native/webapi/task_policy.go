@@ -147,11 +147,16 @@ func (s *taskStore) withPolicy(ctx context.Context, task *Task) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	autoVerify, err := s.taskAutoVerifyEnabled(ctx, task.ID)
+	if err != nil {
+		return nil, err
+	}
 	copied := *task
 	copied.Policy = &policy
 	copied.Asset = asset
 	copied.Scenario = &scenario
 	copied.EgressProxy, copied.EgressEffective = &egress, effective
+	copied.AutoVerify = autoVerify
 	return &copied, nil
 }
 

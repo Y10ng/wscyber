@@ -108,8 +108,10 @@ type VulnCardHeader struct {
 	TitleTemplate     string         `json:"title_template"`
 	Title             string         `json:"title"`
 	Status            string         `json:"status"`
-	Severity          string         `json:"severity"`
+	Severity          string         `json:"severity"` // 人工处置严重度（空串＝未定级，保留兼容）
 	SuggestedSeverity string         `json:"suggested_severity"`
+	SeverityEffective string         `json:"severity_effective"`
+	SeveritySource    string         `json:"severity_source"`
 	SeverityReason    string         `json:"severity_reason"`
 	Disposition       string         `json:"disposition"`
 	DueEffective      *string        `json:"due_effective"`
@@ -229,6 +231,8 @@ type VulnCardRelated struct {
 	Title             string `json:"title"`
 	Severity          string `json:"severity"`
 	SuggestedSeverity string `json:"suggested_severity"`
+	SeverityEffective string `json:"severity_effective"`
+	SeveritySource    string `json:"severity_source"`
 	Status            string `json:"status"`
 }
 
@@ -281,7 +285,8 @@ func (c *Capability) loadCardIndex(ctx context.Context) (*cardIndex, error) {
 		return nil, err
 	}
 	for _, item := range all {
-		item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed)
+		item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed, item.SuggestedSeverity)
+		item.SeverityEffective, item.SeveritySource = item.Triage.SeverityEffective, item.Triage.SeveritySource
 	}
 	sortGlobalVulns(all)
 	return &cardIndex{all: all, triage: triage}, nil
@@ -323,7 +328,8 @@ func (c *Capability) cardTargetIn(ctx context.Context, index *cardIndex, key str
 	for _, view := range views {
 		if view.ID == key {
 			item := globalVulnFrom(view, VulnKindAsset, &TaskAssetRef{ID: asset.ID, Name: asset.Name}, events)
-			item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed)
+			item.Triage = triage.view(item.ID, item.assetID, item.Status, item.firstConfirmed, item.SuggestedSeverity)
+			item.SeverityEffective, item.SeveritySource = item.Triage.SeverityEffective, item.Triage.SeveritySource
 			return item, all, nil
 		}
 	}
@@ -810,6 +816,7 @@ func (c *Capability) buildVulnCardFor(ctx context.Context, item *GlobalVuln, ord
 
 	// 标题区
 	header := VulnCardHeader{Key: item.ID, Code: vulnCode(item.ID), Title: item.Title, Status: item.Status, Severity: item.Triage.Severity,
+		SeverityEffective: item.Triage.SeverityEffective, SeveritySource: item.Triage.SeveritySource,
 		Disposition: item.Triage.Disposition, DueEffective: item.Triage.DueEffective, Overdue: item.Triage.Overdue, FirstSeenAt: item.FirstSeenAt, EndpointKey: item.EndpointKey}
 	header.SuggestedSeverity, header.SeverityReason = suggestedOf(verifications)
 	assetName := ""
@@ -946,7 +953,8 @@ func (c *Capability) buildVulnCardFor(ctx context.Context, item *GlobalVuln, ord
 			if other.Triage != nil {
 				severity = other.Triage.Severity
 			}
-			card.Related = append(card.Related, VulnCardRelated{Key: other.ID, Code: vulnCode(other.ID), Title: other.Title, Severity: severity, SuggestedSeverity: other.SuggestedSeverity, Status: other.Status})
+			card.Related = append(card.Related, VulnCardRelated{Key: other.ID, Code: vulnCode(other.ID), Title: other.Title, Severity: severity,
+				SuggestedSeverity: other.SuggestedSeverity, SeverityEffective: other.SeverityEffective, SeveritySource: other.SeveritySource, Status: other.Status})
 		}
 	}
 	return card, nil

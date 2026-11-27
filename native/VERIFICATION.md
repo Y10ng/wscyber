@@ -50,6 +50,21 @@ PUT回包为`{verification,created,idempotent}`。创建的身份/current revisi
 - 工具描述已补充：supported 时须给出最小复现（删去非必要步骤，只留能证明问题的请求，越权类给正常对照）与建议等级；验证首条消息“要求”段（提示词，本次未改）仍写“1–3 个请求”。首条消息 Go（`schedule_followup.go`）与前端（`useChatSession.ts`）逐行一致，`TestVerificationFirstMessageMatchesFrontend` 读前端源码比对。
 - 消费方：漏洞卡（`native/VULN_CARD.md`，步骤与修复要点全部展示；curl/重放接口的 `step` 为 1..该条目实际步数）、列表 `suggested_severity`、企业微信推送（`native/NOTIFY.md`，仍按推送自身上限截取步骤）、漏洞导出（全部步骤）。
 
+## 候选自动验证（R-AV，2026-11-27）
+
+设计见 [AUTOVERIFY.md](AUTOVERIFY.md)；本片只做后端，前端未改。
+
+- **开关**：任务视图带 `auto_verify`（无 `webapi_task_auto_verify` 行＝默认开）；`PUT /api/webapi/tasks/{id}/auto-verify` body `{enabled}` 保存即生效，关闭时把该任务进行中的自动尝试收尾为 `canceled`；有变化才审计 `task.autoverify`（detail `{from,to}`）。
+- **触发**：注册在 `Capability.ToolExtension()` 的 `agenthooks.RunEnd`（研究轮结束/Goal 每个轮次结束，任何 stop_reason；验证会话结束也触发）非阻塞唤醒队列；候选保存成功后（`webapi_finding`）也唤醒一次；另有 15s 周期检查覆盖 Hub 重启。当前没有独立的正向“轮结束”事件订阅，实际是否发起由队列读原生会话状态判定（研究会话与子 Agent 都不在运行、任务未归档、开关开）。
+- **待验证**：候选当前修订没有同修订的验证判读、该候选没有尚无判读的验证（进行中）、且没有已记录的自动尝试（`started/completed/failed`；`canceled` 不阻断）。按候选创建时间取最早一个。
+- **队列**：每任务同时最多 1 个自动验证（`webapi_auto_verify_runs.status=started`）；不同任务不设全局上限。发起走与计划验证相同的服务端路径 `startVerificationSession`：确定性验证 ID（UUIDv5(task,finding,revision)）认领修订 → 与人工验证逐字相同的首条消息 → `startPinnedSession`。自动验证会话与人工验证同规则（仅本会话新 HTTP 证据、同任务出口记录），不改变判读语义。
+- **失败/中止**：发起失败、会话结束无判读（`no_result`）、会话已不运行且超过 2 分钟（`interrupted`）、任务删除/归档或关闭开关（`canceled`）都收尾在 `webapi_auto_verify_runs`；`failed` 不再自动重试（人工仍可发起）。任务删除随任务清理两表；归档只阻止发起与收尾，不强制中断已开始的会话。
+- **候选视图**：`GET …/findings/{fid}`（及验证详情的 `source`）新增 `auto_verify:{enabled,state,error_kind,run_id,verification_id,started_at,ended_at}` 与 `severity_effective`/`severity_source`；列表接口不变。
+
+## 生效等级（R-AV）
+
+`effectiveSeverity(human, suggested)`（`webapi/triage.go`）：人工处置 `severity` 非空 → `human`；否则该漏洞最新可用验证的 `suggested_severity`（仅 supported 且有等级）→ `ai`；都没有 → `none`。`/vulns`、资产漏洞、`severity=` 筛选与 `counts.by_severity`、总览计数/逾期/未定级、推送标题都按生效等级；原 `suggested_severity` 字段保留。处置视图新增 `severity_effective`/`severity_source`，`PUT triage` 传空串清除人工等级并回落 AI（审计记来源变化）。SLA 默认期限也按生效等级计算（人工与 AI 一致对待）。
+
 ## 两表与已知旧结构
 
 新增`webapi_verifications`、`webapi_verification_results`。`PrepareVerificationSchema`在宿主能力装配前运行：空库交原生建完整结构；完整新结构沿原生校验；已知旧core＋四业务表经原生校验后，在一个事务内只新增两表和索引。未知或半成结构拒绝，不DROP/ALTER旧表、不补造历史行。随后仍保留原生完整结构校验；没有新增通用迁移框架或上游schema补丁。
