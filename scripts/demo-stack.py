@@ -2389,7 +2389,9 @@ def cmd_proxy_demo(_args):
         # h. 路径 A 访问自签 HTTPS：照常发送，证据 tls_warning=tls_unknown_authority
         before_evidence = {e['evidence_id'] for e in list_all(f'/api/webapi/tasks/{task_id}/evidence')}
         run, ended = follow_up(session_id, f'{PROXY_HTTPS_MARK}：webapi_http 访问自签 HTTPS 的 /api/health。', 4, 'HTTPS 自签·经 HTTP')
-        fresh = [e for e in list_all(f'/api/webapi/tasks/{task_id}/evidence') if e['evidence_id'] not in before_evidence]
+        # 只取本步的 HTTPS 证据：研究结束后 R-AV 自动验证会在同一任务产生证据，不能算进来。
+        fresh = [e for e in list_all(f'/api/webapi/tasks/{task_id}/evidence')
+                 if e['evidence_id'] not in before_evidence and (e.get('url') or '').startswith(LAB_HTTPS_ORIGIN + '/')]
         for item in fresh:
             log(f'- {item["method"]} {item["url"]} status={item["status"]}/{item.get("http_status", "-")} '
                 f'egress_proxy={proxy_label(item.get("egress_proxy"))} tls_warning={item.get("tls_warning")}')

@@ -328,11 +328,20 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 // httpPolicyDecision 是 webapi_http 与一键重放共用的发送前判定（策略由调用方每次现读）：
 // scope=origins 且 origin 不在任务授权内 → "denied"；httpReviewReason 非空 → "review_required"；否则放行（""）。
 func httpPolicyDecision(policy TaskPolicy, origins []string, req *http.Request, headers map[string]string, body []byte) (string, string) {
-	if policy.Scope != ScopeUnrestricted && !originAllowed(req.URL.String(), origins) {
-		return "denied", "实际origin不在持久授权内（测试策略 scope=origins）"
+	if decision, reason := httpScopeDecision(policy, origins, req); decision != "" {
+		return decision, reason
 	}
 	if reason := httpReviewReason(policy.Approval, req.Method, req.URL.String(), headers, body); reason != "" {
 		return "review_required", reason
+	}
+	return "", ""
+}
+
+// httpScopeDecision 是 httpPolicyDecision 的范围部分（人工 Repeater 只取这一部分，见 repeater.go）：
+// scope=origins 且 origin 不在任务授权内 → "denied"；否则放行（""）。
+func httpScopeDecision(policy TaskPolicy, origins []string, req *http.Request) (string, string) {
+	if policy.Scope != ScopeUnrestricted && !originAllowed(req.URL.String(), origins) {
+		return "denied", "实际origin不在持久授权内（测试策略 scope=origins）"
 	}
 	return "", ""
 }
@@ -367,7 +376,7 @@ func httpSendResult(res sendResult) *aop.ToolResult {
 	}
 }
 
-// ---- 共用发送与存证（webapi_http 与一键重放 replay.go） ----
+// ---- 共用发送与存证（webapi_http、一键重放 replay.go 与人工 Repeater repeater.go） ----
 
 const (
 	sendClaimFailed = "claim_failed" // 认领失败，0发送（含同指纹未决 errUnknownReplay）
@@ -376,7 +385,7 @@ const (
 )
 
 // requestRecorder 是 claim→send→finish 状态机的归属：模型调用经 claim 核对 session→任务；
-// trusted=true（一键重放的合成 session）由调用方先核对任务，认领走 claimRequest。
+// trusted=true（一键重放/人工 Repeater 的合成 session）由调用方先核对任务，认领走 claimRequest。
 type requestRecorder struct {
 	store   *taskStore
 	secrets *secretBox // 解密出口代理口令（为空时带口令的代理按配置不可用处理）
@@ -884,7 +893,7 @@ type Evidence struct {
 	CaptureTruncated bool   `json:"capture_truncated"`
 	CreatedAt        string `json:"created_at"`
 	CompletedAt      string `json:"completed_at,omitempty"`
-	// Source：一键重放为 replay（合成 session），越权对比为 authz_compare（call_id 前缀）；普通模型调用省略。
+	// Source：一键重放为 replay、人工 Repeater 为 repeater（合成 session），越权对比为 authz_compare（call_id 前缀）；普通模型调用省略。
 	Source string `json:"source,omitempty"`
 	// EgressProxy：经出口代理发送为 {id,name,type}（写入时快照），直连/未发送到拨号为 null。
 	EgressProxy *EgressProxyMark `json:"egress_proxy"`
@@ -899,10 +908,13 @@ func evidenceMetadata(model requestModel) Evidence {
 	if model.StatusCode.Valid {
 		e.HTTPStatus = &model.StatusCode.Int64
 	}
-	if model.SessionID == replaySessionID {
+	// 合成 session 优先于 call_id 前缀：Repeater 的 call_id 是用户给的 tab，不能借前缀改标来源。
+	switch {
+	case model.SessionID == replaySessionID:
 		e.Source = evidenceSourceReplay
-	}
-	if strings.HasPrefix(model.CallID, authzCompareCallPrefix) {
+	case model.SessionID == repeaterSessionID:
+		e.Source = evidenceSourceRepeater
+	case strings.HasPrefix(model.CallID, authzCompareCallPrefix):
 		e.Source = evidenceSourceAuthz
 	}
 	return e

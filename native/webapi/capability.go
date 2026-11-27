@@ -416,6 +416,7 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/tasks/{id}/evidence", Handler: http.HandlerFunc(c.handleEvidenceList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/evidence/{evidence_id}", Handler: http.HandlerFunc(c.handleEvidenceGet)},
 		{Pattern: "GET /api/webapi/tasks/{id}/evidence/{evidence_id}/image.png", Handler: http.HandlerFunc(c.handleEvidenceImage)},
+		{Pattern: "POST /api/webapi/tasks/{id}/repeater/send", Handler: http.HandlerFunc(c.handleRepeaterSend)},
 		{Pattern: "GET /api/webapi/tasks/{id}/egress", Handler: http.HandlerFunc(c.handleEgressList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/egress/{flow_id}", Handler: http.HandlerFunc(c.handleEgressGet)},
 		{Pattern: "GET /api/webapi/tasks/{id}/egress/{flow_id}/image.png", Handler: http.HandlerFunc(c.handleEgressImage)},
