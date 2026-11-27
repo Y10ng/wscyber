@@ -10,7 +10,7 @@ R1 发现的两个问题（工具拒绝文案不指明字段、报告列表草�
 
 **长期方向（11-17 用户提出）：** 企业自动化渗透 Harness（资产登记、周期任务、审批拦截、全工具出口、企业微信/SDL 推送、审计）。分阶段计划见 [roadmap](roadmap.md)。
 
-**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 01:28 UTC 从 b4e61cc 构建，schema 5，含出口代理 PX1/PX1b/PX3；wangsu-kimi-latest 部署，用户定开发期不备份、旧备份已删；日志 `var/preview-upgrade-px/hub-serve-20261127T012822Z.log`；当前以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
+**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 06:50 UTC 从 0942d02 构建、加载 3fbb57a 前端，schema 6，含出口代理（PX1/PX1b/PX3）与 B-R4；wangsu-kimi-latest 部署/重启，用户定开发期不备份、旧备份已删；日志 `var/preview-restart-br4/hub-20261127T065028Z.log`；当前以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
 
 ```bash
 cd /root/桌面/wscyber
