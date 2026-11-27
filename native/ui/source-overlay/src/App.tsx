@@ -16,6 +16,7 @@ import WebApiTaskDialog from './components/WebApiTaskDialog'
 import WebApiEvidencePanel from './components/WebApiEvidencePanel'
 import WebApiBoardPanel from './components/WebApiBoardPanel'
 import WebApiFindingsPanel from './components/WebApiFindingsPanel'
+import WebApiTaskVulnsPanel from './components/WebApiTaskVulnsPanel'
 import WebApiTaskBar, { WORKSPACE_VIEWS, type WebApiView } from './components/WebApiTaskBar'
 import WebApiWorkspaceFrame from './components/WebApiWorkspaceFrame'
 import { useWebApiTaskViewCounts } from './hooks/useWebApiTaskViewCounts'
@@ -994,6 +995,8 @@ export default function App({ services }: { services: HubServices }) {
                     onRetestStarted={bumpWebApiCountsRevision}
                     onViewEgress={handleViewEgress}
                   />
+                ) : workspaceView === 'vulns' ? (
+                  <WebApiTaskVulnsPanel task={activeWebApiTask} onOpenVuln={openVulnCard} />
                 ) : workspaceView === 'reports' ? (
                   <WebApiReportsPanel
                     task={activeWebApiTask}

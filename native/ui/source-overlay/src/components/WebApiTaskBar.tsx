@@ -1,9 +1,9 @@
 import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { ArrowLeft, Boxes, Compass, Globe, ShieldAlert, ShieldCheck } from 'lucide-react'
-import { Button, Callout, Popover, PopoverContent, PopoverTrigger, Spinner } from '@cyber/ui'
+import { Button, Callout, Popover, PopoverContent, PopoverTrigger, Spinner, Switch } from '@cyber/ui'
 import { cn } from '@cyber/theme'
-import { getWebApiTask, listWebApiProxies, putWebApiTaskEgress, putWebApiTaskScenario, type WebApiProxy, type WebApiScenario, type WebApiTask, type WebApiTaskPolicy } from '../api'
+import { getWebApiTask, listWebApiProxies, putWebApiTaskAutoVerify, putWebApiTaskEgress, putWebApiTaskScenario, type WebApiProxy, type WebApiScenario, type WebApiTask, type WebApiTaskPolicy } from '../api'
 import { formatDateTime } from '../lib/time'
 import type { WebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
 import { normalizeWebApiPolicy, useWebApiPolicySummary, WebApiPolicyFields, WebApiPolicySaver } from './WebApiPolicyShared'
@@ -11,10 +11,10 @@ import WebApiScenarioPicker, { normalizeWebApiScenario, scenarioDraftOf, type We
 import { egressEffectiveText, normalizeEgressSetting, WebApiEgressField } from './WebApiEgressShared'
 import WebApiTaskUsageTotal from './WebApiTaskUsageTotal'
 
-export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'reports' | 'usage'
+export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'vulns' | 'reports' | 'usage'
 
-/** 「工作区」页签下的二级子视图（流量/候选/报告/用量），顺序固定。 */
-export const WORKSPACE_VIEWS: WebApiView[] = ['findings', 'reports', 'traffic', 'usage']
+/** 「工作区」页签下的二级子视图（候选/漏洞/报告/流量/用量），顺序固定。 */
+export const WORKSPACE_VIEWS: WebApiView[] = ['findings', 'vulns', 'reports', 'traffic', 'usage']
 
 interface Props {
   task: WebApiTask
@@ -69,6 +69,11 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
   const [egressEffective, setEgressEffective] = useState(task.egress_effective)
   const [egressSaving, setEgressSaving] = useState(false)
   const [egressError, setEgressError] = useState('')
+  // R-AV 自动验证开关：独立保存；成功回写任务，失败恢复原值并就地提示。
+  const [autoVerify, setAutoVerify] = useState(task.auto_verify ?? true)
+  const [autoVerifySaved, setAutoVerifySaved] = useState(task.auto_verify ?? true)
+  const [autoVerifySaving, setAutoVerifySaving] = useState(false)
+  const [autoVerifyError, setAutoVerifyError] = useState('')
   // 场景指示：独立 Popover（策略指示左侧）。打开时同样重新拉取任务，以最新值为基线。
   const [scenarioOpen, setScenarioOpen] = useState(false)
   const [scenarioSaved, setScenarioSaved] = useState<WebApiScenario>(normalizeWebApiScenario(task.scenario))
@@ -88,6 +93,9 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
     setEgressSaved(normalizeEgressSetting(task.egress_proxy))
     setEgressEffective(task.egress_effective)
     setEgressError('')
+    setAutoVerify(task.auto_verify ?? true)
+    setAutoVerifySaved(task.auto_verify ?? true)
+    setAutoVerifyError('')
     getWebApiTask(task.id)
       .then((fresh) => {
         if (cancelled) return
@@ -97,6 +105,8 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
         setEgressDraft(normalizeEgressSetting(fresh.egress_proxy))
         setEgressSaved(normalizeEgressSetting(fresh.egress_proxy))
         setEgressEffective(fresh.egress_effective)
+        setAutoVerify(fresh.auto_verify ?? true)
+        setAutoVerifySaved(fresh.auto_verify ?? true)
       })
       .catch((err) => { if (!cancelled) setReloadError(err instanceof Error ? err.message : String(err)) })
     listWebApiProxies()
@@ -164,6 +174,26 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
       setEgressError(err instanceof Error ? err.message : String(err))
     } finally {
       setEgressSaving(false)
+    }
+  }
+
+  // 自动验证开关切换即保存：进行中禁用；失败恢复原值，错误留在 Popover 内。
+  const toggleAutoVerify = async (next: boolean) => {
+    if (autoVerifySaving || next === autoVerifySaved) return
+    const previous = autoVerifySaved
+    setAutoVerify(next)
+    setAutoVerifySaving(true)
+    setAutoVerifyError('')
+    try {
+      const result = await putWebApiTaskAutoVerify(task.id, next)
+      setAutoVerifySaved(result.auto_verify)
+      setAutoVerify(result.auto_verify)
+      onPolicySaved({ ...task, auto_verify: result.auto_verify })
+    } catch (err) {
+      setAutoVerify(previous)
+      setAutoVerifyError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setAutoVerifySaving(false)
     }
   }
 
@@ -281,6 +311,20 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
                     </Button>
                   </div>
                 )}
+              </div>
+              {/* R-AV：研究轮/Goal 结束（含手动停止）后按顺序自动验证候选；失败不自动重试。 */}
+              <div className="space-y-1.5 border-t border-border pt-2">
+                <div className="flex items-center justify-between gap-3">
+                  <span className="text-[13px] text-foreground">{t('webapi.autoVerifyLabel')}</span>
+                  <Switch
+                    checked={autoVerify}
+                    disabled={autoVerifySaving}
+                    onCheckedChange={(value) => { void toggleAutoVerify(value) }}
+                    aria-label={t('webapi.autoVerifyLabel')}
+                  />
+                </div>
+                <p className="text-[11px] text-muted-foreground">{t('webapi.autoVerifyHint')}</p>
+                {autoVerifyError && <p role="status" className="min-w-0 break-words text-[11px] text-destructive">{autoVerifyError}</p>}
               </div>
               {/* 工具出口的边界如实写明：scope 决定终端、浏览器与爬虫经代理的请求是否被拦截。 */}
               <p className="text-[11px] text-muted-foreground">

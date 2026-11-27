@@ -1031,7 +1031,7 @@ export function useChatSession() {
   // 保存独立验证 → 以服务端 session_id 创建/复用原生会话 → 激活 → 发送首条验证消息。
   // 保存是幂等 PUT（同 ID 同来源回同验证；异来源 409）；Open/Run 沿用 startWebApiTask
   // 的核对与稳定 requestID 机制，不伪造 initial_session_id，不造第二协议/运行循环。
-  async function startWebApiVerification(input: { taskID: string; findingID: string; origins: string[]; source: WebApiFindingDetail }): Promise<{ verification: WebApiVerificationSummary; sessionID: string }> {
+  async function startWebApiVerification(input: { taskID: string; findingID: string; origins: string[]; source: WebApiFindingDetail; activate?: boolean }): Promise<{ verification: WebApiVerificationSummary; sessionID: string }> {
     const findingKey = `${input.taskID}\u0000${input.findingID}`
 
     // 防重守卫必须在任何发起状态变更之前。
@@ -1087,7 +1087,8 @@ export function useChatSession() {
       sessionNodeRef.current.set(session.id, boundNodeID)
       setSelectedNodeID(boundNodeID)
       await refreshSessions()
-      await activateSession(session.id, 'push')
+      // 批量“全部验证”逐个后台发起（activate=false），不打断当前任务工作区；手动发起仍进入执行视图。
+      if (input.activate !== false) await activateSession(session.id, 'push')
 
       // 首条消息用冻结来源 + 父任务当前授权与策略组装；不自动载入原研究全部聊天/原件。
       const sent = await handleSendMessage(appendCredentialMessage(webApiVerificationFirstMessage(parentTask.origins, launch.source, parentTask.policy?.scope), credentialLines), { sessionID: session.id })

@@ -21,8 +21,15 @@ import WebApiVerificationSection, { type StartVerification } from './WebApiVerif
 import WebApiRetestSection, { type StartRetest } from './WebApiRetest'
 import type { VerificationLaunchView, RetestLaunchView } from '../hooks/useChatSession'
 import { buildFindingDraft } from '../lib/finding-draft'
-import { OracleNumber, VerdictBadge } from './ui-badges'
+import { OracleNumber, SeverityBadge, VerdictBadge } from './ui-badges'
 import './WebApiFindingsPanel.css'
+
+// 候选行附加信息：最近判读 + 自动验证行徽标（completed/canceled 不显示）。
+interface FindingRowMeta {
+  verdict?: string
+  autoState?: 'pending' | 'started' | 'failed'
+  autoErrorKind?: string
+}
 
 interface Props {
   task: WebApiTask
@@ -53,9 +60,14 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
   const [nextCursor, setNextCursor] = useState<string | null>(null)
   const [loadingList, setLoadingList] = useState(false)
   const [listError, setListError] = useState('')
-  // 列表行右侧显示最近一次独立验证判读；无判读仍显示“候选”。失败静默忽略。
-  const [verdictByFinding, setVerdictByFinding] = useState<Map<string, string>>(() => new Map())
+  // 列表行右侧显示最近一次独立验证判读与自动验证状态；无判读仍显示“候选”。失败静默忽略。
+  const [rowMetaByFinding, setRowMetaByFinding] = useState<Map<string, FindingRowMeta>>(() => new Map())
   const verdictSeq = useRef(0)
+  // “全部验证”：逐个串行发起，进度 done/total；进行中禁用。
+  const [verifyAllRunning, setVerifyAllRunning] = useState(false)
+  const [verifyAllProgress, setVerifyAllProgress] = useState({ done: 0, total: 0 })
+  const [verifyAllError, setVerifyAllError] = useState('')
+  const verifyAllSeq = useRef(0)
 
   const [selectedId, setSelectedId] = useState<string | null>(null)
   const [detail, setDetail] = useState<WebApiFindingDetail | null>(null)
@@ -112,21 +124,39 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
 
   const evidenceView = useMemo(() => (evidenceFlow ? aopFlowToHttpView(evidenceFlow) : null), [evidenceFlow])
 
-  const loadVerdicts = useCallback(async (list: WebApiFindingSummary[]) => {
+  const loadRowMeta = useCallback(async (list: WebApiFindingSummary[]) => {
     if (list.length === 0) return
     const seq = ++verdictSeq.current
+    // 判读列表给 verdict；候选详情给 auto_verify 状态（列表接口不返回自动验证状态）。
     const results = await Promise.allSettled(
-      list.map((item) => listWebApiVerifications(task.id, item.finding_id, 1)),
+      list.map(async (item) => {
+        const [verifications, detail] = await Promise.all([
+          listWebApiVerifications(task.id, item.finding_id, 50),
+          getWebApiFinding(task.id, item.finding_id),
+        ])
+        return { item, verifications, detail }
+      }),
     )
     if (seq !== verdictSeq.current) return
-    const next = new Map<string, string>()
-    results.forEach((result, index) => {
-      if (result.status !== 'fulfilled') return
-      const verdict = result.value.items[0]?.verdict
-      if (verdict) next.set(list[index].finding_id, verdict)
-    })
+    const next = new Map<string, FindingRowMeta>()
+    for (const result of results) {
+      if (result.status !== 'fulfilled') continue
+      const { item, verifications, detail } = result.value
+      const verdict = verifications.items[0]?.verdict || undefined
+      const judged = verifications.items.some((v) => !!v.verdict && v.source_revision_id === item.revision_id)
+      const inProgress = verifications.items.some((v) => !v.verdict)
+      const state = detail.auto_verify?.state || 'none'
+      let autoState: FindingRowMeta['autoState']
+      if (state === 'started' || state === 'failed' || state === 'pending') {
+        autoState = state
+      } else if (!judged && !inProgress && state !== 'completed') {
+        // 开关关闭时后端返回 none；尚无同修订判读且无进行中验证仍显示“待验证”。
+        autoState = 'pending'
+      }
+      if (verdict || autoState) next.set(item.finding_id, { verdict, autoState, autoErrorKind: detail.auto_verify?.error_kind })
+    }
     if (next.size === 0) return
-    setVerdictByFinding((prev) => new Map([...prev, ...next]))
+    setRowMetaByFinding((prev) => new Map([...prev, ...next]))
   }, [task.id])
 
   const loadList = useCallback(async (cursor?: string) => {
@@ -139,14 +169,14 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
       setItems((current) => (cursor ? [...current, ...result.items] : result.items))
       setHasMore(result.has_more)
       setNextCursor(result.next_cursor)
-      void loadVerdicts(result.items)
+      void loadRowMeta(result.items)
     } catch (err) {
       if (seq !== listSeq.current) return
       setListError(err instanceof Error ? err.message : String(err))
     } finally {
       if (seq === listSeq.current) setLoadingList(false)
     }
-  }, [task.id, loadVerdicts])
+  }, [task.id, loadRowMeta])
 
   const loadDetail = useCallback(async (findingId: string) => {
     const seq = ++detailSeq.current
@@ -206,11 +236,15 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     detailSeq.current++
     evidenceSeq.current++
     verdictSeq.current++
+    verifyAllSeq.current++
     autoSelectEvaluated.current = false
     setItems([])
     setHasMore(false)
     setNextCursor(null)
-    setVerdictByFinding(new Map())
+    setRowMetaByFinding(new Map())
+    setVerifyAllRunning(false)
+    setVerifyAllProgress({ done: 0, total: 0 })
+    setVerifyAllError('')
     setSelectedId(null)
     setDetail(null)
     setDetailError('')
@@ -221,7 +255,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     void loadList()
   }, [loadList])
 
-  useEffect(() => () => { listSeq.current++; detailSeq.current++; evidenceSeq.current++; verdictSeq.current++ }, [])
+  useEffect(() => () => { listSeq.current++; detailSeq.current++; evidenceSeq.current++; verdictSeq.current++; verifyAllSeq.current++ }, [])
 
   // 只记录真实滚动面板；隐藏导致的归零及原件内部滚动不能覆盖阅读位置。
   const rememberScroll = useCallback((panel: 'list' | 'detail', event: UIEvent<HTMLDivElement>) => {
@@ -320,7 +354,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     setItems([])
     setHasMore(false)
     setNextCursor(null)
-    setVerdictByFinding(new Map())
+    setRowMetaByFinding(new Map())
     setSelectedId(null)
     setDetail(null)
     setDetailError('')
@@ -330,6 +364,55 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
     resetEvidenceState()
     void loadList()
   }, [loadList])
+
+  // “全部验证”：取本任务全部候选，跳过已有同修订判读/进行中验证的，逐个后台串行发起。
+  const verifyAll = useCallback(async () => {
+    if (verifyAllRunning) return
+    const seq = ++verifyAllSeq.current
+    setVerifyAllRunning(true)
+    setVerifyAllError('')
+    setVerifyAllProgress({ done: 0, total: 0 })
+    try {
+      // 列表分页取全量（不受当前已加载页限制）。
+      const all: WebApiFindingSummary[] = []
+      let cursor: string | undefined
+      do {
+        const page = await listWebApiFindings(task.id, 50, cursor)
+        if (seq !== verifyAllSeq.current) return
+        all.push(...page.items)
+        cursor = page.has_more ? (page.next_cursor ?? undefined) : undefined
+      } while (cursor)
+      const inspected = await Promise.all(all.map(async (item) => {
+        try {
+          const [verifications, detail] = await Promise.all([
+            listWebApiVerifications(task.id, item.finding_id, 50),
+            getWebApiFinding(task.id, item.finding_id),
+          ])
+          const judged = verifications.items.some((v) => !!v.verdict && v.source_revision_id === detail.revision_id)
+          const inProgress = verifications.items.some((v) => !v.verdict)
+          const autoStarted = detail.auto_verify?.state === 'started'
+          return judged || inProgress || autoStarted ? null : detail
+        } catch {
+          return null
+        }
+      }))
+      if (seq !== verifyAllSeq.current) return
+      const targets = inspected.filter((detail): detail is WebApiFindingDetail => detail !== null)
+      setVerifyAllProgress({ done: 0, total: targets.length })
+      for (const detail of targets) {
+        if (seq !== verifyAllSeq.current) return
+        await onStartVerification({ taskID: task.id, findingID: detail.finding_id, origins: task.origins, source: detail, activate: false })
+        if (seq !== verifyAllSeq.current) return
+        setVerifyAllProgress((prev) => ({ ...prev, done: prev.done + 1 }))
+      }
+      onVerificationStarted?.()
+      void loadList()
+    } catch (err) {
+      if (seq === verifyAllSeq.current) setVerifyAllError(err instanceof Error ? err.message : String(err))
+    } finally {
+      if (seq === verifyAllSeq.current) setVerifyAllRunning(false)
+    }
+  }, [verifyAllRunning, task.id, task.origins, onStartVerification, onVerificationStarted, loadList])
 
   const toggleEvidence = useCallback((evidenceId: string) => {
     if (expandedEvidenceId === evidenceId) {
@@ -386,15 +469,33 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
             {t('webapi.findingsTitle')}
             <span className="font-mono text-[11px] tabular-nums text-muted-foreground">{items.length}{hasMore ? '+' : ''}</span>
           </span>
-          <Tooltip>
-            <TooltipTrigger asChild>
-              <Button type="button" variant="ghost" size="icon-xs" onClick={refresh} disabled={loadingList} aria-label={t('webapi.refresh')} className="text-muted-foreground">
-                {loadingList ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
-              </Button>
-            </TooltipTrigger>
-            <TooltipContent>{t('webapi.refresh')}</TooltipContent>
-          </Tooltip>
+          <div className="flex shrink-0 items-center gap-1.5">
+            <Button
+              type="button"
+              variant="outline"
+              size="sm"
+              onClick={() => { void verifyAll() }}
+              disabled={verifyAllRunning || loadingList}
+              className="h-7 gap-1 px-2 text-[12px]"
+            >
+              {verifyAllRunning && <Loader2 className="h-3.5 w-3.5 animate-spin" />}
+              {verifyAllRunning
+                ? t('webapi.verifyAllProgress', { done: verifyAllProgress.done, total: verifyAllProgress.total })
+                : t('webapi.verifyAll')}
+            </Button>
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <Button type="button" variant="ghost" size="icon-xs" onClick={refresh} disabled={loadingList} aria-label={t('webapi.refresh')} className="text-muted-foreground">
+                  {loadingList ? <Loader2 className="h-3.5 w-3.5 animate-spin" /> : <RefreshCw className="h-3.5 w-3.5" />}
+                </Button>
+              </TooltipTrigger>
+              <TooltipContent>{t('webapi.refresh')}</TooltipContent>
+            </Tooltip>
+          </div>
         </div>
+        {verifyAllError && (
+          <div role="alert" className="shrink-0 border-b border-border/60 px-3 py-1 text-[11px] text-destructive">{verifyAllError}</div>
+        )}
         <div ref={listScrollRef} onScroll={(event) => rememberScroll('list', event)} className="min-h-0 flex-1 overflow-auto">
           {loadingList && items.length === 0 ? (
             <div className="flex h-full items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
@@ -415,13 +516,21 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
                 >
                   <span className="flex w-full items-center justify-between gap-2">
                     <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{item.number}</span>
-                    {verdictByFinding.get(item.finding_id) ? (
-                      <span className="shrink-0" title={t('webapi.verdictModelLabel')}>
-                        <VerdictBadge verdict={verdictByFinding.get(item.finding_id)} showModelLabel={false} className="text-[11px]" />
-                      </span>
-                    ) : (
-                      <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
-                    )}
+                    <span className="flex shrink-0 items-center gap-1.5">
+                      {rowMetaByFinding.get(item.finding_id)?.autoState && (
+                        <AutoVerifyBadge
+                          state={rowMetaByFinding.get(item.finding_id)!.autoState!}
+                          errorKind={rowMetaByFinding.get(item.finding_id)?.autoErrorKind}
+                        />
+                      )}
+                      {rowMetaByFinding.get(item.finding_id)?.verdict ? (
+                        <span className="shrink-0" title={t('webapi.verdictModelLabel')}>
+                          <VerdictBadge verdict={rowMetaByFinding.get(item.finding_id)?.verdict} showModelLabel={false} className="text-[11px]" />
+                        </span>
+                      ) : (
+                        <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
+                      )}
+                    </span>
                   </span>
                   <span className="findings-list-title text-[13px] leading-[1.4] text-foreground" title={item.title}>{item.title}</span>
                 </button>
@@ -479,7 +588,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
             launchView={launchView}
             onDismissLaunch={() => { if (findingKey) onDismissVerificationLaunch(findingKey) }}
             onResetLaunch={() => { if (findingKey && detail) { onResetVerificationLaunch(findingKey); void loadDetail(detail.finding_id) } }}
-            onVerificationStarted={() => { onVerificationStarted?.(); void loadVerdicts(items) }}
+            onVerificationStarted={() => { onVerificationStarted?.(); void loadRowMeta(items) }}
             retestLaunchView={retestLaunchView}
             onDismissRetestLaunch={() => { if (findingKey) onDismissRetestLaunch(findingKey) }}
             onResetRetestLaunch={() => { if (findingKey && detail) { onResetRetestLaunch(findingKey); void loadDetail(detail.finding_id) } }}
@@ -490,6 +599,35 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
       </div>
     </div>
   )
+}
+
+// 自动验证失败类型：no_result/run_turn/interrupted 翻译，其它原样显示。
+function autoVerifyKindLabel(t: (key: string) => string, kind?: string): string {
+  if (kind === 'no_result') return t('webapi.autoVerifyKindNoResult')
+  if (kind === 'run_turn') return t('webapi.autoVerifyKindRunTurn')
+  if (kind === 'interrupted') return t('webapi.autoVerifyKindInterrupted')
+  return kind || ''
+}
+
+// 自动验证行徽标：验证中（蓝，转圈）/ 待验证（灰）/ 验证失败（红，title=错误类型）。
+function AutoVerifyBadge({ state, errorKind }: { state: 'pending' | 'started' | 'failed'; errorKind?: string }) {
+  const { t } = useTranslation('chat')
+  if (state === 'started') {
+    return (
+      <span className="ws-st-badge shrink-0 gap-1 bg-primary/10 text-[10.5px] text-primary">
+        <Loader2 className="h-2.5 w-2.5 animate-spin" aria-hidden />
+        {t('webapi.autoVerifyStates.started')}
+      </span>
+    )
+  }
+  if (state === 'failed') {
+    return (
+      <span className="ws-st-badge ws-st-new shrink-0 text-[10.5px]" title={errorKind || undefined}>
+        {t('webapi.autoVerifyStates.failed')}
+      </span>
+    )
+  }
+  return <span className="ws-st-badge ws-st-unconfirmed shrink-0 text-[10.5px]">{t('webapi.autoVerifyStates.pending')}</span>
 }
 
 function FindingDetailBody({
@@ -586,6 +724,21 @@ function FindingDetailBody({
               <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{detail.number}</span>
               <h2 className="text-[16px] font-semibold leading-[1.4] text-foreground">{content.title || t('webapi.untitledFinding')}</h2>
               <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
+              {/* R-AV：生效等级（人工处置优先，其次 AI 建议）与来源；空则显示“未定级”。 */}
+              <span className="flex shrink-0 items-center gap-1.5">
+                {detail.severity_effective ? (
+                  <>
+                    <SeverityBadge severity={detail.severity_effective} suggested={detail.severity_source === 'ai'} compact />
+                    <span className="text-[11px] text-muted-foreground">
+                      {detail.severity_source === 'human'
+                        ? t('webapi.severitySourceHuman')
+                        : detail.severity_source === 'ai' ? t('webapi.severitySourceAI') : t('webapi.unrated')}
+                    </span>
+                  </>
+                ) : (
+                  <SeverityBadge severity="" compact />
+                )}
+              </span>
               {subagentNumber && (
                 <span className="ws-st-badge shrink-0 bg-slate-100 text-[10.5px] text-slate-600 dark:bg-slate-800 dark:text-slate-300" title={t('webapi.findingSourceSubagentNote')}>
                   {t('webapi.findingSourceSubagent')} <OracleNumber number={subagentNumber} />
@@ -605,6 +758,11 @@ function FindingDetailBody({
             <div className="mt-1 text-[12px] text-muted-foreground">
               {t('webapi.revision')} {detail.revision} · {formatTime(detail.revision_created_at || detail.updated_at || detail.created_at || '')}
             </div>
+            {detail.auto_verify?.state === 'failed' && (
+              <p role="alert" className="mt-1 text-xs text-destructive">
+                {t('webapi.autoVerifyFailed', { kind: autoVerifyKindLabel(t, detail.auto_verify.error_kind) })}
+              </p>
+            )}
             {exportError && <p role="alert" className="mt-1 text-xs text-destructive">{exportError}</p>}
           </header>
 

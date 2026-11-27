@@ -1516,12 +1516,21 @@ export default function VulnCardPage({
               <div className="flex flex-col items-start justify-between gap-3 sm:flex-row sm:flex-wrap">
                 <div className="min-w-0 flex-1 space-y-2">
                   <div className="flex flex-wrap items-center gap-2">
-                    {card.header.severity ? (
+                    {card.header.severity_effective ? (
+                      <SeverityBadge severity={card.header.severity_effective} suggested={card.header.severity_source === 'ai'} />
+                    ) : card.header.severity ? (
                       <SeverityBadge severity={card.header.severity} />
                     ) : card.header.suggested_severity ? (
                       <SeverityBadge severity={card.header.suggested_severity} suggested />
                     ) : (
                       <SeverityBadge severity="" />
+                    )}
+                    {(card.header.severity_source === 'human' || card.header.severity_source === 'ai' || card.header.severity_source === 'none') && (
+                      <span className="text-[11px] text-muted-foreground">
+                        {card.header.severity_source === 'human'
+                          ? t('webapi.severitySourceHuman')
+                          : card.header.severity_source === 'ai' ? t('webapi.severitySourceAI') : t('webapi.unrated')}
+                      </span>
                     )}
                     <h1 className="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-tight text-foreground sm:text-[17px]">
                       {card.header.title_template.split(' · ').map((segment, index) => (

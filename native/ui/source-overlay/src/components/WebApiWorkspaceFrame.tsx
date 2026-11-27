@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BarChart3, FileText, Globe, ListChecks } from 'lucide-react'
+import { BarChart3, FileText, Globe, ListChecks, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@cyber/theme'
 import type { WebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
@@ -25,12 +25,13 @@ interface NavGroup {
   items: NavItem[]
 }
 
-// 工作区二级导航：结果（候选/报告）· 可观测（流量）· 统计（用量）。
+// 工作区二级导航：结果（候选/漏洞/报告）· 可观测（流量）· 统计（用量）。
 const GROUPS: NavGroup[] = [
   {
     labelKey: 'webapi.workspaceGroupResults',
     items: [
       { view: 'findings', labelKey: 'webapi.findings', icon: ListChecks, countKey: 'findings' },
+      { view: 'vulns', labelKey: 'webapi.vulns', icon: ShieldAlert, countKey: null },
       { view: 'reports', labelKey: 'webapi.reports', icon: FileText, countKey: 'reports' },
     ],
   },

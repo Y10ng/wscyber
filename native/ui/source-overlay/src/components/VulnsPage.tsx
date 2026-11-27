@@ -541,7 +541,11 @@ export default function VulnsPage({
                           <StatusBadge status={item.status} />
                         </td>
                         <td className="px-3 py-2.5">
-                          {triage?.severity
+                          {item.severity_effective ? (
+                            <span title={item.severity_source === 'ai' ? t('webapi.severitySourceAI') : undefined}>
+                              <SeverityBadge severity={item.severity_effective} suggested={item.severity_source === 'ai'} compact />
+                            </span>
+                          ) : triage?.severity
                             ? <SeverityBadge severity={triage.severity} />
                             : item.suggested_severity
                               ? <SeverityBadge severity={item.suggested_severity} suggested compact />
@@ -622,7 +626,11 @@ export default function VulnsPage({
                     <span className="flex min-w-0 items-center gap-2">
                       <StatusBadge status={item.status} />
                       <span className="shrink-0">
-                        {triage?.severity
+                        {item.severity_effective ? (
+                          <span title={item.severity_source === 'ai' ? t('webapi.severitySourceAI') : undefined}>
+                            <SeverityBadge severity={item.severity_effective} suggested={item.severity_source === 'ai'} compact />
+                          </span>
+                        ) : triage?.severity
                           ? <SeverityBadge severity={triage.severity} />
                           : item.suggested_severity
                             ? <SeverityBadge severity={item.suggested_severity} suggested compact />

@@ -607,6 +607,8 @@ export interface WebApiTask {
   // PX：出口设置（缺省＝inherit）与实际生效值（后端按 任务→资产→全局 现查）。
   egress_proxy?: WebApiEgressSetting
   egress_effective?: WebApiEgressEffective
+  // R-AV：任务级自动验证开关（无记录＝默认开）；旧后端缺省 undefined 时按 true 渲染。
+  auto_verify?: boolean
 }
 
 // M1 研究场景：任务/资产视图里的 scenario。done_criteria 为保存的自定义文本
@@ -676,6 +678,25 @@ export interface WebApiSaveResult {
   conflict: boolean
   created: boolean
   idempotent: boolean
+}
+
+// R-AV 自动验证：任务级开关（保存即生效；关闭会把进行中的自动尝试收尾为 canceled）。
+// 响应只含 task_id 与保存后的值，由调用方合并进任务视图。
+export interface WebApiAutoVerifyResult {
+  task_id: string
+  auto_verify: boolean
+}
+
+export async function putWebApiTaskAutoVerify(taskID: string, enabled: boolean): Promise<WebApiAutoVerifyResult> {
+  return apiJSON<WebApiAutoVerifyResult>(
+    `/api/webapi/tasks/${encodeURIComponent(taskID)}/auto-verify`,
+    'Failed to save auto-verify setting',
+    {
+      method: 'PUT',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ enabled }),
+    },
+  )
 }
 
 export interface WebApiEvidence {
@@ -920,6 +941,9 @@ export interface WebApiGlobalVuln {
   triage: WebApiVulnTriage
   /** K1：成员最新带建议等级的 supported 验证；空串 = 无建议。 */
   suggested_severity: WebApiVulnSeverity
+  /** R-AV 生效等级（人工处置 > AI 建议 > 未定级）与来源 human|ai|none。 */
+  severity_effective?: string
+  severity_source?: string
 }
 
 // 严重度计数（by_severity）：none = 未定级。
@@ -955,6 +979,7 @@ export async function listWebApiGlobalVulns(params: {
   disposition?: string
   overdue?: boolean
   asset_id?: string
+  task_id?: string
   q?: string
   limit?: number
   cursor?: string
@@ -965,6 +990,7 @@ export async function listWebApiGlobalVulns(params: {
   if (params.disposition) query.set('disposition', params.disposition)
   if (params.overdue) query.set('overdue', '1')
   if (params.asset_id) query.set('asset_id', params.asset_id)
+  if (params.task_id) query.set('task_id', params.task_id)
   if (params.q) query.set('q', params.q)
   if (params.limit) query.set('limit', String(params.limit))
   if (params.cursor) query.set('cursor', params.cursor)
@@ -1003,6 +1029,9 @@ export interface WebApiVulnCardHeader {
   status: WebApiVulnStatus
   severity: WebApiVulnSeverity
   suggested_severity: WebApiVulnSeverity
+  /** R-AV 生效等级与来源（人工处置 > AI 建议 > 未定级）。 */
+  severity_effective?: string
+  severity_source?: string
   severity_reason: string
   disposition: WebApiVulnDisposition
   due_effective: string | null
@@ -1158,6 +1187,9 @@ export interface WebApiVulnCardRelated {
   severity: WebApiVulnSeverity
   /** K1/2d0afe0：同资产其他条目也带 AI 建议等级。 */
   suggested_severity: WebApiVulnSeverity
+  /** R-AV 生效等级与来源。 */
+  severity_effective?: string
+  severity_source?: string
   status: WebApiVulnStatus
 }
 
@@ -1909,6 +1941,22 @@ export interface WebApiFindingDetail {
   content: WebApiFindingContent
   evidence: WebApiFindingEvidenceSnapshot[]
   source: WebApiFindingSource
+  // R-AV：生效等级（人工处置优先，其次该候选最新 supported 验证的 AI 建议）与来源 human|ai|none。
+  severity_effective?: string
+  severity_source?: string
+  // 平台自动验证状态（旧后端缺省）。
+  auto_verify?: WebApiFindingAutoVerify | null
+}
+
+// 候选详情里的自动验证状态：state=none 表示无适用记录（开关关闭或无尝试条件）。
+export interface WebApiFindingAutoVerify {
+  enabled: boolean
+  state: 'pending' | 'started' | 'completed' | 'failed' | 'canceled' | 'none'
+  error_kind?: string
+  run_id?: string
+  verification_id?: string
+  started_at?: string
+  ended_at?: string
 }
 
 export interface WebApiFindingList {
@@ -2624,6 +2672,9 @@ export interface WebApiVuln {
   triage?: WebApiVulnTriage | null
   /** K1：成员中最新带建议等级的 supported 验证；空串 = 无建议。 */
   suggested_severity?: WebApiVulnSeverity
+  /** R-AV 生效等级与来源（人工处置 > AI 建议 > 未定级）。 */
+  severity_effective?: string
+  severity_source?: string
 }
 
 export interface WebApiVulnList {

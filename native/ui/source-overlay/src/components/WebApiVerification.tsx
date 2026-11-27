@@ -26,6 +26,8 @@ export type StartVerification = (input: {
   findingID: string
   origins: string[]
   source: WebApiFindingDetail
+  /** false＝后台发起不切执行视图（“全部验证”批量用）；缺省＝手动发起并进入执行视图。 */
+  activate?: boolean
 }) => Promise<{ verification: WebApiVerificationSummary; sessionID: string }>
 
 interface Props {
