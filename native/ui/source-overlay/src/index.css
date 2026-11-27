@@ -905,4 +905,10 @@
 
 @layer utilities {
   .tabular { font-variant-numeric: tabular-nums; }
+
+  /* UI-RV2 区域全选：可聚焦只读容器用细边框标示，不改变布局。 */
+  .scoped-select:focus-visible {
+    outline: 1px solid hsl(var(--ring) / 0.55);
+    outline-offset: -1px;
+  }
 }

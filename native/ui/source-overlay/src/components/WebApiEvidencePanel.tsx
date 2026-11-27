@@ -25,10 +25,11 @@ import {
   type WebApiTask,
 } from '../api'
 import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
-import HttpPairBlock, { rawRequestText, requestTargetText } from './HttpPairBlock'
+import HttpPairBlock, { requestTargetText } from './HttpPairBlock'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 import { AuthzHintBadge, EvidenceSourceTag, OracleNumber } from './ui-badges'
 import type { RepeaterDraft } from '../lib/repeaterStore'
+import { repeaterDraftFromFlow } from '../lib/repeaterEncoding'
 import { useResizableColumns, type ResizableColumn } from '../hooks/useResizableColumns'
 import { formatDateTime } from '../lib/time'
 
@@ -424,16 +425,17 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
   // R-RP “发送到重放”失败提示：不改列表/详情状态，就近显示在工具条。
   const [sendToRepeaterError, setSendToRepeaterError] = useState('')
 
-  // 用已解码的 HTTP 视图组装 RAW 原文（未遮盖）与目标 origin；非 http(s) 不发送。
-  const sendViewToRepeater = useCallback((rawView: TrafficHttpView | null, url: string) => {
-    if (!rawView || !onSendToRepeater) return
+  // 用原始 Flow 组装重放草稿（未遮盖，保存原始字节与按 Content-Type 自动选择的编码）；
+  // 非 http(s) 不发送。
+  const sendViewToRepeater = useCallback((flow: TrafficFlow | null, url: string) => {
+    if (!flow || !onSendToRepeater) return
     const target = httpOrigin(url)
     if (!target) {
       setSendToRepeaterError(t('webapi.repeaterUnsupportedRecord'))
       return
     }
     setSendToRepeaterError('')
-    onSendToRepeater({ raw: rawRequestText(rawView, false), target })
+    onSendToRepeater(repeaterDraftFromFlow(flow, target))
   }, [onSendToRepeater, t])
 
   const sendSelectedToRepeater = async () => {
@@ -443,7 +445,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     try {
       // 详情可能处于遮盖模式；重放需要原文，单独取一次未遮盖证据。
       const fetched = await getWebApiEvidence(task.id, id)
-      sendViewToRepeater(aopFlowToHttpView(decodeEvidenceFlow(fetched)), detail.metadata.url)
+      sendViewToRepeater(decodeEvidenceFlow(fetched), detail.metadata.url)
     } catch (err) {
       setSendToRepeaterError(err instanceof Error ? err.message : String(err))
     }
@@ -454,7 +456,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     setSendToRepeaterError('')
     try {
       const fetched = await getWebApiEvidence(task.id, item.evidence_id)
-      sendViewToRepeater(aopFlowToHttpView(decodeEvidenceFlow(fetched)), item.url)
+      sendViewToRepeater(decodeEvidenceFlow(fetched), item.url)
     } catch (err) {
       setSendToRepeaterError(err instanceof Error ? err.message : String(err))
     }
@@ -467,7 +469,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
       setSendToRepeaterError(t('webapi.repeaterUnsupportedRecord'))
       return
     }
-    sendViewToRepeater(egressView, egressDetail.summary.url)
+    sendViewToRepeater(egressFlow, egressDetail.summary.url)
   }
   // 两个来源各自独立的列宽（localStorage 键不同），互不影响。
   const httpColumns = useResizableColumns(HTTP_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)

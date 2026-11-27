@@ -1,0 +1,103 @@
+import { useState, type CSSProperties } from 'react'
+import { Check, Copy } from 'lucide-react'
+import { Prism as SyntaxHighlighter } from 'react-syntax-highlighter'
+import { oneDark, oneLight } from 'react-syntax-highlighter/dist/esm/styles/prism'
+import { cn } from '@cyber/theme'
+import { useScopedSelectAll } from '../../../../src/hooks/useScopedSelectAll'
+
+/* -------------------------------------------------- */
+
+export interface CodeBlockProps {
+  code: string
+  language?: string
+  showLineNumbers?: boolean
+  maxHeight?: number
+  copyable?: boolean
+  isDark?: boolean
+  className?: string
+}
+
+const hlCustomStyle: CSSProperties = {
+  margin: 0,
+  padding: '0.75rem',
+  fontSize: '0.75rem',
+  background: 'transparent',
+  borderRadius: 0,
+}
+
+const lineNumStyle: CSSProperties = {
+  fontSize: '0.65rem',
+  minWidth: '2em',
+  opacity: 0.5,
+}
+
+export function CodeBlock({
+  code,
+  language,
+  showLineNumbers = false,
+  maxHeight,
+  copyable = false,
+  isDark = false,
+  className,
+}: CodeBlockProps) {
+  const [copied, setCopied] = useState(false)
+  const scoped = useScopedSelectAll()
+  const trimmed = code.replace(/\n$/, '')
+
+  const handleCopy = async () => {
+    await navigator.clipboard.writeText(trimmed)
+    setCopied(true)
+    setTimeout(() => setCopied(false), 2000)
+  }
+
+  const wrapClass = cn(
+    isDark
+      ? 'group relative overflow-hidden rounded-lg border border-background/20 bg-background/10'
+      : 'group relative overflow-hidden rounded-lg border border-line bg-surface-2/80',
+    className,
+  )
+
+  const scrollStyle: CSSProperties | undefined = maxHeight ? { maxHeight } : undefined
+
+  return (
+    <div className={wrapClass}>
+      {/* copy button */}
+      {copyable && (
+        <button
+          type="button"
+          onClick={handleCopy}
+          className="absolute right-2 top-2 z-10 flex h-6 w-6 items-center justify-center rounded border border-line bg-surface text-muted opacity-0 transition-opacity hover:text-fg group-hover:opacity-100"
+          aria-label="Copy code"
+        >
+          {copied ? <Check className="h-3 w-3 text-success" /> : <Copy className="h-3 w-3" />}
+        </button>
+      )}
+
+      <div
+        ref={scoped.ref}
+        tabIndex={scoped.tabIndex}
+        onMouseEnter={scoped.onMouseEnter}
+        onMouseLeave={scoped.onMouseLeave}
+        className={cn('overflow-auto', scoped.className)}
+        style={scrollStyle}
+      >
+        {language ? (
+          <SyntaxHighlighter
+            language={language}
+            style={isDark ? oneDark : oneLight}
+            PreTag="div"
+            customStyle={hlCustomStyle}
+            showLineNumbers={showLineNumbers}
+            lineNumberStyle={lineNumStyle}
+          >
+            {trimmed}
+          </SyntaxHighlighter>
+        ) : (
+          <pre className={cn('p-3 font-mono text-xs leading-relaxed', isDark ? 'text-background' : 'text-fg')}>
+            {trimmed}
+          </pre>
+        )}
+      </div>
+    </div>
+  )
+}

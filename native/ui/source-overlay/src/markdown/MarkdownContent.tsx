@@ -5,6 +5,7 @@ import remarkGfm from 'remark-gfm'
 import { remarkCjkAutolinkBoundary } from '@cyber/markdown'
 
 import { cn } from '@cyber/theme'
+import { useScopedSelectAll } from '../hooks/useScopedSelectAll'
 
 declare const require: any
 
@@ -59,8 +60,23 @@ function blockCodeText(children: ReactNode): string | null {
   return text
 }
 
-function BlockCopyButton({ code }: { code: string }) {
-  const [copied, setCopied] = useState(false)
+/** 代码块容器：支持区域全选（Ctrl/Cmd+A 只选本块），不影响复制按钮。 */
+function ScopedPre({ className, children }: { className: string; children: ReactNode }) {
+  const scoped = useScopedSelectAll()
+  return (
+    <pre
+      ref={scoped.ref}
+      tabIndex={scoped.tabIndex}
+      onMouseEnter={scoped.onMouseEnter}
+      onMouseLeave={scoped.onMouseLeave}
+      className={cn(className, scoped.className)}
+    >
+      {children}
+    </pre>
+  )
+}
+
+function BlockCopyButton({ code }: { code: string }) {  const [copied, setCopied] = useState(false)
   return (
     <button
       type="button"
@@ -234,7 +250,7 @@ export function MarkdownContent({
       pre: ({ children }) => {
         const code = blockCodeText(children)
         return (
-          <pre
+          <ScopedPre
             className={cn(
               'group relative overflow-x-auto rounded-md border border-border leading-relaxed',
               compact ? 'my-1.5 bg-input p-2' : 'my-4 bg-muted/40 p-3',
@@ -242,7 +258,7 @@ export function MarkdownContent({
           >
             {code !== null && <BlockCopyButton code={code} />}
             {children}
-          </pre>
+          </ScopedPre>
         )
       },
       code: ({ className: codeClassName, children }) => {

@@ -5,6 +5,7 @@ import { aopFlowToHttpView, type TrafficHttpView } from '@cyber/traffic'
 import { Button } from '@cyber/ui'
 import { cn } from '@cyber/theme'
 import { getWebApiEvidence } from '../api'
+import { useScopedSelectAll } from '../hooks/useScopedSelectAll'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 
 // 敏感请求/响应头：遮盖开关开启时只替换值，头名保留。
@@ -199,6 +200,7 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
   const maxNum = [...headerLines, ...bodyLines].reduce((max, line) => (line.omitted ? max : Math.max(max, line.num)), 0)
   const digits = Math.max(2, String(maxNum).length)
   const numWidth = `${digits}ch`
+  const scoped = useScopedSelectAll()
   return (
     <div className={cn(
       'flex min-w-0 flex-col overflow-hidden rounded-md border border-border bg-[var(--bg-code-light)]',
@@ -208,10 +210,17 @@ function HttpBox({ title, header, headerLines, headerCollapse, bodyLines, bodyCo
         <div className="flex min-w-0 items-center gap-1.5 font-mono font-semibold">{header}</div>
         <span className="shrink-0 text-muted-foreground">{title}</span>
       </div>
-      <div className={cn(
-        'min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[12px] leading-[1.65]',
-        fillHeight && 'min-h-0 min-[769px]:overflow-auto',
-      )}>
+      <div
+        ref={scoped.ref}
+        tabIndex={scoped.tabIndex}
+        onMouseEnter={scoped.onMouseEnter}
+        onMouseLeave={scoped.onMouseLeave}
+        className={cn(
+          'min-w-0 flex-1 overflow-x-auto py-2 font-mono text-[12px] leading-[1.65]',
+          fillHeight && 'min-h-0 min-[769px]:overflow-auto',
+          scoped.className,
+        )}
+      >
         {headerLines.length === 0 && bodyLines.length === 0 ? (
           <div className="px-3 py-1.5 text-[11.5px] text-muted-foreground">{emptyText}</div>
         ) : (

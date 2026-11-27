@@ -11,7 +11,6 @@ import {
   TooltipTrigger, useConfirm,
 } from '@cyber/ui'
 import { newID } from '@cyber/aop'
-import { aopFlowToHttpView } from '@cyber/traffic'
 import { cn } from '@cyber/theme'
 import {
   actWebApiNotification, APIError, exportWebApiVulnCard,
@@ -38,6 +37,7 @@ import VulnNotifyDialog from './VulnNotifyDialog'
 import { DialogFooterRow, DialogHeaderRow } from './ui-dialog'
 import { downloadText } from '../lib/download'
 import type { RepeaterDraft } from '../lib/repeaterStore'
+import { repeaterDraftFromFlow } from '../lib/repeaterEncoding'
 import './VulnCardPage.css'
 
 interface VulnCardPageProps {
@@ -421,7 +421,7 @@ function StepBlock({
     }
     try {
       const detail = await getWebApiEvidence(repro.task_id, step.evidence_id)
-      onSendToRepeater({ raw: rawRequestText(aopFlowToHttpView(decodeEvidenceFlow(detail)), false), target })
+      onSendToRepeater(repeaterDraftFromFlow(decodeEvidenceFlow(detail), target))
     } catch {
       onNotify(t('webapi.repeaterUnsupportedRecord'))
     }

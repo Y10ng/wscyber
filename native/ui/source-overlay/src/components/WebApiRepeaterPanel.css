@@ -28,6 +28,7 @@
 
 .repeater-panes {
   min-height: 0;
+  --repeater-split: 50%;
 }
 
 .repeater-pane {
@@ -35,11 +36,51 @@
   container-type: inline-size;
 }
 
+/* 左栏宽度跟随拖动比例（分隔条命中宽 8px，故减去一半）。堆叠时被下方窄屏规则覆盖。 */
+.repeater-pane-left {
+  flex: 0 0 calc(var(--repeater-split, 50%) - 4px);
+}
+
+/* 中间分隔：8px 命中区，默认 1px 边框线；悬停/拖动/键盘聚焦显示 2px 主色线。 */
 .repeater-divider {
+  position: relative;
+  display: flex;
   flex: none;
   align-self: stretch;
+  justify-content: center;
+  width: 8px;
+  cursor: col-resize;
+  touch-action: none;
+}
+
+.repeater-divider-line {
   width: 1px;
+  height: 100%;
   background: hsl(var(--border));
+}
+
+.repeater-divider:hover .repeater-divider-line,
+.repeater-divider:focus-visible .repeater-divider-line,
+.repeater-divider[data-dragging='true'] .repeater-divider-line {
+  width: 2px;
+  background: hsl(var(--primary));
+}
+
+.repeater-divider:focus-visible {
+  outline: 1px solid hsl(var(--primary) / 0.4);
+  outline-offset: -1px;
+}
+
+/* 可编辑文本 + 行号栏：行号与 textarea 同字体/行高，随 scrollTop 同步。 */
+.repeater-editor {
+  align-items: stretch;
+}
+
+.repeater-gutter {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-variant-ligatures: none;
+  font-size: 10.5px;
+  line-height: 18px;
 }
 
 .repeater-mono,
@@ -86,10 +127,26 @@
     overflow-y: auto;
   }
 
-  .repeater-divider {
+  /* 上下堆叠时不显示拖动：分隔恢复为 1px 横线、不可交互。 */
+  .repeater-panes .repeater-divider,
+  .repeater-divider-stacked {
     width: 100%;
     height: 1px;
     align-self: auto;
+    cursor: default;
+    pointer-events: none;
+    touch-action: auto;
+  }
+
+  .repeater-panes .repeater-divider-line,
+  .repeater-divider-stacked .repeater-divider-line {
+    width: 100%;
+    height: 1px;
+  }
+
+  .repeater-panes .repeater-divider:hover .repeater-divider-line {
+    width: 100%;
+    background: hsl(var(--border));
   }
 
   .repeater-panes .repeater-pane {
@@ -107,6 +164,15 @@
   .repeater-toolbar .repeater-toolbar-tools {
     order: 2;
     margin-left: auto;
+  }
+}
+
+/* 极窄栏：响应标题行隐藏“自动·编码”和“来自证据”文字（下拉 title 里仍可看到编码），
+   给视图切换留空间。 */
+@container (max-width: 460px) {
+  .repeater-auto-encoding,
+  .repeater-from-evidence {
+    display: none;
   }
 }
 

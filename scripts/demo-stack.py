@@ -215,6 +215,21 @@ class TargetHandler(BaseHTTPRequestHandler):
             return self._json(200, DEMO_CONFIG)
         if path == '/api/debug/error':
             return self._send(500, DEBUG_TEXT, 'text/plain; charset=utf-8')
+        if path == '/api/gbk':
+            # UI-RV2 编码演示：仅测试数据，正文为 GBK 编码的中文 HTML 页面。
+            page = '''<!doctype html>
+<html lang="zh-CN"><head><meta charset="gbk"><title>演示中文页面：库存列表</title></head>
+<body>
+<h1>演示中文页面：库存列表</h1>
+<p>本页面仅用于编码演示，全部为测试数据。</p>
+<ul>
+<li>演示物品 00001 · 文具 · 演示仓库-1</li>
+<li>演示物品 00002 · 五金 · 演示仓库-2</li>
+<li>演示物品 00003 · 包装 · 演示仓库-3</li>
+</ul>
+</body></html>
+'''
+            return self._send(200, page.encode('gbk'), 'text/html; charset=gbk')
         return self._json(404, {'error': '未找到'})
 
     do_HEAD = do_GET
