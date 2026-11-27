@@ -21,7 +21,7 @@
 
 ## 结论工具 `webapi_retest_result`
 
-参数：`conclusion`、`method`、`preconditions`、`summary`、`limitations`、`evidence[{evidence_id,relation}]`（条数不限，整体规范载荷 ≤24KiB；未知字段忽略，不报错）。归属取自原生 Invocation。
+参数：`conclusion`、`method`、`preconditions`、`summary`、`limitations`、`evidence[{evidence_id,relation}]`（条数不限，整体规范载荷 ≤24KiB；未知字段忽略，不报错；`evidence_id` 亦可为所属任务已放行且已发送的出口记录 `wx_…`，B-R4，见 `native/BOARD.md`「证据引用」）。归属取自原生 Invocation。
 
 - `reproducible`（仍可复现）需要 supporting；`fixed_in_scope`（本次范围内已修复）需要 counterevidence；`inconclusive`（无法判定）可以不带证据。
 - 只能引用本复测 session 的新证据。有效的支持/反证必须是已发送、completed、有实际 HTTP 响应、Flow 完整且未截断的原件。未发送、无响应（unknown）、截断只能作为 limitation。
@@ -37,7 +37,7 @@
 复测参数 evidence[0].relation 仅支持supporting/counterevidence/limitation
 ```
 
-形状校验通过后，跨会话证据会返回 `evidence[0].evidence_id: 只接受本复测session在本任务产生的新HTTP证据`；缺少结论所需证据时明确 `evidence` 的期望 relation（`reproducible` 对应 `supporting`，`fixed_in_scope` 对应 `counterevidence`），不因失败、不可达、超时放宽资格。
+形状校验通过后，跨会话证据会返回 `evidence[0].evidence_id: 只接受本复测session在本任务产生的新HTTP证据，或本任务的终端/浏览器出口记录（wx_…）`；缺少结论所需证据时明确 `evidence` 的期望 relation（`reproducible` 对应 `supporting`，`fixed_in_scope` 对应 `counterevidence`），不因失败、不可达、超时放宽资格。
 
 ## 表与旧库
 

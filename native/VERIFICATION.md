@@ -24,7 +24,7 @@ PUT回包为`{verification,created,idempotent}`。创建的身份/current revisi
 
 ## 结果与证据
 
-`webapi_verification_result`参数为`verdict`、`method`、`preconditions`、`summary`、`limitations`及`evidence[{evidence_id,relation}]`（条数不限，整体规范载荷 ≤24KiB；未知字段忽略，不报错）。
+`webapi_verification_result`参数为`verdict`、`method`、`preconditions`、`summary`、`limitations`及`evidence[{evidence_id,relation}]`（条数不限，整体规范载荷 ≤24KiB；未知字段忽略，不报错）。`evidence_id` 可为本验证会话的新 `webapi_http` 证据，或所属任务已放行且已发送的终端/浏览器出口记录 `wx_…`（B-R4，有 HTTP 状态才可作支持/反证，契约见 `native/BOARD.md`「证据引用」）；`key_steps`/`contrast` 仍只接受本会话完整捕获的 `webapi_http` 证据。
 
 - `supported`：本次新证据支持；`counterevidence`：本次实证反证；`inconclusive`：证据不足。这些是**模型判读**，不自动确认漏洞或认定修复。
 - 引用须同task且来自本验证session。支持/反证至少有相应关系、已发送、completed、有实际HTTP响应、Flow完整且未捕获截断的原件；200/302/500本身都不是漏洞或资格判据。

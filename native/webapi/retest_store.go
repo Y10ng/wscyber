@@ -170,7 +170,7 @@ func (s *taskStore) retestList(ctx context.Context, taskID, findingID string, li
 }
 
 // saveRetestResult 与验证结果同一不可变语义（saveImmutableResult）。
-func (s *taskStore) saveRetestResult(ctx context.Context, inv operation.Invocation, retest *retestModel, canonical []byte, args retestToolPayload, evidence []requestModel) (*RetestResultView, error) {
+func (s *taskStore) saveRetestResult(ctx context.Context, inv operation.Invocation, retest *retestModel, canonical []byte, args retestToolPayload, evidence []referencedEvidence) (*RetestResultView, error) {
 	snapshots := snapshotResultEvidence(evidence, retestEvidenceRefs(args.Evidence))
 	payload, err := json.Marshal(storedRetestResult{Canonical: string(canonical), Payload: args, Evidence: snapshots})
 	if err != nil {

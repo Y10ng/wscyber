@@ -98,7 +98,11 @@ func evidenceLine(snapshot FindingEvidenceSnapshot) string {
 	} else {
 		parts = append(parts, "无HTTP响应状态")
 	}
-	parts = append(parts, "记录状态 "+snapshot.Status)
+	if snapshot.SourceKind == evidenceSourceEgress {
+		parts = append(parts, "出口决策 "+snapshot.Status)
+	} else {
+		parts = append(parts, "记录状态 "+snapshot.Status)
+	}
 	if snapshot.Sent == nil {
 		parts = append(parts, "发送结果未知")
 	} else if !*snapshot.Sent {
@@ -110,7 +114,15 @@ func evidenceLine(snapshot FindingEvidenceSnapshot) string {
 	if snapshot.FlowSHA256 != "" {
 		parts = append(parts, "原件 "+snapshot.FlowSHA256)
 	}
-	return "- " + codeSpan(snapshot.EvidenceID) + "：" + strings.Join(parts, "；")
+	line := "- " + codeSpan(snapshot.EvidenceID) + "：" + strings.Join(parts, "；")
+	if snapshot.SourceKind == evidenceSourceEgress {
+		// 出口记录（B-R4）：如实标来源工具与“正文只保存前 4096 字节”，附已保存的预览。
+		line += "\n  - 来源：出口记录（" + egressToolLabel(snapshot.EgressTool) + "）；" + egressEvidenceNote
+		if snapshot.EgressPreview != "" {
+			line += "\n  - 已保存的响应预览：" + codeSpan(singleLine(clipRunes(snapshot.EgressPreview, 400)))
+		}
+	}
+	return line
 }
 
 var verdictLabels = map[string]string{"supported": "支持", "counterevidence": "反证", "inconclusive": "证据不足"}

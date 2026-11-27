@@ -56,7 +56,7 @@ type boardOracleArguments struct {
 	Number      string             `json:"number,omitempty" jsonschema:"description=claim/close/drop：Oracle编号，如O-001"`
 	Status      string             `json:"status,omitempty" jsonschema:"description=close：holds/refuted/blocked"`
 	Summary     string             `json:"summary,omitempty" jsonschema:"description=close/drop：结论或原因，≤2000字"`
-	EvidenceIDs []string           `json:"evidence_ids,omitempty" jsonschema:"description=close：本任务已发送evidence_id，≤20个；holds/refuted至少1个"`
+	EvidenceIDs []string           `json:"evidence_ids,omitempty" jsonschema:"description=close：本任务已发送的evidence_id（webapi_http 的 we_… 或终端/浏览器出口记录 wx_…），≤20个；holds/refuted至少1个"`
 	FindingID   string             `json:"finding_id,omitempty" jsonschema:"description=close holds：同任务候选finding_id（webapi_finding返回）"`
 }
 
@@ -378,7 +378,7 @@ func (*boardFactTool) Description() string {
 	return "Add objective facts to the task board (confirmed facts must cite sent evidence IDs from this task) or retract earlier facts by id."
 }
 func (*boardFactTool) Definition() *aop.ToolDefinition {
-	return coretool.Def("webapi_board_fact", "向任务黑板新增客观事实（confirmed 必须引用本任务已发送的 evidence_id；inferred 为推断）或按 id 撤回旧事实。事实不是漏洞结论。", boardFactArguments{})
+	return coretool.Def("webapi_board_fact", "向任务黑板新增客观事实（confirmed 必须引用本任务已发送的证据：webapi_http 的 evidence_id 或终端/浏览器出口记录 ID（wx_…）；inferred 为推断）或按 id 撤回旧事实。事实不是漏洞结论。", boardFactArguments{})
 }
 
 func validateFactArguments(args boardFactArguments) error {

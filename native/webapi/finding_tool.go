@@ -16,7 +16,7 @@ import (
 const maxFindingPayloadBytes = 24 << 10
 
 type findingEvidenceInput struct {
-	EvidenceID string `json:"evidence_id" jsonschema:"required,description=Stable evidence ID returned by webapi_http in this task"`
+	EvidenceID string `json:"evidence_id" jsonschema:"required,description=Evidence ID of this task: webapi_http evidence_id (we_…) or a terminal/browser egress record ID (wx_…, from the egress_records line of bash results)"`
 	Relation   string `json:"relation" jsonschema:"required,enum=supporting,enum=counterevidence,enum=limitation"`
 }
 
@@ -47,7 +47,7 @@ func (*findingTool) Description() string {
 	return "Save or update an unconfirmed candidate using real HTTP evidence IDs from the current task. This only persists claims; it never sends requests or confirms a vulnerability."
 }
 func (*findingTool) Definition() *aop.ToolDefinition {
-	return coretool.Def("webapi_finding", "保存或更新候选发现；只引用本任务webapi_http返回的真实evidence_id，主张不等于确认，不发送任何请求。", findingToolArguments{})
+	return coretool.Def("webapi_finding", "保存或更新候选发现；证据引用本任务 webapi_http 的 evidence_id 或终端/浏览器出口记录 ID（wx_…，bash 结果末尾 egress_records 行给出），主张不等于确认，不发送任何请求。", findingToolArguments{})
 }
 
 func findingTextError(field, value string, maximum int, required bool) error {

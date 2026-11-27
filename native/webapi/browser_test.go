@@ -75,7 +75,7 @@ func TestBrowserCommandRules(t *testing.T) {
 		`playwright open "http://a.example.test/reset?all=1" --session s2`,
 		"katana -u http://a.example.test -headless", "katana -u http://a.example.test -hl", "katana -u http://a.example.test --hybrid",
 		"katana -u http://a.example.test -aff", "katana -u http://a.example.test -automatic-form-fill", "katana -u http://a.example.test -al user:pass",
-		`bash -c "playwright click s1 '#drop-table'"`, "playwright click s1 $SEL", "katana $ARGS",
+		`bash -c "playwright click s1 '#drop-table'"`,
 	}
 	for _, command := range risky {
 		if commandReviewReason(command) == "" {
@@ -86,6 +86,8 @@ func TestBrowserCommandRules(t *testing.T) {
 		"playwright goto http://a.example.test/items", "playwright open http://a.example.test --session s1", "playwright click s1 '#next-page'",
 		"playwright screenshot s1", `playwright inner-text s1 "#delete-help"`, "playwright snapshot s1 --json", "playwright close s1",
 		"katana -u http://a.example.test -d 2 -jc", "katana -u http://a.example.test -headless=false", "katana -list urls.txt -silent",
+		// B-R4：参数含动态展开不再单独审批（字面参数的破坏性信号照常核对）。
+		"playwright click s1 $SEL", `playwright goto "$BASE/items"`, "katana -u $URL -d 2",
 	}
 	for _, command := range safe {
 		if reason := commandReviewReason(command); reason != "" {

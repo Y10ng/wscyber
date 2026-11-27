@@ -102,19 +102,19 @@ func (r *credentialResolver) replace(text string) (string, error) {
 		parts := credentialPlaceholderPattern.FindStringSubmatch(token)
 		id, kind := parts[1], parts[2]
 		if r.assetID == "" {
-			firstErr = fmt.Errorf("占位符 %s 无法解析：任务未关联资产", token)
+			firstErr = fmt.Errorf("占位符 %s 无法解析：本任务没有关联资产测试账号，不能使用 {{cred:…}} 占位符；请直接使用任务里已有的认证材料", token)
 			return token
 		}
 		item, ok := r.byID[id]
 		if !ok {
-			firstErr = fmt.Errorf("占位符 %s 的凭据 ID 不属于本任务关联资产", token)
+			firstErr = fmt.Errorf("占位符 %s 的凭据 ID 不属于本任务关联资产；请改用首条消息“测试账号”块里列出的凭据 ID", token)
 			return token
 		}
 		if kind == "username" {
 			return item.username
 		}
 		if !item.hasSecret {
-			firstErr = fmt.Errorf("占位符 %s 的凭据未设置 secret", token)
+			firstErr = fmt.Errorf("占位符 %s 的凭据未设置 secret；请只用其 username 占位符或改用其它已设 secret 的凭据", token)
 			return token
 		}
 		return item.secret

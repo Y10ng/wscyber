@@ -282,7 +282,7 @@ func (s *taskStore) saveImmutableResult(ctx context.Context, inv operation.Invoc
 	return false, nil
 }
 
-func (s *taskStore) saveVerificationResult(ctx context.Context, inv operation.Invocation, verification *verificationModel, canonical []byte, args verificationToolPayload, evidence []requestModel) (*VerificationResultView, error) {
+func (s *taskStore) saveVerificationResult(ctx context.Context, inv operation.Invocation, verification *verificationModel, canonical []byte, args verificationToolPayload, evidence []referencedEvidence) (*VerificationResultView, error) {
 	snapshots := snapshotResultEvidence(evidence, args.Evidence)
 	payload, err := json.Marshal(storedVerificationResult{Canonical: string(canonical), Payload: args, Evidence: snapshots})
 	if err != nil {
@@ -310,10 +310,10 @@ func (s *taskStore) saveVerificationResult(ctx context.Context, inv operation.In
 	return &VerificationResultView{SessionID: model.SessionID, TurnID: model.TurnID, CallID: model.CallID, Payload: args, Evidence: snapshots, CreatedAt: model.CreatedAt}, nil
 }
 
-func snapshotResultEvidence(evidence []requestModel, refs []verificationEvidenceInput) []FindingEvidenceSnapshot {
+func snapshotResultEvidence(evidence []referencedEvidence, refs []verificationEvidenceInput) []FindingEvidenceSnapshot {
 	snapshots := make([]FindingEvidenceSnapshot, len(evidence))
 	for index := range evidence {
-		snapshots[index] = snapshotFindingEvidence(evidence[index], refs[index].Relation)
+		snapshots[index] = evidence[index].snapshot(refs[index].Relation)
 	}
 	return snapshots
 }

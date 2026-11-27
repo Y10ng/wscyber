@@ -60,7 +60,8 @@ type UsageTask struct {
 }
 
 // UsageSession 是任务用量“按会话”的一行。Role：research / verification / report / retest / subagent，
-// 以及 evaluator（持续探索评估调用，session_id 为其研究会话，与研究会话的 Agent 轮分行）。
+// 以及 evaluator（持续探索评估调用，session_id 为其研究会话，与研究会话的 Agent 轮分行）、
+// compactor（上下文压缩调用，session_id 为被压缩的会话，单独一行，B-R4）。
 type UsageSession struct {
 	SessionID string `json:"session_id"`
 	Role      string `json:"role"`

@@ -225,7 +225,7 @@ func TestWebAPICredentialPlaceholderErrorsSendNothing(t *testing.T) {
 	cases := []struct {
 		name, session, placeholder, want string
 	}{
-		{"no asset", plain.Task.InitialSessionID, "{{cred:alice.secret}}", "任务未关联资产"},
+		{"no asset", plain.Task.InitialSessionID, "{{cred:alice.secret}}", "本任务没有关联资产测试账号，不能使用 {{cred:…}} 占位符；请直接使用任务里已有的认证材料"},
 		{"other asset", f.task.InitialSessionID, "{{cred:other.secret}}", "不属于本任务关联资产"},
 		{"no secret", f.task.InitialSessionID, "{{cred:empty.secret}}", "未设置 secret"},
 	}
@@ -234,7 +234,8 @@ func TestWebAPICredentialPlaceholderErrorsSendNothing(t *testing.T) {
 			before := f.target.count()
 			inv := operation.Invocation{SessionID: test.session, TurnID: "turn-errors", CallID: fmt.Sprintf("bad-%d", index)}
 			result, _, text := f.invokeHTTP(t, inv, "POST", f.target.server.URL+"/login/alice", "x="+test.placeholder, nil)
-			if !result.IsError || !strings.Contains(text, test.placeholder) || !strings.Contains(text, test.want) || !strings.Contains(text, "0发送") || f.target.count() != before {
+			// B-R4：占位符无法解析是模型可修正的输入错误，不终止本轮。
+			if !result.IsError || result.Terminate || !strings.Contains(text, test.placeholder) || !strings.Contains(text, test.want) || !strings.Contains(text, "0发送") || f.target.count() != before {
 				t.Fatalf("error = %s, hits %d→%d", text, before, f.target.count())
 			}
 		})

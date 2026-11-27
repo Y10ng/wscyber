@@ -80,6 +80,14 @@ type FindingEvidenceSnapshot struct {
 	CreatedAt          string `json:"created_at"`
 	CompletedAt        string `json:"completed_at,omitempty"`
 	FlowSHA256         string `json:"flow_sha256,omitempty"`
+	// SourceKind：request（webapi_requests 证据）或 egress（终端/浏览器/爬虫出口记录 wx_…，B-R4）。
+	// 旧快照无此字段，序列化时补 request（见 evidence_ref.go MarshalJSON）。
+	SourceKind string `json:"source_kind"`
+	// 以下仅 egress：EgressTool 为 terminal|browser|katana；EgressPreview 为已保存的响应正文预览（≤4096 字节）；
+	// Note 固定说明“正文只保存前 4096 字节”。
+	EgressTool    string `json:"egress_tool,omitempty"`
+	EgressPreview string `json:"egress_preview,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 type FindingRevisionSummary struct {
@@ -115,7 +123,7 @@ var (
 	errFindingCallConflict = errors.New("同一原生call已保存不同候选载荷，拒绝冲突重投")
 	errFindingNotFound     = errors.New("finding_id: 本任务候选不存在；更新只能引用本任务已保存的 finding_id")
 	errFindingRevision     = errors.New("expected_revision已陈旧，未覆盖当前候选")
-	errFindingEvidence     = errors.New("证据必须是当前任务已保存的真实HTTP记录且不得重复")
+	errFindingEvidence     = errors.New("证据必须是当前任务已保存的真实HTTP记录或已发送的出口记录且不得重复")
 	errFindingSaveUnknown  = errors.New("候选保存结果未确认，请先按原生call核对；不自动重试")
 )
 
@@ -141,7 +149,7 @@ func snapshotFindingEvidence(model requestModel, relation string) FindingEvidenc
 		EvidenceID: model.ID, Relation: relation, SessionID: model.SessionID, TurnID: model.TurnID, CallID: model.CallID,
 		Method: model.Method, URL: model.URL, RequestFingerprint: model.Fingerprint, Status: model.Status, Reason: model.Reason,
 		Sent: nullableBool(model.Sent), PreviewTruncated: model.PreviewTruncated, CaptureTruncated: model.CaptureTruncated,
-		CreatedAt: model.CreatedAt, CompletedAt: model.CompletedAt.String,
+		CreatedAt: model.CreatedAt, CompletedAt: model.CompletedAt.String, SourceKind: evidenceSourceRequest,
 	}
 	if model.StatusCode.Valid {
 		snapshot.HTTPStatus = &model.StatusCode.Int64
@@ -154,7 +162,7 @@ func snapshotFindingEvidence(model requestModel, relation string) FindingEvidenc
 }
 
 func (s *taskStore) saveFinding(ctx context.Context, inv operation.Invocation, taskID string, args findingToolArguments, canonical []byte) (*FindingDetail, error) {
-	evidence := make([]requestModel, 0, len(args.Content.Evidence))
+	evidence := make([]referencedEvidence, 0, len(args.Content.Evidence))
 	now := time.Now().UTC().Format(time.RFC3339Nano)
 	var revision *findingRevisionModel
 	var findingTimes findingModel
@@ -192,22 +200,35 @@ func (s *taskStore) saveFinding(ctx context.Context, inv operation.Invocation, t
 		}
 		var problems toolValidationErrors
 		for index, reference := range args.Content.Evidence {
+			if isEgressRecordID(reference.EvidenceID) {
+				// 终端/浏览器/爬虫出口记录（B-R4）：同任务、已放行且已发送。
+				model, err := egressEvidenceByID(ctx, tx, taskID, reference.EvidenceID)
+				if err != nil {
+					return err
+				}
+				if problem := egressEvidenceProblem(model); problem != "" {
+					problems.add(fieldInputError{errFindingEvidence, fmt.Sprintf("content.evidence[%d].evidence_id=%q %s", index, reference.EvidenceID, problem)})
+					continue
+				}
+				evidence = append(evidence, referencedEvidence{egress: model})
+				continue
+			}
 			var model requestModel
 			if err := tx.NewSelect().Model(&model).Where("task_id = ? AND id = ?", taskID, reference.EvidenceID).Limit(1).Scan(ctx); err != nil {
 				if errors.Is(err, sql.ErrNoRows) {
-					problems.add(fieldInputError{errFindingEvidence, fmt.Sprintf("content.evidence[%d].evidence_id: 证据必须是当前任务已保存的真实HTTP记录且不得重复；只能引用本任务 webapi_http 返回的 evidence_id", index)})
+					problems.add(fieldInputError{errFindingEvidence, fmt.Sprintf("content.evidence[%d].evidence_id: 证据必须是当前任务已保存的真实HTTP记录或出口记录且不得重复；只能%s", index, evidenceReferenceHint)})
 					continue
 				}
 				return err
 			}
-			evidence = append(evidence, model)
+			evidence = append(evidence, referencedEvidence{request: &model})
 		}
 		if err := problems.err(); err != nil {
 			return fieldInputError{errFindingEvidence, err.Error()}
 		}
 		snapshots := make([]FindingEvidenceSnapshot, len(evidence))
 		for index := range evidence {
-			snapshots[index] = snapshotFindingEvidence(evidence[index], args.Content.Evidence[index].Relation)
+			snapshots[index] = evidence[index].snapshot(args.Content.Evidence[index].Relation)
 		}
 		payload, err := json.Marshal(storedFindingPayload{Canonical: string(canonical), Content: args.Content, Evidence: snapshots})
 		if err != nil {

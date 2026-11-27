@@ -571,6 +571,7 @@ type egressExtension struct {
 	toolDir  string
 	resource *proxytool.Resource
 	sub      *corehooks.Subscription
+	afterSub *corehooks.Subscription
 	endpoint *egressEndpoint
 }
 
@@ -605,6 +606,9 @@ func (x *egressExtension) Load(scope *extension.Scope) error {
 	// 上游拨号按连接现查出口生效值（PX1）：上游 hub.dial 对本扩展登记的令牌（租约无专用 dial）走 State 当前 Dial。
 	hub.State().SetAutoDial(egressAutoDialLabel, x.endpoint.dialUpstream)
 	x.sub = toolhooks.FlowCompletedObserved.On(registry, "wscyber-egress", x.endpoint.flowCompleted)
+	// bash 结果末尾附本次调用的出口记录 ID（B-R4，供事实/候选直接引用）：上游 tool.after 是结果变换扩展点，
+	// 前台进程返回前已等待本令牌在途 flow 落库（release 排空），此时按 session/turn/call 读得到本次记录。
+	x.afterSub = toolhooks.After.On(registry, "wscyber-egress-records", x.store.appendEgressRecords)
 	if err := x.resource.Start(scope.Init()); err != nil {
 		return err
 	}
@@ -620,6 +624,9 @@ func (x *egressExtension) Close(ctx context.Context) error {
 	}
 	if x.sub != nil {
 		err = errors.Join(err, x.sub.Close(ctx))
+	}
+	if x.afterSub != nil {
+		err = errors.Join(err, x.afterSub.Close(ctx))
 	}
 	return err
 }

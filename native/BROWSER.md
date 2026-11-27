@@ -44,7 +44,7 @@
 - `high_risk`：
   - `playwright` 动作类子命令（`open goto content screenshot pdf network tab-new click dblclick tap press type fill select-option check uncheck dispatch-event autofill set-input-files upload evaluate set-extra-headers template`）的任一参数（选择器、URL、填入值、脚本、头 JSON）命中现有破坏性信号（与 `webapi_http` 同一 `dangerousText`：delete/remove/destroy/drop/truncate/purge/erase/wipe/reset/revoke/shutdown/terminate、删除/清空/销毁/注销，含 camelCase 与 URL 编码）→ 审批。只读提取（inner-text、snapshot、url、cookie-list…）、无信号的导航/截图/点击不审批。
   - `katana` 带主动交互参数 → 审批：`-headless`/`-hl`（会点击页面按钮，含提交按钮）、`-hybrid`/`-hh`（点击 onclick 链接）、`-automatic-form-fill`/`-aff`（自动填表并提交）、`-auto-login`/`-al`。普通只读爬取不审批。
-  - 两者参数含动态展开（`$VAR`、`$(…)`）时无法静态核对，也要求审批；命令边界（`command.before`，注册命令会经过）对未批准的命中再兜底拒绝。
+  - 两者参数含动态展开（`$VAR`、`$(…)`）本身不触发审批（B-R4 放宽），只按字面参数上的上述信号判定；命令边界（`command.before`，注册命令会经过）对未批准的命中再兜底拒绝。
 - 子 Agent `oracle_explorer` 白名单不含终端，因而不能用这两个命令（未改）。
 
 ## 已知限制

@@ -278,7 +278,7 @@ func unsentStatus(state guardrail.ReviewState) string {
 // 只读工具与平台结果工具不审批。审批在工具执行前完成，不计入终端命令超时。
 func (c *Capability) ApprovalExtension() extension.Extension {
 	var subscriptions []*corehooks.Subscription
-	var usageObserver interface{ Cancel() }
+	var usageObserver, compactObserver interface{ Cancel() }
 	return extension.Func{
 		LoadFunc: func(scope *extension.Scope) error {
 			registry, err := extension.Use[*corehooks.Registry](scope)
@@ -294,6 +294,10 @@ func (c *Capability) ApprovalExtension() extension.Extension {
 			subscriptions = append(subscriptions, c.subagentSubscriptions(registry)...)
 			if observer := stream.Observe(c.observeSubsessionUsage); observer != nil {
 				usageObserver = observer
+			}
+			// 压缩调用用量归属（B-R4，见 compact_usage.go）：观察 compact_start/compact_end 状态事件。
+			if observer := stream.Observe(c.compactions.observe); observer != nil {
+				compactObserver = observer
 			}
 			subscriptions = append(subscriptions,
 				toolhooks.Before.On(registry, "wscyber-webapi-approval", func(ctx context.Context, event toolhooks.CallEvent) (toolhooks.Admission, error) {
@@ -311,6 +315,9 @@ func (c *Capability) ApprovalExtension() extension.Extension {
 			var result error
 			if usageObserver != nil {
 				usageObserver.Cancel()
+			}
+			if compactObserver != nil {
+				compactObserver.Cancel()
 			}
 			for _, subscription := range subscriptions {
 				result = errors.Join(result, subscription.Close(ctx))

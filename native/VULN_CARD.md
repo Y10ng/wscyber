@@ -51,7 +51,7 @@
 
 - `verifications[]`：成员全部验证（含未出结果），按结果时间（无结果按创建时间）倒序：`{verification_id, task_id, finding_id, finding_number, session_id, created_at, verdict|null, method, preconditions, summary, limitations, suggested_severity, severity_reason, has_repro, evidence_count, saved_at|null}`。
 - `members[]`：同资产漏洞库成员视图。
-- `evidence[]`：候选当前修订声称的证据（source=candidate）、验证结果证据、关键步骤与对照证据（relation=key_step/contrast）、复测证据（source=retest），按 task+evidence_id 去重，最多列 200 条；`evidence_count` 为去重总数。
+- `evidence[]`：候选当前修订声称的证据（source=candidate）、验证结果证据、关键步骤与对照证据（relation=key_step/contrast）、复测证据（source=retest），按 task+evidence_id 去重，最多列 200 条；`evidence_count` 为去重总数。每项带 `source_kind: "request"|"egress"`；引用终端/浏览器出口记录（`wx_…`，B-R4）时另带 `egress_tool`、`egress_preview`（≤4096 字节已保存预览）与 `note`（“正文只保存前 4096 字节”），见 `native/BOARD.md`「证据引用」。
 - `changes[]`：该键全部 `vuln.*` 审计（rename/move/merge/triage/curl_unmasked/replay/notify/retest_request），新到旧，同审计接口项格式。
 
 ## `GET /api/webapi/vulns/{key}/card/curl?step=N&mask=0|1`

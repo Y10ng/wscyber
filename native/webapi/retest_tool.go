@@ -12,7 +12,7 @@ import (
 
 // retestEvidenceInput 与verificationEvidenceInput同字段（仅schema描述不同），可逐项转换后复用验证证据核对。
 type retestEvidenceInput struct {
-	EvidenceID string `json:"evidence_id" jsonschema:"required,description=New webapi_http evidence ID from this retest session"`
+	EvidenceID string `json:"evidence_id" jsonschema:"required,description=New webapi_http evidence ID from this retest session, or a terminal/browser egress record ID (wx_…) of this task"`
 	Relation   string `json:"relation" jsonschema:"required,enum=supporting,enum=counterevidence,enum=limitation"`
 }
 

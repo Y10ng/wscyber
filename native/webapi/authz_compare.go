@@ -154,7 +154,13 @@ type AuthzCompareVariant struct {
 	TLSWarning *TLSWarning `json:"tls_warning,omitempty"`
 
 	detail string
+	// headers：变体响应头 "Name: value" 行（按存证顺序、有界，见 authzVariantHeadersBudget）；无响应为 nil。
+	headers          []string
+	headersTruncated bool
 }
+
+// authzVariantHeadersBudget 是越权对比结果里每个变体响应头的上限（各行字节之和）。
+const authzVariantHeadersBudget = 2 << 10
 
 type preparedAuthzVariant struct {
 	input  authzCompareVariantInput
@@ -170,7 +176,7 @@ func (t *authzCompareTool) Execute(ctx context.Context, arguments string) (*aop.
 	}
 	args, err := coretool.ParseArgs[authzCompareArguments](arguments)
 	if err != nil {
-		return stopTool(strictToolJSONError(err, arguments).Error() + "；期望合法请求JSON；0发送"), nil
+		return inputError(strictToolJSONError(err, arguments).Error() + "；期望合法请求JSON；0发送"), nil
 	}
 	task, err := t.store.taskForSession(ctx, inv.SessionID)
 	if err != nil || task == nil {
@@ -180,8 +186,12 @@ func (t *authzCompareTool) Execute(ctx context.Context, arguments string) (*aop.
 	if err != nil {
 		return redactToolResult(stopTool("读取测试账号或密钥失败；0发送"), resolver), nil
 	}
+	// fail：需要人工核对（读库/存储失败等）→ 终止本轮；invalid：模型可自行修正的输入错误 → 不终止（B-R4）。
 	fail := func(message string) (*aop.ToolResult, error) {
 		return redactToolResult(stopTool(message), resolver), nil
+	}
+	invalid := func(message string) (*aop.ToolResult, error) {
+		return redactToolResult(inputError(message), resolver), nil
 	}
 	var problems toolValidationErrors
 	args.EvidenceID = strings.TrimSpace(args.EvidenceID)
@@ -220,21 +230,21 @@ func (t *authzCompareTool) Execute(ctx context.Context, arguments string) (*aop.
 		}
 	}
 	if err := problems.err(); err != nil {
-		return fail(err.Error())
+		return invalid(err.Error())
 	}
 	original, err := t.store.evidenceByID(ctx, task.ID, args.EvidenceID)
 	if err != nil {
 		return fail("evidence_id: 读取原证据失败；0发送")
 	}
 	if original == nil {
-		return fail("evidence_id: 原证据不存在于本任务；只能引用本任务 webapi_http 返回的 evidence_id；0发送")
+		return invalid("evidence_id: 原证据不存在于本任务；只能引用本任务 webapi_http 返回的 evidence_id；0发送")
 	}
 	if !original.Sent.Valid || !original.Sent.Bool || !original.StatusCode.Valid {
-		return fail("evidence_id: 原证据必须是本任务已发送且有 HTTP 状态码的记录（sent=1）；0发送")
+		return invalid("evidence_id: 原证据必须是本任务已发送且有 HTTP 状态码的记录（sent=1）；0发送")
 	}
 	originalFlow, err := decodeEvidenceFlow(original)
 	if err != nil || originalFlow.GetRequest() == nil || originalFlow.GetResponse() == nil {
-		return fail("evidence_id: 原证据 Flow 缺少可比较的请求或响应；0发送")
+		return invalid("evidence_id: 原证据 Flow 缺少可比较的请求或响应；0发送")
 	}
 	policy, err := t.store.policyForTask(ctx, task.ID)
 	if err != nil {
@@ -244,7 +254,7 @@ func (t *authzCompareTool) Execute(ctx context.Context, arguments string) (*aop.
 	for index, variant := range args.Variants {
 		req, _, err := replayHTTPRequest(originalFlow)
 		if err != nil {
-			return fail("evidence_id: 原证据请求无法原样重建：" + err.Error() + "；0发送")
+			return invalid("evidence_id: 原证据请求无法原样重建：" + err.Error() + "；0发送")
 		}
 		for _, name := range variant.RemoveHeaders {
 			req.Header.Del(http.CanonicalHeaderKey(name))
@@ -256,7 +266,7 @@ func (t *authzCompareTool) Execute(ctx context.Context, arguments string) (*aop.
 		for _, name := range sortedHeaderNames(variant.SetHeaders) {
 			value := variant.SetHeaders[name]
 			if err := checkRequestHeader(name, value); err != nil {
-				return fail(fmt.Sprintf("variants[%d].set_headers[%q]: 替换后的头值非法；期望合法 HTTP 头值（无换行/控制字符）；0发送", index, name))
+				return invalid(fmt.Sprintf("variants[%d].set_headers[%q]: 替换后的头值非法；期望合法 HTTP 头值（无换行/控制字符）；0发送", index, name))
 			}
 			req.Header.Set(http.CanonicalHeaderKey(name), value)
 		}
@@ -359,6 +369,9 @@ func (t *authzCompareTool) executeVariant(ctx context.Context, inv operation.Inv
 	}
 	if model != nil {
 		result.EvidenceID = model.ID
+		if lines, ok := evidenceResponseHeaderLines(model.FlowPB); ok {
+			result.headers, result.headersTruncated = boundHeaderLines(lines, authzVariantHeadersBudget)
+		}
 		if model.StatusCode.Valid {
 			value := model.StatusCode.Int64
 			result.HTTPStatus = &value
@@ -450,6 +463,16 @@ func formatAuthzCompareResults(originalEvidenceID string, results []AuthzCompare
 		if result.detail != "" {
 			fmt.Fprintf(&b, "\n- %s：%s", result.Label, result.detail)
 		}
+	}
+	for _, result := range results {
+		if result.headers == nil {
+			continue
+		}
+		suffix := ""
+		if result.headersTruncated {
+			suffix = "（response_headers_truncated: true，每变体上限 2KiB）"
+		}
+		fmt.Fprintf(&b, "\n\n%s 响应头%s：\n```\n%s\n```", result.Label, suffix, strings.Join(result.headers, "\n"))
 	}
 	b.WriteString("\n\n以上只是确定性对比提示，不是越权漏洞结论；same_as_original 也必须确认返回的是他人数据而非公共数据。\n")
 	b.WriteString("如认为构成越权，用 webapi_finding 记录候选并在证据中引用原请求与变体证据；验证时用 contrast 引用。\n")

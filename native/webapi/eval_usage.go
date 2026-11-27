@@ -178,12 +178,12 @@ func (c *Capability) recordEvaluatorUsage(ctx context.Context, request *provider
 }
 
 // EvaluatorUsageProvider 包装模型节点的 Provider：评估调用的响应 usage 登记到 webapi_eval_usage，
-// 其余调用与响应原样透传。nil 原样返回。
+// 上下文压缩调用登记到 webapi_compact_usage（B-R4），其余调用与响应原样透传。nil 原样返回。
 func (c *Capability) EvaluatorUsageProvider(inner provider.Provider) provider.Provider {
 	if inner == nil {
 		return nil
 	}
-	base := &evalUsageProvider{inner: inner, record: c.recordEvaluatorUsage}
+	base := &evalUsageProvider{inner: inner, record: c.recordEvaluatorUsage, compact: c.recordCompactionUsage}
 	if streaming, ok := inner.(provider.StreamingProvider); ok {
 		return &evalUsageStreamingProvider{evalUsageProvider: base, streaming: streaming}
 	}
@@ -193,6 +193,8 @@ func (c *Capability) EvaluatorUsageProvider(inner provider.Provider) provider.Pr
 type evalUsageProvider struct {
 	inner  provider.Provider
 	record func(context.Context, *provider.ChatCompletionRequest, *aop.TokenUsage)
+	// compact 登记上游上下文压缩调用（B-R4，见 compact_usage.go）；为空不登记。
+	compact func(context.Context, *provider.ChatCompletionRequest, *aop.TokenUsage)
 }
 
 func (p *evalUsageProvider) Name() string { return p.inner.Name() }
@@ -200,8 +202,13 @@ func (p *evalUsageProvider) Name() string { return p.inner.Name() }
 func (p *evalUsageProvider) ChatCompletion(ctx context.Context, request *provider.ChatCompletionRequest) (*provider.ChatCompletionResponse, error) {
 	response, err := p.inner.ChatCompletion(ctx, request)
 	// 调用失败但带回响应 usage（如模型未调用 verdict 的那次）同样计入：token 已消耗。
-	if response != nil && response.Usage != nil && isEvaluatorRequest(request) {
-		p.record(ctx, request, response.Usage)
+	if response != nil && response.Usage != nil {
+		switch {
+		case isEvaluatorRequest(request):
+			p.record(ctx, request, response.Usage)
+		case p.compact != nil && isCompactionRequest(request):
+			p.compact(ctx, request, response.Usage)
+		}
 	}
 	return response, err
 }

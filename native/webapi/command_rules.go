@@ -223,12 +223,13 @@ func isAssignment(word string) bool {
 	return index > 0 && !strings.ContainsAny(word[:index], "/-.")
 }
 
-// dynamicSensitive 是参数含动态展开时无法静态排除高危的程序（及解释执行文本的命令）。
+// dynamicSensitive 是参数含动态展开时无法静态排除高危的程序：本身就是破坏性的程序，以及解释执行文本的命令
+// （展开后可能变成任意命令）。curl/wget、数据库客户端、playwright/katana 不在此列：它们照常按字面参数核对
+// 规则表里的破坏性信号，展开部分不单独触发审批（B-R4）。
 var dynamicSensitive = map[string]bool{"rm": true, "dd": true, "shred": true, "wipefs": true, "mkswap": true, "find": true,
-	"curl": true, "wget": true, "mysql": true, "psql": true, "sqlite3": true, "mongo": true, "mongosh": true, "redis-cli": true,
-	"systemctl": true, "init": true, "telinit": true, "eval": true, "playwright": true, "katana": true, "sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ash": true, "tmux": true}
+	"systemctl": true, "init": true, "telinit": true, "eval": true, "sh": true, "bash": true, "zsh": true, "dash": true, "ksh": true, "ash": true, "tmux": true}
 
-// dynamicReason：命令名本身是动态展开，或敏感程序的参数含动态展开时，静态规则无法核对，按需审批处理。
+// dynamicReason：命令名本身是动态展开，或破坏性/解释执行类程序的参数含动态展开时，静态规则无法核对，按需审批处理。
 // （本固定上游版本中外部程序不经 command.before，展开后无法再拦截，所以只能在执行前保守判定。）
 func dynamicReason(call *syntax.CallExpr, words []string) string {
 	for i, word := range call.Args {
@@ -243,7 +244,7 @@ func dynamicReason(call *syntax.CallExpr, words []string) string {
 		if !dynamicSensitive[path.Base(text)] && !strings.HasPrefix(path.Base(text), "mkfs") {
 			return ""
 		}
-		return "高危类程序 " + path.Base(text) + " 的参数含动态展开，无法静态核对"
+		return "破坏性/解释执行类程序 " + path.Base(text) + " 的参数含动态展开，无法静态核对"
 	}
 	return ""
 }

@@ -640,16 +640,31 @@ func (s *taskStore) boardMapEndpoints(ctx context.Context, taskID string, keys, 
 
 // ---- 证据与候选核对 ----
 
-// boardCheckEvidence：每条须为本任务已发送的 webapi_http 证据。
+// boardCheckEvidence：每条须为本任务已发送的 webapi_http 证据，或本任务已放行且已发送的出口记录（wx_…，B-R4）。
 func (s *taskStore) boardCheckEvidence(ctx context.Context, taskID, path string, ids []string) error {
 	var problems toolValidationErrors
 	for index, id := range ids {
+		if isEgressRecordID(id) {
+			var model *egressFlowModel
+			err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
+				var err error
+				model, err = egressEvidenceByID(ctx, db, taskID, id)
+				return err
+			})
+			if err != nil {
+				return fmt.Errorf("%s[%d]: 核对出口记录失败；请先确认本任务记录可读取，本次未写入", path, index)
+			}
+			if problem := egressEvidenceProblem(model); problem != "" {
+				problems.add(fmt.Errorf("%s[%d]=%q %s", path, index, id, problem))
+			}
+			continue
+		}
 		var sent sql.NullBool
 		err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
 			return db.NewSelect().Model((*requestModel)(nil)).Column("sent").Where("task_id = ? AND id = ?", taskID, id).Limit(1).Scan(ctx, &sent)
 		})
 		if errors.Is(err, sql.ErrNoRows) {
-			problems.add(fmt.Errorf("%s[%d]=%q 不是本任务的证据（只能引用本任务 webapi_http 返回的 evidence_id）", path, index, id))
+			problems.add(fmt.Errorf("%s[%d]=%q 不是本任务的证据（只能%s）", path, index, id, evidenceReferenceHint))
 			continue
 		}
 		if err != nil {
@@ -682,7 +697,7 @@ type boardFactInput struct {
 	Kind        string   `json:"kind" jsonschema:"required,enum=endpoint,enum=auth,enum=role,enum=tech,enum=config,enum=data,enum=other"`
 	Subject     string   `json:"subject" jsonschema:"required,description=对象，≤200字"`
 	Statement   string   `json:"statement" jsonschema:"required,description=客观陈述，≤2000字"`
-	Confidence  string   `json:"confidence" jsonschema:"required,enum=confirmed,enum=inferred,description=confirmed必须带≥1条本任务已发送evidence_id"`
+	Confidence  string   `json:"confidence" jsonschema:"required,enum=confirmed,enum=inferred,description=confirmed必须带≥1条本任务已发送的evidence_id（webapi_http 的 we_… 或终端/浏览器出口记录 wx_…）"`
 	EvidenceIDs []string `json:"evidence_ids,omitempty"`
 }
 

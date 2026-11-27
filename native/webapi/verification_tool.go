@@ -15,13 +15,14 @@ import (
 	"github.com/chainreactors/cyber/aop/traffic"
 	"github.com/chainreactors/cyber/core/operation"
 	coretool "github.com/chainreactors/cyber/core/tool"
+	"github.com/uptrace/bun"
 	"google.golang.org/protobuf/proto"
 )
 
 const maxVerificationPayloadBytes = 24 << 10
 
 type verificationEvidenceInput struct {
-	EvidenceID string `json:"evidence_id" jsonschema:"required,description=New webapi_http evidence ID from this verification session"`
+	EvidenceID string `json:"evidence_id" jsonschema:"required,description=New webapi_http evidence ID from this verification session, or a terminal/browser egress record ID (wx_…) of this task"`
 	Relation   string `json:"relation" jsonschema:"required,enum=supporting,enum=counterevidence,enum=limitation"`
 }
 
@@ -455,17 +456,44 @@ func (s *taskStore) checkReproEvidence(ctx context.Context, taskID, sessionID st
 	return problems.err()
 }
 
-// sessionResultEvidence 核对结果引用：只接受本session在本任务产生的新HTTP证据；
+// sessionResultEvidence 核对结果引用：webapi_http 证据只接受本session在本任务产生的新HTTP证据；
 // 支持/反证须已发送、completed、有实际响应、Flow完整且未截断，否则只能作为限制。
-// 返回证据行与已满足的有效relation；label为“验证”或“复测”。
-func (s *taskStore) sessionResultEvidence(ctx context.Context, taskID, sessionID string, refs []verificationEvidenceInput, label string) ([]requestModel, map[string]bool, error) {
-	evidence := make([]requestModel, 0, len(refs))
+// 出口记录（wx_…，B-R4）接受本任务（含本会话）已放行且已发送的记录；有 HTTP 状态即可作支持/反证
+// （快照如实带 preview_truncated 与“正文只保存前 4096 字节”说明），无状态（如原始 TCP）只能作限制。
+// 返回证据与已满足的有效relation；label为“验证”或“复测”。
+func (s *taskStore) sessionResultEvidence(ctx context.Context, taskID, sessionID string, refs []verificationEvidenceInput, label string) ([]referencedEvidence, map[string]bool, error) {
+	evidence := make([]referencedEvidence, 0, len(refs))
 	qualifies := map[string]bool{}
 	var problems toolValidationErrors
 	for index, reference := range refs {
+		if isEgressRecordID(reference.EvidenceID) {
+			var model *egressFlowModel
+			err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
+				var err error
+				model, err = egressEvidenceByID(ctx, db, taskID, reference.EvidenceID)
+				return err
+			})
+			if err != nil {
+				problems.add(fmt.Errorf("evidence[%d].evidence_id: 核对出口记录失败，结果未保存", index))
+				continue
+			}
+			if problem := egressEvidenceProblem(model); problem != "" {
+				problems.add(fmt.Errorf("evidence[%d].evidence_id=%q %s", index, reference.EvidenceID, problem))
+				continue
+			}
+			if reference.Relation != "limitation" {
+				if !model.HTTPStatus.Valid {
+					problems.add(fmt.Errorf("evidence[%d].evidence_id: 出口记录没有 HTTP 响应状态（如原始 TCP），支持/反证引用须有响应；可用 relation=limitation", index))
+				} else {
+					qualifies[reference.Relation] = true
+				}
+			}
+			evidence = append(evidence, referencedEvidence{egress: model})
+			continue
+		}
 		model, err := s.evidenceByID(ctx, taskID, reference.EvidenceID)
 		if err != nil || model == nil || model.SessionID != sessionID {
-			problems.add(fmt.Errorf("evidence[%d].evidence_id: 只接受本%ssession在本任务产生的新HTTP证据", index, label))
+			problems.add(fmt.Errorf("evidence[%d].evidence_id: 只接受本%ssession在本任务产生的新HTTP证据，或本任务的终端/浏览器出口记录（wx_…）", index, label))
 			continue
 		}
 		var flow traffic.Flow
@@ -481,7 +509,7 @@ func (s *taskStore) sessionResultEvidence(ctx context.Context, taskID, sessionID
 		} else {
 			qualifies[reference.Relation] = true
 		}
-		evidence = append(evidence, *model)
+		evidence = append(evidence, referencedEvidence{request: model})
 	}
 	if err := problems.err(); err != nil {
 		return nil, nil, err

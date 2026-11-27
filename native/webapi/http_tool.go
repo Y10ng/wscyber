@@ -280,7 +280,7 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 	}
 	args, err := coretool.ParseArgs[httpToolArguments](arguments)
 	if err != nil {
-		return stopTool("参数不是合法请求JSON；0发送"), nil
+		return inputError("参数不是合法请求JSON（" + strictToolJSONError(err, arguments).Error() + "）；0发送；请按 schema 传 method、url（必填）与可选 headers（字符串到字符串的对象）、body（字符串）后重试"), nil
 	}
 	// task/session/origins/approved即使伪造在JSON里也不进入ParseArgs结构或授权。
 	task, err := t.store.taskForSession(ctx, inv.SessionID)
@@ -296,7 +296,7 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 	}
 	args, err = resolver.resolveHTTPArguments(args)
 	if err != nil {
-		return finish(stopTool(err.Error() + "；0发送"))
+		return finish(inputError(err.Error() + "；0发送"))
 	}
 	// 测试策略每次调用现读，保存即生效；只由人经鉴权 API 设置。
 	policy, err := t.store.policyForTask(ctx, task.ID)
@@ -306,11 +306,12 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 	body := []byte(args.Body)
 	req, err := buildHTTPRequest(args.Method, args.URL, args.Headers, body)
 	if err != nil {
-		return finish(stopTool(err.Error() + "；0发送"))
+		return finish(inputError("请求构造失败：" + err.Error() + "；0发送；请修正 method/url/headers/body 后重试"))
 	}
 	switch decision, reason := httpPolicyDecision(policy, task.Origins, req, args.Headers, body); decision {
 	case "denied":
-		result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, decision, reason)
+		// 超出授权 origins 是模型可自行修正的输入错误：留 denied 证据、不终止本轮。
+		result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, decision, reason+"；请改用任务授权 origins 内的 URL")
 		return finish(result)
 	case "review_required":
 		// 审批由原生 tool.before 挂起处理；这里只拒绝未经人工批准却需审批的调用（如无审批扩展的装配）。
@@ -595,12 +596,15 @@ func trimIncompleteUTF8Tail(data []byte) ([]byte, int) {
 // responsePreview 生成给模型/证据详情的响应预览。cut 表示 captured 已被调用方截断（捕获上限）；
 // 截断或长度达到预览上限时，先去掉末尾被切断的多字节字符，避免文本因截断点落在字符中间而被误判为二进制。
 func responsePreview(captured []byte, contentType string, cut bool) ([]byte, bool) {
-	trimmed := 0
-	if cut || len(captured) >= maxPreviewBytes {
-		captured, trimmed = trimIncompleteUTF8Tail(captured)
-	}
-	textual := utf8.Valid(captured) && (strings.HasPrefix(strings.ToLower(contentType), "text/") || strings.Contains(strings.ToLower(contentType), "json") || contentType == "")
-	if !textual {
+	preview, truncated, _ := responsePreviewCharset(captured, contentType, cut)
+	return preview, truncated
+}
+
+// responsePreviewCharset 同 responsePreview，并返回非 UTF-8 文本转码所用字符集（未转码为空，见 preview_charset.go）。
+// 预览上限按转码后的 UTF-8 字节计，切在 rune 边界。
+func responsePreviewCharset(captured []byte, contentType string, cut bool) ([]byte, bool, string) {
+	source := decodeTextPreview(captured, contentType, cut)
+	if !source.ok {
 		const prefix = "base64:"
 		// 保留一个原字节余量，使base64长度恰为4的倍数且含前缀不超maxPreviewBytes。
 		limit := (maxPreviewBytes-len(prefix))/4*3 - 1
@@ -608,21 +612,28 @@ func responsePreview(captured []byte, contentType string, cut bool) ([]byte, boo
 		if truncated {
 			captured = captured[:limit]
 		}
-		return []byte(prefix + base64.StdEncoding.EncodeToString(captured)), truncated
+		return []byte(prefix + base64.StdEncoding.EncodeToString(captured)), truncated, ""
 	}
-	truncated := trimmed > 0 || len(captured) > maxPreviewBytes
-	if len(captured) > maxPreviewBytes {
-		captured = captured[:maxPreviewBytes]
-		for len(captured) > 0 && !utf8.Valid(captured) {
-			captured = captured[:len(captured)-1]
+	text := source.text
+	truncated := source.trimmed > 0 || len(text) > maxPreviewBytes
+	if len(text) > maxPreviewBytes {
+		text = text[:maxPreviewBytes]
+		for len(text) > 0 && !utf8.Valid(text) {
+			text = text[:len(text)-1]
 		}
 	}
-	return captured, truncated
+	return text, truncated, source.charset
 }
 
 // 发送取消/进程中断留下的 claimed 也永不自动重发，无需借新CallID规避。
 
 func nowTimestamp() *timestamppb.Timestamp { return timestamppb.Now() }
+
+// inputError 是模型可自行修正的 0 发送输入错误（参数、占位符、请求构造、超出 origins 等）：普通错误结果，
+// 不终止当前自动回合，模型可在同一轮改正后再调用（B-R4）。需要人工核对的情况仍用 stopTool。
+func inputError(message string) *aop.ToolResult {
+	return coretool.ErrorResult(message)
+}
 
 func stopTool(message string) *aop.ToolResult {
 	result := coretool.ErrorResult(message)
@@ -647,6 +658,9 @@ func (t *httpTool) recordUnsent(ctx context.Context, inv operation.Invocation, t
 	if !fresh && model != nil {
 		reason = "已有同调用记录；0发送"
 	}
+	if status == "denied" && model != nil && model.Status == "denied" {
+		return inputError(formatEvidence(model, reason+"；0发送")), nil
+	}
 	return stopTool(formatEvidence(model, reason+"；0发送")), nil
 }
 
@@ -662,8 +676,12 @@ func valueOrZero(value *int) int {
 // agent.DefaultMaxResultSize=50KiB 截头（modelToolResultMessage）。取较小者 50KiB 减去余量。
 const modelToolResultBudget = 48 << 10
 
-// formatEvidence 组装给模型的证据结果。存证与证据详情仍是完整 preview（≤maxPreviewBytes）；
-// 只有序列化后超过 modelToolResultBudget 时才缩短本结果里的 preview，并照实标 preview_truncated。
+// modelResponseHeadersBudget 是 webapi_http 工具结果里 response_headers 的上限（各行 "Name: value" 字节之和）。
+const modelResponseHeadersBudget = 8 << 10
+
+// formatEvidence 组装给模型的证据结果。存证与证据详情仍是完整 preview（≤maxPreviewBytes）与完整 Flow；
+// 只有序列化后超过 modelToolResultBudget 时才缩短本结果：先缩 preview（照实标 preview_truncated），
+// preview 缩到空仍超预算再缩 response_headers（照实标 response_headers_truncated）。
 func formatEvidence(model *requestModel, note string) string {
 	if model == nil {
 		return note
@@ -678,6 +696,23 @@ func formatEvidence(model *requestModel, note string) string {
 		value["http_status"] = model.StatusCode.Int64
 	}
 	addResponseSize(value, model.FlowPB)
+	if charset := evidencePreviewCharset(model.FlowPB, model.Preview, model.CaptureTruncated); charset != "" {
+		value["preview_charset"] = charset
+	}
+	headers, hasResponse := evidenceResponseHeaderLines(model.FlowPB)
+	setHeaders := func(limit int) {
+		if !hasResponse {
+			return
+		}
+		lines, truncated := boundHeaderLines(headers, limit)
+		value["response_headers"] = lines
+		if truncated {
+			value["response_headers_truncated"] = true
+		} else {
+			delete(value, "response_headers_truncated")
+		}
+	}
+	setHeaders(modelResponseHeadersBudget)
 	raw, _ := json.Marshal(value)
 	if len(raw) <= modelToolResultBudget {
 		return string(raw)
@@ -699,7 +734,63 @@ func formatEvidence(model *requestModel, note string) string {
 			high = mid - 1
 		}
 	}
-	return string(encode(low))
+	out := encode(low)
+	if len(out) <= modelToolResultBudget || !hasResponse {
+		return string(out)
+	}
+	// preview 已缩到空仍超预算（note 或头部极大）：再二分响应头可保留的字节数。
+	low, high = 0, modelResponseHeadersBudget
+	for low < high {
+		mid := (low + high + 1) / 2
+		setHeaders(mid)
+		if len(encode(0)) <= modelToolResultBudget {
+			low = mid
+		} else {
+			high = mid - 1
+		}
+	}
+	setHeaders(low)
+	return string(encode(0))
+}
+
+// evidenceResponseHeaderLines 从存证 Flow 取响应头为 "Name: value" 行（按 Flow 保存顺序，同名多值各占一行）；
+// 无响应或无法解析时 ok=false。
+func evidenceResponseHeaderLines(flowPB []byte) ([]string, bool) {
+	if len(flowPB) == 0 {
+		return nil, false
+	}
+	var flow traffic.Flow
+	if proto.Unmarshal(flowPB, &flow) != nil || flow.GetResponse() == nil {
+		return nil, false
+	}
+	lines := make([]string, 0, len(flow.GetResponse().GetHeaders()))
+	for _, header := range flow.GetResponse().GetHeaders() {
+		lines = append(lines, header.GetName()+": "+header.GetValue())
+	}
+	return lines, true
+}
+
+// boundHeaderLines 按顺序保留至多 limit 字节的头行；放不下的那一行在 rune 边界截短后停止。
+func boundHeaderLines(lines []string, limit int) ([]string, bool) {
+	out := make([]string, 0, len(lines))
+	used := 0
+	for _, line := range lines {
+		if used+len(line) <= limit {
+			out = append(out, line)
+			used += len(line)
+			continue
+		}
+		if keep := limit - used; keep > 0 {
+			for keep > 0 && !utf8.RuneStart(line[keep]) {
+				keep--
+			}
+			if keep > 0 {
+				out = append(out, line[:keep])
+			}
+		}
+		return out, true
+	}
+	return out, false
 }
 
 // cutModelPreview 把预览缩到至多 keep 字节：base64 预览按 4 字节对齐（保持可解码），文本按 rune 边界。
@@ -960,6 +1051,9 @@ func (c *Capability) handleEvidenceGet(w http.ResponseWriter, r *http.Request) {
 	capture := map[string]any{"request": "结构化重建，含完整请求body；非逐字节线上报文", "response_body_limit": maxCaptureBytes, "preview_limit": maxPreviewBytes, "capture_truncated": model.CaptureTruncated, "preview_truncated": model.PreviewTruncated, "auto_decompressed": false}
 	// 按原件（遮盖前）现算，与工具结果一致。
 	addResponseSize(capture, model.FlowPB)
+	if charset := evidencePreviewCharset(model.FlowPB, model.Preview, model.CaptureTruncated); charset != "" {
+		capture["preview_charset"] = charset
+	}
 	response := map[string]any{
 		"metadata": meta, "preview": preview,
 		"flow_protobuf_base64": base64Encode(model.FlowPB),

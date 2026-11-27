@@ -207,6 +207,12 @@ type VulnCardEvidence struct {
 	URL        string `json:"url"`
 	StatusCode *int64 `json:"status_code"`
 	CreatedAt  string `json:"created_at"`
+	// SourceKind：request（webapi_http 证据）或 egress（终端/浏览器/爬虫出口记录，B-R4）；
+	// egress 时另带 EgressTool（terminal|browser|katana）、已保存的响应预览（≤4096 字节）与固定说明。
+	SourceKind    string `json:"source_kind"`
+	EgressTool    string `json:"egress_tool,omitempty"`
+	EgressPreview string `json:"egress_preview,omitempty"`
+	Note          string `json:"note,omitempty"`
 }
 
 type VulnCardAppendix struct {
@@ -718,8 +724,13 @@ func (set *cardEvidenceSet) add(taskID, source string, snapshot FindingEvidenceS
 		return
 	}
 	set.seen[key] = true
+	kind := snapshot.SourceKind
+	if kind == "" {
+		kind = evidenceSourceRequest
+	}
 	set.items = append(set.items, VulnCardEvidence{EvidenceID: snapshot.EvidenceID, TaskID: taskID, Source: source, Relation: snapshot.Relation,
-		Method: strings.ToUpper(snapshot.Method), URL: stripURLUserinfo(snapshot.URL), StatusCode: snapshot.HTTPStatus, CreatedAt: snapshot.CreatedAt})
+		Method: strings.ToUpper(snapshot.Method), URL: stripURLUserinfo(snapshot.URL), StatusCode: snapshot.HTTPStatus, CreatedAt: snapshot.CreatedAt,
+		SourceKind: kind, EgressTool: snapshot.EgressTool, EgressPreview: snapshot.EgressPreview, Note: snapshot.Note})
 }
 
 func (c *Capability) cardEvidence(ctx context.Context, findingIDs []string, verifications []cardVerification, retests []cardRetest, repro *VulnCardRepro) (*cardEvidenceSet, error) {

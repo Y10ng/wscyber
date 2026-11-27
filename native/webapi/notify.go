@@ -643,6 +643,8 @@ func (c *Capability) buildNotifyMessage(ctx context.Context, item notificationMo
 			if image != nil {
 				message.imageSource = &NotifyPreviewImage{TaskID: model.TaskID, EvidenceID: model.ID, Marks: []string{}}
 			}
+		case evidence != nil && evidence.SourceKind == evidenceSourceEgress:
+			// 证据是终端/浏览器出口记录：推送不附图（不是生成失败）。
 		case evidence != nil: // 引用的证据行读不到
 			fields.Note = notifyImageFailed
 		}
@@ -717,6 +719,9 @@ func (c *Capability) notifyEvidence(ctx context.Context, taskID string, groups .
 		for index := range group {
 			if group[index].Relation != "supporting" {
 				continue
+			}
+			if group[index].SourceKind == evidenceSourceEgress {
+				return &group[index], nil // 出口记录（B-R4）：只给位置，不渲染证据图
 			}
 			model, err := c.store.evidenceByID(ctx, taskID, group[index].EvidenceID)
 			if err != nil {

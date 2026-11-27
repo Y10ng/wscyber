@@ -145,6 +145,9 @@ func TestWebAPICommandRuleTable(t *testing.T) {
 		`bash -c "rm -rf /tmp/x"`, `sh -c 'mkfs /dev/sdb'`, "find . -name '*.log' -delete", "find . -exec rm -f {} ;",
 		"xargs rm -rf", "env FOO=1 rm -rf x", "timeout 5 rm -rf x", `eval "rm -rf x"`,
 		"x=rm; $x -rf a", "rm $FLAGS a", `sh -c "$CMD"`, "$(echo rm) -rf a", `sudo "$TOOL" a`,
+		`bash -c "$(cat x)"`, "eval $CMD", "find $DIR -name x", "dd if=$SRC of=$DST", `tmux send-keys -t s "$X" Enter`,
+		// 动态展开不再单独触发，但字面参数上的破坏性信号照常核对。
+		"curl -X DELETE $URL", `curl -H "Authorization: Bearer $TOKEN" http://example.test/api/items/1/remove`,
 	}
 	for _, command := range risky {
 		if commandReviewReason(command) == "" {
@@ -155,6 +158,10 @@ func TestWebAPICommandRuleTable(t *testing.T) {
 		"ls -la", "rm a.txt", "cat /dev/null", "echo rm -rf", "grep -r delete .", "curl http://example.test/api/items",
 		"curl -X GET http://example.test/api/items", "dd if=/dev/zero of=./disk.img bs=1M count=1", "find . -name x",
 		`echo "DROP is a word"`, "systemctl status nginx", "printf 'reboot\\n'", "echo $HOME", "ls $DIR", `cat "$FILE"`,
+		// B-R4：常规程序参数含动态展开不审批。
+		`curl -s -H "Authorization: Bearer $TOKEN" "$BASE/api/items"`, `curl "http://example.test/api/items?id=$(cat id.txt)"`,
+		`wget -qO- "$URL"`, `psql "$DSN" -c 'select 1'`, `mysql -h "$HOST" -e "select * from items"`, `redis-cli -h $H get k`,
+		`sqlite3 "$DB" ".tables"`, `mongosh "$URI" --eval 'db.items.find()'`,
 	}
 	for _, command := range safe {
 		if reason := commandReviewReason(command); reason != "" {

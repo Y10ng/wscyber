@@ -294,9 +294,10 @@ func TestLoosenHTTPPreviewTruncatedMultibyteStaysText(t *testing.T) {
 	if err != nil || stored == nil || string(stored.Preview) != want || !stored.PreviewTruncated || !stored.CaptureTruncated {
 		t.Fatalf("stored preview len=%d err=%v", len(stored.Preview), err)
 	}
-	// 未截断的二进制与真正的非法 UTF-8 不受影响：仍按二进制给 base64。
-	if preview, _ := responsePreview(append([]byte(strings.Repeat("a", 10)), 0xff), "text/plain", true); !strings.HasPrefix(string(preview), "base64:") {
-		t.Fatalf("invalid tail treated as text: %q", preview)
+	// 真正的二进制（含 NUL 等控制字节）仍按二进制给 base64。B-R4 起文本类非 UTF-8 会按声明/常见字符集回退转码
+	// （如单个 0xff 按 windows-1252 为 "ÿ"），因此这里用含控制字节的内容。
+	if preview, _ := responsePreview(append([]byte(strings.Repeat("a", 10)), 0x00, 0xff, 0x01), "text/plain", true); !strings.HasPrefix(string(preview), "base64:") {
+		t.Fatalf("binary tail treated as text: %q", preview)
 	}
 	if preview, truncated := responsePreview([]byte("完整文本"), "text/plain", false); string(preview) != "完整文本" || truncated {
 		t.Fatalf("short text = %q %v", preview, truncated)

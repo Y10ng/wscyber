@@ -50,7 +50,7 @@
 |---|---|---|
 | `webapi_board_read` | `{section: summary\|endpoints\|facts\|oracles, status?, category?, limit?(1..100，默认 50)}`；summary 忽略 status/category/limit（limit 取值仍校验），endpoints 忽略 category；endpoints 的 `status` 只支持 `untested`；facts 的 `status` 为 `active`（默认）/`retracted`、`category` 即 kind；oracles 的 `status`/`category` 为对应枚举 | 紧凑文本。summary＝`boardDigest(…, 2000)`；oracles 按 in_progress、open、blocked、holds、refuted、dropped，再按优先级、编号 |
 | `webapi_board_map` | `{endpoints:[{method, url, note?(≤500 字)}]}`（1..50） | `{endpoints:[{endpoint_key, created, source}]}`；已存在的键不重复，`note` 非空时覆盖 |
-| `webapi_board_fact` | `{add?:[{kind, subject(≤200 字), statement(≤2000 字), confidence, evidence_ids?(≤20)}](≤20), retract?:[id](≤20)}` | `{added, retracted, already_retracted}`。kind：`endpoint\|auth\|role\|tech\|config\|data\|other`；confidence：`confirmed`（须 ≥1 条证据）/`inferred`。证据须为同任务已发送的 evidence_id。事实 id = `bf_`+UUIDv5(task, session, turn, call, 序号)，同一 call 重放不重复新增；撤回不存在的 id 整批拒绝 |
+| `webapi_board_fact` | `{add?:[{kind, subject(≤200 字), statement(≤2000 字), confidence, evidence_ids?(≤20)}](≤20), retract?:[id](≤20)}` | `{added, retracted, already_retracted}`。kind：`endpoint\|auth\|role\|tech\|config\|data\|other`；confidence：`confirmed`（须 ≥1 条证据）/`inferred`。证据须为同任务已发送的 evidence_id，或同任务已放行且已发送的终端/浏览器/爬虫出口记录 ID（`wx_…`，见下「证据引用」）。事实 id = `bf_`+UUIDv5(task, session, turn, call, 序号)，同一 call 重放不重复新增；撤回不存在的 id 整批拒绝 |
 | `webapi_board_oracle` | `action: propose` `{items:[{question(≤500 字), category, endpoint_keys(0..20), priority}](1..20)}`；`claim {number}`；`close {number, status: holds\|refuted\|blocked, summary(≤2000 字), evidence_ids?(≤20), finding_id?}`；`drop {number, summary}` | propose → `{items:[{number, created, status, id}]}`（`created=false` 为去重命中）；其他 → `{number, status, changed}`。holds 需 `finding_id`（同任务候选）+ ≥1 证据；refuted 需 ≥1 证据；blocked 只需 summary；`finding_id` 只用于 holds，其它结论带了忽略、不写入；与 action 无关的字段忽略。number 接受 `O-001`/`o-1`/`1` |
 
 category：`authz|authn|injection|ssrf|file|logic|info_disclosure|config|other`；priority：`high|medium|low`。
@@ -79,3 +79,17 @@ category：`authz|authn|injection|ssrf|file|logic|info_disclosure|config|other`�
 | PUT | `/tasks/{id}/board/oracles/{number}` | `{priority?, status?: open\|dropped}`（至少一项，strict）；`{number}` 接受 `O-001`/`1`；不存在 404；无变化 200 `changed:false` |
 
 审计（actor `user`，`target_kind=board_oracle`，`target_id`=Oracle id，带 task_id 与任务所属资产）：`board.oracle.create`（detail `{number, category, priority, endpoint_keys}`；去重命中不登记）、`board.oracle.update`（detail `{number, changes:{priority|status:{from,to}}}`；无变化不登记）。模型工具写入不登记审计（经会话事件可追溯）。
+
+## 证据引用（B-R4，2026-11-27）
+
+事实（`webapi_board_fact`）、Oracle 结论（`close`）、候选（`webapi_finding`）、验证/复测结果的证据引用同时接受两类 ID：
+
+- `we_…`：`webapi_requests` 证据（`webapi_http`、越权对比、一键重放），规则不变。
+- `wx_…`：同任务 `webapi_egress_flows` 出口记录（终端 `terminal`、浏览器 `browser`、爬虫 `katana` 经 ProxyHub 的流量）。条件：`decision=allowed` 且 `sent=true`；被拒绝、未发送（代理阶段失败）、结果未知（`sent=null`）、跨任务的记录拒绝并说明原因。只读引用，不重放、不改变授权检查。验证/复测会话可引用所属任务（含本会话）的出口记录；作支持/反证须有 HTTP 状态（原始 TCP 只能 `relation=limitation`）。模型从 bash 结果末尾的 `egress_records:` 行拿到 ID。
+
+证据快照（候选修订 `evidence[]`、验证/复测结果 `evidence[]`、报告导出 `items[].evidence[]`）增字段：
+
+- `source_kind`: `"request"|"egress"`（旧快照无此字段，接口输出时补 `request`）。
+- 仅 egress：`egress_tool`（`terminal|browser|katana`）、`egress_preview`（引用时点已保存的响应正文预览，≤4096 字节；非 UTF-8 文本按声明字符集转码，仍不行为 `base64:`）、`note`（固定“出口代理观察到的流量；正文只保存前 4096 字节”）；`status` 为出口决策 `allowed`、`reason` 为记录 `error`、`preview_truncated`/`capture_truncated` 均取记录 `preview_truncated`、`flow_sha256` 为记录 `flow_pb` 摘要、`request_fingerprint` 为空。
+
+漏洞卡 `appendix.evidence[]` 同带 `source_kind/egress_tool/egress_preview/note`；报告 Markdown 证据行对出口记录写“出口决策 allowed”，下附“来源：出口记录（terminal 终端）；出口代理观察到的流量；正文只保存前 4096 字节”与已保存预览（单行、≤400 字）。前端展示另片做。

@@ -350,6 +350,8 @@ type Capability struct {
 	subsessionModelCalls sync.Map
 	// evalClaims 是持续探索评估的认领登记（评估调用用量归属，见 eval_usage.go）。
 	evalClaims *evalClaimRegistry
+	// compactions 是正在压缩上下文的会话（压缩调用用量归属，见 compact_usage.go）。
+	compactions *compactionTracker
 }
 
 // NewCapability 创建能力。database 是已迁移的 PostgreSQL 库（与原生存储同库、分池）；
@@ -365,7 +367,7 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 	capability := &Capability{store: store, approvals: newApprovalRuntime(), instance: "hub_" + newSessionID() + newSessionID(),
 		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName),
 		egressToolDir: egressToolDir(stateDir),
-		evalClaims:    newEvalClaimRegistry()}
+		evalClaims:    newEvalClaimRegistry(), compactions: newCompactionTracker()}
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }
