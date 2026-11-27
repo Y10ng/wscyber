@@ -1,4 +1,4 @@
-.jev-control-flow { --control-model: 193 76% 41%; --control-jev: 151 55% 38%; --control-tool: 215 67% 53%; --control-bg: 264 56% 59%; --control-model-text: 193 76% 31%; --control-jev-text: 151 55% 30%; --control-tool-text: 215 67% 46%; padding: 14px 16px 10px; background: hsl(var(--muted) / .16); font-family: ui-monospace, SFMono-Regular, Consolas, monospace; }
+.jev-control-flow { --control-model: 193 76% 41%; --control-jev: 151 55% 38%; --control-tool: 215 67% 53%; --control-bg: 264 56% 59%; --control-model-text: 193 76% 31%; --control-jev-text: 151 55% 30%; --control-tool-text: 215 67% 46%; padding: 14px 16px 10px; background: hsl(var(--muted) / .16); font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace); }
 .dark .jev-control-flow { --control-model: 186 65% 66%; --control-jev: 149 52% 65%; --control-tool: 213 68% 71%; --control-bg: 264 66% 76%; --control-model-text: 186 65% 66%; --control-jev-text: 149 52% 65%; --control-tool-text: 213 68% 71%; }
 .control-heading, .control-heading > div { display: flex; align-items: center; gap: 7px; }
 .control-heading { justify-content: space-between; font-size: 12px; margin-bottom: 10px; }
@@ -83,4 +83,16 @@
 .control-role-legend > [data-actor=JEV] { color: hsl(var(--control-jev-text)); }
 .control-role-legend > [data-actor=TOOL] { color: hsl(var(--control-tool-text)); }
 .control-role-legend svg { width: 12px; height: 12px; }
+/* 流程图视图的紧凑节点：两行固定 64px，详情在右侧 Sheet 中看。 */
+.control-card.control-compact { height: 64px; box-sizing: border-box; justify-content: center; gap: 3px; padding: 7px 10px; }
+.control-compact-title { display: flex; align-items: center; gap: 6px; min-width: 0; font-family: var(--font-sans, ui-sans-serif, system-ui, sans-serif); font-size: 13px; font-weight: 600; }
+.control-compact-title svg { width: 13px; height: 13px; flex-shrink: 0; color: hsl(var(--control-accent)); }
+.control-compact-title strong { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; color: hsl(var(--foreground)); }
+.control-compact-state { margin-left: auto; display: flex; align-items: center; flex-shrink: 0; }
+.control-compact-state i { width: 7px; height: 7px; border-radius: 50%; background: hsl(var(--control-jev)); }
+.control-compact-state svg { width: 12px; height: 12px; color: hsl(var(--control-tool)); }
+.control-compact-state[data-state=failed] i { background: hsl(var(--destructive)); }
+.control-compact-state[data-state=interrupted] i { background: hsl(var(--muted-foreground)); }
+.control-compact-summary { min-width: 0; margin: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-family: var(--font-mono, ui-monospace, SFMono-Regular, Consolas, monospace); font-size: 12px; line-height: 16px; color: hsl(var(--muted-foreground)); }
+.control-card.control-compact[data-active=true] { box-shadow: 0 0 0 1px hsl(var(--control-accent) / .2); }
 @media (prefers-reduced-motion: reduce) { .control-particle { display: none; } .control-mode i, .control-card-title > i, .control-spin { animation: none !important; } .control-card { transition: none; } }

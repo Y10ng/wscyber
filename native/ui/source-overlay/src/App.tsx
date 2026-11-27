@@ -1078,6 +1078,7 @@ export default function App({ services }: { services: HubServices }) {
               />
             ) : executionSessionActive && workspaceView === 'flow' ? (
               <ChatPanel
+                flowSplit
                 resolveExtension={services.slots.resolve}
                 extensionRevision={extensionRevision}
                 timeline={chat.timeline}

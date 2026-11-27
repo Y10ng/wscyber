@@ -3,6 +3,7 @@
 .workflow-summary::-webkit-details-marker { display: none; }
 .workflow-summary-icon { width: 15px; height: 15px; color: hsl(var(--primary)); }
 .workflow-count, .workflow-state { color: hsl(var(--muted-foreground)); font-size: 11px; font-weight: 400; }
+.workflow-turn-title { min-width: 0; overflow: hidden; white-space: nowrap; text-overflow: ellipsis; font-weight: 600; }
 .workflow-state { margin-left: auto; }
 .workflow-failure { color: hsl(var(--destructive)); font-size: 11px; }
 .workflow-chevron { width: 12px; height: 12px; transition: transform 180ms ease; }

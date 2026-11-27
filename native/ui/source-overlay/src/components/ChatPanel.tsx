@@ -62,6 +62,7 @@ import { withRecaps } from '../lib/recap-view'
 import { modelTimelineEvents } from '../lib/model-timeline'
 import { isJEVBoundary, jevTimelineEvents, projectJEV, runtimeEvents, withJEV } from '../lib/jev-view'
 import { withWorkflows, type WorkflowTurn } from '../lib/workflow-view'
+import { formatClock } from '../lib/time'
 import { Workflow } from './chat/Workflow'
 import { TokenUsageBadge } from './chat/TokenUsageBadge'
 import { emptyExtensionResolver, type ExtensionResolver } from '../runtime/conversation'
@@ -435,6 +436,8 @@ interface Props {
   localModelActive?: boolean
   /** 只渲染底部输入框（R2 执行时间线复用同一 composer 组件与发送路径），隐藏会话流。 */
   composerOnly?: boolean
+  /** 控制流视图：顶部提供「流程图 / 对话流」切换，流程图只保留 turn 区块。 */
+  flowSplit?: boolean
 }
 
 export default function ChatPanel({
@@ -464,6 +467,7 @@ export default function ChatPanel({
   onClearError,
   localModelActive = false,
   composerOnly = false,
+  flowSplit = false,
 }: Props) {
   const { t, i18n } = useTranslation('chat')
   const aopReducers = useMemo(() => new Map<string, ReturnType<typeof createAOPTimelineReducer>>(), [activeSessionID])
@@ -476,7 +480,7 @@ export default function ChatPanel({
     if (!isThinking) return null
     return { id: 'thinking-live', kind: 'thinking', timestamp: Date.now() }
   }, [isThinking])
-  const viewerTimeline = useMemo<ViewerTimelineItem[]>(() => {
+  const conversationTimeline = useMemo<ViewerTimelineItem[]>(() => {
     const source = liveThinkingItem && agentEvents.length === 0 ? [...timeline, liveThinkingItem] : timeline
     const platformItems = source
       .map((item) => toViewerTimelineItem(item))
@@ -505,10 +509,31 @@ export default function ChatPanel({
     }
     const visibleAopItems = aopItems.filter((item) => !matchedEchoes.has(item))
 
-    return withWorkflows(withRecaps(withJEV(groupGuardrailTurns(withGuardrailReviews([...platformItems, ...visibleAopItems].sort(
+    // 普通聊天条目（模型消息、工具调用/结果、审批卡等）。对话流视图直接用它，
+    // 流程图视图再在其上投影 JEV/工作流节点。
+    return withRecaps(groupGuardrailTurns(withGuardrailReviews([...platformItems, ...visibleAopItems].sort(
       (left, right) => left.timestamp - right.timestamp || left.id.localeCompare(right.id),
-    ), guardrailReviews, aopEvents, !guardrailUnavailable)), projectJEV(aopEvents)), aopEvents), aopEvents, resolveExtension)
+    ), guardrailReviews, aopEvents, !guardrailUnavailable)), aopEvents)
   }, [agentEvents, aopEvents, aopReducers, isBusy, liveThinkingItem, timeline, guardrailReviews, guardrailUnavailable, resolveExtension, extensionRevision])
+  const viewerTimeline = useMemo(
+    () => withWorkflows(withJEV(conversationTimeline, projectJEV(aopEvents)), aopEvents, resolveExtension),
+    [conversationTimeline, aopEvents, resolveExtension, extensionRevision],
+  )
+  // 控制流内两个子视图：全局记忆所选模式，默认流程图。
+  const [flowMode, setFlowMode] = useState<'graph' | 'chat'>(() => {
+    try { return localStorage.getItem('wscyber.flow.mode') === 'chat' ? 'chat' : 'graph' } catch { return 'graph' }
+  })
+  useEffect(() => { try { localStorage.setItem('wscyber.flow.mode', flowMode) } catch { /* private mode */ } }, [flowMode])
+  const graphTimeline = useMemo(() => viewerTimeline.filter(
+    (item): item is Extract<ViewerTimelineItem, { kind: 'extension' }> => item.kind === 'extension' && item.extensionType === 'workflow',
+  ), [viewerTimeline])
+  const graphTurnMeta = useMemo(() => new Map(graphTimeline.map((item, index) => [item.id, {
+    index: index + 1,
+    time: formatClock(new Date((item.data.workflow as WorkflowTurn).timestamp).toISOString()),
+    latest: index === graphTimeline.length - 1,
+  }])), [graphTimeline])
+  const flowGraph = flowSplit && flowMode === 'graph'
+  const chatTimeline = flowSplit ? conversationTimeline : viewerTimeline
   // Keep the transcript geometry stable as IOA messages arrive. The right rail
   // is part of the desktop workspace even when the current session has no IOA
   // activity, so the conversation and composer never jump horizontally.
@@ -677,6 +702,27 @@ export default function ChatPanel({
     (item: ViewerTimelineItem) => <ContributionBoundary id={item.id} resetKey={extensionRevision}><TimelineMark item={item} resolveExtension={resolveExtension} /></ContributionBoundary>,
     [resolveExtension, extensionRevision],
   )
+  const renderGraphNode = useCallback((node: ViewerTimelineItem) => node.kind === 'assistant_response'
+    ? <div data-testid="assistant-response">
+        {node.thinking?.trim() && <div role="region" aria-label={i18n.t('chat:thinkingLabel')} tabIndex={0}
+          className="max-h-64 overflow-auto overscroll-contain focus-visible:outline-none focus-visible:ring-1 focus-visible:ring-ring">
+          <MarkdownContent content={trimDisplayContent(node.thinking)} compact muted />
+        </div>}
+        {node.response?.content.trim() && <div data-testid="assistant-response-content"><MarkdownContent content={trimDisplayContent(node.response.content)} compact /></div>}
+        {typeof node.response?.metadata?.recap === 'string' && <div data-testid="assistant-response-footer" className="mt-3 border-t border-border pt-3 text-xs text-muted-foreground"><span data-testid="task-recap">{node.response.metadata.recap}</span></div>}
+        <TokenUsageBadge usage={node.response?.metadata?.usage} />
+      </div>
+    : node.kind === 'extension' && node.extensionType === 'guardrail'
+    ? <GuardrailReviewCard review={node.data.review as Review} unavailable={node.data.unavailable === true} intercepted={node.data.intercepted === true}
+        outcome={node.data.outcome as string | undefined} actionable={node.data.actionable === true} reviewedAt={node.data.reviewedAt as number | undefined} onResolve={onResolveGuardrail} />
+    : timelineContent(node, activeThinkingResponseID, onResolveGuardrail, resolveExtension),
+  [activeThinkingResponseID, onResolveGuardrail, resolveExtension, extensionRevision])
+  const renderGraphItem = useCallback((item: ViewerTimelineItem) => {
+    if (item.kind !== 'extension' || item.extensionType !== 'workflow') return null
+    const meta = graphTurnMeta.get(item.id)
+    return <Workflow workflow={item.data.workflow as WorkflowTurn} renderItem={renderGraphNode}
+      compact defaultOpen={meta?.latest ?? false} turnIndex={meta?.index} turnTime={meta?.time} />
+  }, [graphTurnMeta, renderGraphNode])
   const ioaRailItems = useMemo(() => {
     const entries = viewerTimeline.map((item) => ({ item, note: describeIOAThreadItem(item, t) }))
     const messageIndexes = new Map<string, number>()
@@ -753,7 +799,56 @@ export default function ChatPanel({
       <div className="sr-only" role="status" aria-live="polite">
         {livePhase ? t(livePhase === 'thinking' ? 'a11yThinking' : 'a11yTurnDone') : ''}
       </div>
-      {!composerOnly && (
+      {!composerOnly && flowSplit && (
+        <div className="shrink-0 border-b border-border/60 bg-background/95" data-testid="flow-mode-switch">
+          <div className={cn(workspaceClass, 'flex h-10 items-center')}>
+            <div role="group" aria-label={t('webapi.flowModeGraph')} className="flex h-7 items-center gap-0.5 rounded-md border border-border/60 p-0.5">
+              {(['graph', 'chat'] as const).map(mode => (
+                <button key={mode} type="button" aria-pressed={flowMode === mode} onClick={() => setFlowMode(mode)}
+                  className={cn('h-6 rounded px-2.5 text-[12px] transition-colors focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40',
+                    flowMode === mode ? 'bg-primary/10 font-medium text-primary' : 'text-muted-foreground hover:bg-muted/40 hover:text-foreground')}>
+                  {t(mode === 'graph' ? 'webapi.flowModeGraph' : 'webapi.flowModeChat')}
+                </button>
+              ))}
+            </div>
+          </div>
+        </div>
+      )}
+      {!composerOnly && (flowSplit ? (
+        <div className="relative flex min-h-0 min-w-0 flex-1 flex-col">
+          <ViewerChatPanel timeline={graphTimeline as unknown as CyberTimelineItem[]} className={cn('min-w-0 bg-transparent', flowGraph ? 'flex-1' : 'pointer-events-none invisible absolute inset-0')} aria-hidden={!flowGraph}>
+            <ViewerChatPanel.Timeline
+              data-testid="flow-graph-timeline"
+              className="overscroll-contain !px-0 !py-0"
+              contentClassName="w-full max-w-none px-4 py-4 sm:px-5 lg:px-6"
+              emptyState={<div className={cn(workspaceClass, 'py-10 text-center text-sm text-muted-foreground')}>{t('webapi.flowEmpty')}</div>}
+              renderItem={renderGraphItem}
+              stickyScroll
+              memoItems
+              scrollBehavior="instant"
+              scrollResetKey={activeSessionID}
+            />
+          </ViewerChatPanel>
+          <ViewerChatPanel timeline={chatTimeline as unknown as CyberTimelineItem[]} className={cn('min-w-0 bg-transparent', !flowGraph ? 'flex-1' : 'pointer-events-none invisible absolute inset-0')} aria-hidden={flowGraph}>
+            <ViewerChatPanel.Timeline
+              data-testid="flow-chat-timeline"
+              className="overscroll-contain !px-0 !py-0"
+              contentClassName={cn(workspaceClass, 'py-4')}
+              railLayoutClassName={hasIOARail
+                ? 'grid-cols-[0_minmax(0,1fr)_0] gap-x-0 lg:grid-cols-[0_minmax(0,1fr)_10rem] lg:gap-x-3 xl:grid-cols-[8rem_minmax(0,1fr)_11rem] 2xl:grid-cols-[10rem_minmax(0,1fr)_14rem]'
+                : 'grid-cols-[0_minmax(0,1fr)_0] gap-x-0 xl:grid-cols-[8rem_minmax(0,1fr)_0] xl:gap-x-3 2xl:grid-cols-[10rem_minmax(0,1fr)_0]'}
+              emptyState={emptyState}
+              renderItem={renderViewerItem}
+              renderMark={renderViewerMark}
+              renderSideNote={renderViewerSideNote}
+              stickyScroll
+              memoItems
+              scrollBehavior="instant"
+              scrollResetKey={activeSessionID}
+            />
+          </ViewerChatPanel>
+        </div>
+      ) : (
       <ViewerChatPanel.Timeline
         data-testid="conversation-timeline"
         className="overscroll-contain !px-0 !py-0"
@@ -770,7 +865,7 @@ export default function ChatPanel({
         scrollBehavior="instant"
         scrollResetKey={activeSessionID}
       />
-      )}
+      ))}
 
       <div className={composerOnly ? 'shrink-0 bg-[hsl(var(--canvas))] pb-safe' : 'bg-background/95 pb-safe backdrop-blur-sm'}>
             {agentOffline && (

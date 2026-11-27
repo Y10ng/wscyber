@@ -2,8 +2,9 @@ import { useLayoutEffect, useMemo, useRef, type ReactNode } from 'react'
 import { ArrowDownLeft, Bot, Check, CircuitBoard, Eye, GitBranch, Layers, Loader2, MessageSquare, Repeat2, RotateCcw, Shield, Terminal, XCircle } from 'lucide-react'
 import { useTranslation } from 'react-i18next'
 import { type WorkflowEdge, type WorkflowNode } from '../../lib/workflow-view'
+import { workflowCompactSummary, mergeCompactControlCards } from '../../lib/workflow-compact'
 import { scrollWorkflowViewport } from '../../lib/workflow-scroll'
-import { controlGraph, controlReflexes, type ControlFrame, type ControlNode, type ControlReflex } from '../../lib/jev-control-flow'
+import { controlGraph, controlReflexes, type ControlFrame, type ControlNode, type ControlReflex, type ControlStage } from '../../lib/jev-control-flow'
 import { JEVHelp } from './JEVHelp'
 import { WorkflowNodeContent } from './JEVTimeline'
 import { WorkflowToolContent } from './WorkflowToolContent'
@@ -14,15 +15,22 @@ import './JEVControlFlow.css'
 const icons = { tool: Terminal, agent: GitBranch, observation: Eye, takeover: Repeat2, handoff: Repeat2, boundary: CircuitBoard,
   decision: CircuitBoard, generation: Bot, publication: Layers, reasoning: Bot, response: MessageSquare, guardrail: Shield }
 
-export function JEVControlFlow({ nodes, edges, current, frame, moving, replaying, playing, followCurrent, revealVersion, onSelect, renderItem }: {
+export function JEVControlFlow({ nodes, edges, current, frame, moving, replaying, playing, followCurrent, revealVersion, onSelect, renderItem, compact = false, onOpenDetail }: {
   nodes: WorkflowNode[]; edges: WorkflowEdge[]; current?: WorkflowNode; frame?: ControlFrame; moving: boolean
   replaying: boolean; playing: boolean; onSelect: (id: string, breakpoint?: string) => void
   followCurrent: boolean; revealVersion: number; renderItem: (item: ViewerTimelineItem) => ReactNode
+  compact?: boolean; onOpenDetail?: (node: WorkflowNode, stage: ControlStage) => void
 }) {
   const { t } = useTranslation('jev')
+  const { t: tc } = useTranslation('chat')
   const diagram = useRef<HTMLDivElement>(null), viewport = useRef<HTMLDivElement>(null)
   const revealed = useRef(revealVersion)
-  const graph = useMemo(() => controlGraph(nodes, edges), [nodes, edges])
+  const graph = useMemo(() => {
+    const built = controlGraph(nodes, edges)
+    // 紧凑视图把同一工具调用的调用/结果卡合并成一张；回放帧保持上游原样，
+    // 合并卡的 frames 同时包含两者，游标经过任一帧都会高亮同一张卡。
+    return compact ? mergeCompactControlCards(built) : built
+  }, [nodes, edges, compact])
   const groups = useMemo(() => controlReflexes(graph.nodes), [graph])
   const groupByCard = useMemo(() => new Map(groups.flatMap(group => group.nodes.map(card => [card.id, group.id]))), [groups])
   const rows = useMemo(() => {
@@ -72,10 +80,36 @@ export function JEVControlFlow({ nodes, edges, current, frame, moving, replaying
       'data-kind': node.kind, 'data-background': !!node.background, 'data-active': active(card), 'data-control-current': isCurrent,
       'data-state': card.state, 'data-record-id': record?.event.id, 'data-event-kind': record?.value.payload.case,
       'data-event-seq': record?.event.seq.toString() }
-    const Icon = stage === 'feedback' ? ArrowDownLeft : icons[node.kind as keyof typeof icons] || Bot
-    const title = stage === 'feedback' && node.kind === 'tool' ? t('control.toolResult') : node.literal ? node.label : t(node.label)
+    const Icon = compact ? icons[node.kind as keyof typeof icons] || Bot : stage === 'feedback' ? ArrowDownLeft : icons[node.kind as keyof typeof icons] || Bot
+    const title = compact ? node.literal ? node.label : t(node.label)
+      : stage === 'feedback' && node.kind === 'tool' ? t('control.toolResult') : node.literal ? node.label : t(node.label)
     const actor = node.kind === 'tool' ? 'TOOL' : node.actor === 'JEV' ? 'JEV' : 'LLM'
-    const select = () => onSelect(node.id, card.frames[card.frames.length - 1])
+    const select = () => compact && onOpenDetail ? onOpenDetail(node, stage) : onSelect(node.id, card.frames[card.frames.length - 1])
+    const compactSummary = compact ? workflowCompactSummary(node, tc) : ''
+    if (compact) return <article key={card.id} className={`control-card control-compact control-${stage}`} {...attributes} data-actor={actor}
+      tabIndex={0} aria-label={`${actor} · ${title}`} aria-current={isCurrent ? 'step' : undefined}
+      onClick={event => {
+        const target = event.target as HTMLElement
+        if (target.closest('button, a, input, textarea, select, summary, [role=button]')) return
+        event.currentTarget.focus({ preventScroll: true }); select()
+      }} onKeyDown={event => {
+        if (event.target !== event.currentTarget) return
+        const step = event.key === 'ArrowDown' || event.key === 'ArrowRight' ? 1 : event.key === 'ArrowUp' || event.key === 'ArrowLeft' ? -1 : 0
+        const destination = event.key === 'Home' ? graph.nodes[0] : event.key === 'End' ? graph.nodes[graph.nodes.length - 1] : step ? graph.nodes[graph.nodes.indexOf(card) + step] : undefined
+        if (destination) {
+          event.preventDefault()
+          const element = [...(diagram.current?.querySelectorAll<HTMLElement>('[data-control-anchor]') || [])].find(element => element.dataset.controlAnchor === destination.id)
+          element?.focus({ preventScroll: true })
+          if (!onOpenDetail) onSelect(destination.node.id, destination.frames[destination.frames.length - 1])
+        } else if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select() }
+      }}>
+      <header className="control-compact-title"><Icon /><strong>{title}</strong>
+        <span className="control-compact-state" data-state={card.state} title={t(`workflow.states.${card.state}`)} aria-label={t(`workflow.states.${card.state}`)}>
+          {card.state === 'pending' ? <Loader2 className="control-spin" /> : <i />}
+        </span>
+      </header>
+      <p className="control-compact-summary" title={compactSummary}>{compactSummary}</p>
+    </article>
     return <article key={card.id} className={`control-card control-${stage}`} {...attributes} data-actor={actor}
       tabIndex={0} aria-label={`${actor} · ${title}`} aria-current={isCurrent ? 'step' : undefined}
       onClick={event => {
