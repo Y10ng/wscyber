@@ -722,7 +722,7 @@ function FindingDetailBody({
           <header className="finding-reading-width mb-4 border-b border-border/60 pb-3">
             <div className="flex flex-wrap items-center gap-x-3 gap-y-1">
               <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{detail.number}</span>
-              <h2 className="text-[16px] font-semibold leading-[1.4] text-foreground">{content.title || t('webapi.untitledFinding')}</h2>
+              <h2 className="ws-read-l1">{content.title || t('webapi.untitledFinding')}</h2>
               <span className="text-[12px] text-muted-foreground">{t('webapi.findingStatus_candidate')}</span>
               {/* R-AV：生效等级（人工处置优先，其次 AI 建议）与来源；空则显示“未定级”。 */}
               <span className="flex shrink-0 items-center gap-1.5">
@@ -767,12 +767,12 @@ function FindingDetailBody({
           </header>
 
           <Section label={t('webapi.description')}>
-            <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{content.description}</p>
+            <p className="ws-read-body whitespace-pre-wrap">{content.description}</p>
           </Section>
 
           {content.steps?.length > 0 && (
             <Section label={t('webapi.steps')}>
-              <ol className="list-decimal space-y-1.5 pl-5 text-[14px] leading-[1.65] text-foreground">
+              <ol className="ws-read-body list-decimal space-y-1.5 pl-5">
                 {content.steps.map((step, index) => (
                   <li key={index}>
                     <span className="whitespace-pre-wrap">{step.text}</span>
@@ -808,13 +808,13 @@ function FindingDetailBody({
 
           {content.remediation ? (
             <Section label={t('webapi.remediation')}>
-              <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{content.remediation}</p>
+              <p className="ws-read-body whitespace-pre-wrap">{content.remediation}</p>
             </Section>
           ) : null}
 
           {content.limitations ? (
             <Section label={t('webapi.limitations')}>
-              <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{content.limitations}</p>
+              <p className="ws-read-body whitespace-pre-wrap">{content.limitations}</p>
             </Section>
           ) : null}
 
@@ -937,8 +937,8 @@ function FindingAside({
   return (
     <>
       {evidence.length > 0 && (
-        <section className="mb-4">
-          <h3 className="mb-1.5 text-[12px] font-medium text-muted-foreground">{t('webapi.evidenceRefs')}</h3>
+        <section className="ws-read-section">
+          <h3 className="ws-read-l2 mb-2">{t('webapi.evidenceRefs')}</h3>
           <ol className="space-y-1.5">
             {evidence.map((item, index) => (
               <EvidenceReference
@@ -988,8 +988,8 @@ function FindingAside({
 
 function Section({ label, children, wide = false }: { label: string; children: ReactNode; wide?: boolean }) {
   return (
-    <section className={cn('mb-4', !wide && 'finding-reading-width')}>
-      <h3 className="mb-1.5 text-[12px] font-medium text-muted-foreground">{label}</h3>
+    <section className={cn('ws-read-section', !wide && 'finding-reading-width')}>
+      <h3 className="ws-read-l2 mb-2">{label}</h3>
       {children}
     </section>
   )

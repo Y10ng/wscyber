@@ -182,10 +182,10 @@ export default function WebApiVerificationSection({ task, finding, onStartVerifi
   }, [launching, onStartVerification, task.id, task.origins, finding, onVerificationStarted, loadList])
 
   return (
-    <section className="mb-4">
+    <section className="ws-read-section">
       <div className="mb-1.5 flex items-center justify-between gap-2">
         <div className="flex min-w-0 items-baseline gap-2">
-          <h3 className="text-[12px] font-medium text-muted-foreground">{t('webapi.verification')}</h3>
+          <h3 className="ws-read-l2">{t('webapi.verification')}</h3>
         </div>
         <Button type="button" variant="soft" size="xs" onClick={() => { setLaunchError(''); setDialogOpen(true) }} disabled={launchView?.status === 'pending'} className="shrink-0 gap-1 text-[12px]">
           <ShieldCheck className="h-3.5 w-3.5" />
@@ -359,7 +359,7 @@ function VerificationDetailBody({
           {result.payload.limitations ? <PayloadRow label={t('webapi.verificationLimitations')} text={result.payload.limitations} /> : null}
           {result.evidence?.length ? (
             <div>
-              <div className="mb-1 text-[12px] font-medium text-muted-foreground">{t('webapi.verificationEvidence')}</div>
+              <div className="ws-read-l2 mb-2">{t('webapi.verificationEvidence')}</div>
               <ol className="space-y-1.5">
                 {result.evidence.map((item, index) => (
                   <EvidenceReference
@@ -389,8 +389,8 @@ function VerificationDetailBody({
 function PayloadRow({ label, text }: { label: string; text: string }) {
   return (
     <div>
-      <div className="text-[12px] text-muted-foreground">{label}</div>
-      <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{text}</p>
+      <div className="ws-read-l3">{label}</div>
+      <p className="ws-read-body whitespace-pre-wrap">{text}</p>
     </div>
   )
 }

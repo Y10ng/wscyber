@@ -192,6 +192,7 @@ export default function App({ services }: { services: HubServices }) {
   const [activeWebApiRetest, setActiveWebApiRetest] = useState<WebApiRetestDetail | null>(null)
   const [focusFindingId, setFocusFindingId] = useState<string | null>(null)
   const [focusReportId, setFocusReportId] = useState<string | null>(null)
+  const [focusOracleId, setFocusOracleId] = useState<string | null>(null)
   const [focusEvidenceId, setFocusEvidenceId] = useState<string | null>(null)
   const [focusEgressId, setFocusEgressId] = useState<string | null>(null)
   // 审批记录（R2）：执行视图按当前任务取 pending 判定归属，全部记录补全终态。
@@ -790,6 +791,13 @@ export default function App({ services }: { services: HubServices }) {
     setWorkspaceView('reports')
   }, [])
 
+  // 活动流「查看探索方向」：切黑板视图并定位该 Oracle（子 Agent 会话不打开）。
+  const handleViewOracle = useCallback((oracleId: string) => {
+    setFocusOracleId(oracleId)
+    setWorkspaceView('board')
+  }, [])
+  const handleOracleFocusConsumed = useCallback(() => setFocusOracleId(null), [])
+
   // 全局用量 Dialog 点击任务行：关闭 Dialog，按 task_id 解析出任务初始会话后打开该任务。
   const handleOpenUsageTask = useCallback(async (taskID: string) => {
     if (!taskID) return
@@ -1065,6 +1073,8 @@ export default function App({ services }: { services: HubServices }) {
                 onViewEvidence={(evidenceId) => handleViewEvidence(activeWebApiTask.id, evidenceId)}
                 onOpenSession={(sessionID) => { void chat.selectSession(sessionID) }}
                 onCountsChanged={bumpWebApiCountsRevision}
+                focusOracleId={focusOracleId}
+                onFocusConsumed={handleOracleFocusConsumed}
               />
             ) : executionSessionActive && workspaceView === 'flow' ? (
               <ChatPanel
@@ -1101,6 +1111,7 @@ export default function App({ services }: { services: HubServices }) {
               <div className="flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden">
                 <WebApiActivityTimeline
                   taskId={activeWebApiTask.id}
+                  researchSessionId={activeWebApiTask.initial_session_id}
                   running={chat.busy}
                   approvals={executionData?.pendingApprovals ?? []}
                   onResolveApproval={resolveExecutionApproval}
@@ -1108,6 +1119,7 @@ export default function App({ services }: { services: HubServices }) {
                   onViewEvidence={handleViewEvidence}
                   onViewFinding={handleViewFinding}
                   onViewReport={handleViewReport}
+                  onViewOracle={handleViewOracle}
                   onOpenSession={(sessionID) => { void chat.selectSession(sessionID) }}
                 />
                 {/* 活动流下方保留原生 composer：与控制流模式同一组件与发送路径。 */}

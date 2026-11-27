@@ -912,3 +912,48 @@
     outline-offset: -1px;
   }
 }
+
+/* ── UI-TY 阅读区层级 ────────────────────────────────────────────────────
+   候选/漏洞/报告/验证/复测/黑板等阅读区共用一套层级。颜色走语义 Token，
+   深色自动适配；这些规则放在 @layer 之外，避免组件里遗留的
+   text-muted-foreground / text-[12px] 等工具类覆盖（使用处同时清掉冲突类）。
+   - L1 标题 17px 加粗
+   - L2 区块小标题 14px 加粗（不再 muted）
+   - L3 字段标签 13px 中等、80% 前景色
+   - 正文 14px、90% 前景色、1.75 行高
+   - 区块之间 20px（.ws-read-section），标题下边距由使用处 mb-2 控制。 */
+.ws-read-l1 {
+  font-size: 17px;
+  font-weight: 600;
+  line-height: 1.35;
+  color: var(--text-primary);
+}
+
+.ws-read-l2 {
+  font-size: 14px;
+  font-weight: 600;
+  line-height: 1.5;
+  color: var(--text-primary);
+}
+
+.ws-read-l3 {
+  font-size: 13px;
+  font-weight: 500;
+  line-height: 1.6;
+  color: color-mix(in srgb, var(--text-primary) 80%, transparent);
+}
+
+.ws-read-body {
+  font-size: 14px;
+  line-height: 1.75;
+  color: color-mix(in srgb, var(--text-primary) 90%, transparent);
+}
+
+/* MarkdownContent 的段落自带 leading-[1.65] 工具类，这里统一到正文行高。 */
+.ws-read-body p {
+  line-height: 1.75;
+}
+
+.ws-read-section {
+  margin-bottom: 20px;
+}

@@ -538,7 +538,7 @@ function ReportReading({ detail, origins }: { detail: WebApiReportDetail; origin
       <div className="min-h-0 min-w-0 overflow-auto">
         <div className="reports-reading-column px-4 py-4">
           <header className="reports-reading-width mb-4 border-b border-border/60 pb-3">
-            <h2 className="text-[16px] font-semibold leading-[1.4] text-foreground">{draft?.title || t('webapi.reportUntitled')}</h2>
+            <h2 className="ws-read-l1">{draft?.title || t('webapi.reportUntitled')}</h2>
             <div className="mt-1 font-mono text-[12px] tabular-nums text-muted-foreground">
               {detail.report_id} · {formatTime(detail.created_at)} · {t('webapi.reportItemsCount', { count: detail.items.length })}
             </div>
@@ -571,9 +571,9 @@ function Section({ id, label, children, registerSection, wide = false }: { id?: 
   return (
     <section
       ref={id && registerSection ? (el) => registerSection(id, el) : undefined}
-      className={cn('mb-5 scroll-mt-4', !wide && 'reports-reading-width')}
+      className={cn('ws-read-section scroll-mt-4', !wide && 'reports-reading-width')}
     >
-      {label && <h3 className="mb-1.5 text-[12px] font-medium text-muted-foreground">{label}</h3>}
+      {label && <h3 className="ws-read-l2 mb-2">{label}</h3>}
       {children}
     </section>
   )
@@ -660,18 +660,18 @@ function DraftItemBody({ taskID, draftItem, item, origins }: { taskID: string; d
       {/* 追加8：编号 + 标题 + 版本徽章同一行（不再小号重复一行）。 */}
       <div className="mb-3 flex flex-wrap items-center gap-x-3 gap-y-1">
         <span className="font-mono text-[12px] tabular-nums text-muted-foreground">{revision?.number || '—'}</span>
-        <h4 className="text-[16px] font-semibold leading-[1.4] text-foreground">{revision?.content?.title || t('webapi.untitledFinding')}</h4>
+        <h4 className="ws-read-l1">{revision?.content?.title || t('webapi.untitledFinding')}</h4>
         <span className="rounded border border-border/60 px-1.5 py-px text-[12px] text-muted-foreground">
           {t('webapi.revision')} {revision ? revision.revision : '—'}{draftItem ? '' : ` · ${t('webapi.reportDraftItemMissing')}`}
         </span>
       </div>
 
       <Section label={t('webapi.description')}>
-        {description ? <MarkdownContent content={description} className="text-[14px]" /> : <MissingText />}
+        {description ? <MarkdownContent content={description} className="ws-read-body" /> : <MissingText />}
       </Section>
 
       <Section label={t('webapi.steps')}>
-        {reproduction ? <MarkdownContent content={reproduction} className="text-[14px]" /> : <MissingText />}
+        {reproduction ? <MarkdownContent content={reproduction} className="ws-read-body" /> : <MissingText />}
       </Section>
 
       <Section label={t('webapi.evidenceRefs')} wide>
@@ -711,7 +711,7 @@ function DraftItemBody({ taskID, draftItem, item, origins }: { taskID: string; d
       </Section>
 
       <Section label={t('webapi.remediation')}>
-        {remediation ? <MarkdownContent content={remediation} className="text-[14px]" /> : <MissingText />}
+        {remediation ? <MarkdownContent content={remediation} className="ws-read-body" /> : <MissingText />}
       </Section>
 
       <Section label={t('webapi.verification')} wide>
@@ -728,8 +728,12 @@ function DraftItemBody({ taskID, draftItem, item, origins }: { taskID: string; d
                 </div>
                 {verification.result ? (
                   <div className="mt-1.5 space-y-1">
-                    {verification.result.payload.summary && <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{verification.result.payload.summary}</p>}
-                    {verification.result.payload.limitations && <p className="whitespace-pre-wrap text-[12px] text-muted-foreground">{t('webapi.verificationLimitations')}：{verification.result.payload.limitations}</p>}
+                    {verification.result.payload.summary && <p className="ws-read-body whitespace-pre-wrap">{verification.result.payload.summary}</p>}
+                    {verification.result.payload.limitations && (
+                      <p className="ws-read-body whitespace-pre-wrap">
+                        <span className="ws-read-l3">{t('webapi.verificationLimitations')}：</span>{verification.result.payload.limitations}
+                      </p>
+                    )}
                   </div>
                 ) : null}
               </div>
@@ -753,7 +757,7 @@ function DraftBody({ detail, draft, registerSection, origins }: { detail: WebApi
   return (
     <article>
       <Section id="overview" label={t('webapi.reportOverview')} registerSection={registerSection}>
-        {draft.overview?.trim() ? <MarkdownContent content={draft.overview} className="text-[14px]" /> : <MissingText />}
+        {draft.overview?.trim() ? <MarkdownContent content={draft.overview} className="ws-read-body" /> : <MissingText />}
       </Section>
 
       {detail.items.map((item, index) => (
@@ -767,7 +771,7 @@ function DraftBody({ detail, draft, registerSection, origins }: { detail: WebApi
       ))}
 
       <Section id="limitations" label={t('webapi.limitations')} registerSection={registerSection}>
-        {draft.limitations?.trim() ? <MarkdownContent content={draft.limitations} className="text-[14px]" /> : <MissingText />}
+        {draft.limitations?.trim() ? <MarkdownContent content={draft.limitations} className="ws-read-body" /> : <MissingText />}
       </Section>
     </article>
   )

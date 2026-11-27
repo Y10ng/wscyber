@@ -29,7 +29,7 @@
       "sha256": "5d31938cb02836a114182ac2ff3fb85037d6946d503d9fbd6bcfe1d0a8acd2df"
     },
     "src/App.tsx": {
-      "sha256": "2bdf66334b9453125cedb74344eac8e8dbcaaf85cd6fb7fe1cb7df7b482ef173",
+      "sha256": "f9db7658cac1edc93cb6e2692d58f8d6484951cc93c8b2c2953b9bba4854040c",
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192"
     },
     "src/api.ts": {
@@ -105,7 +105,7 @@
       "source_sha256": null
     },
     "src/components/VulnCardPage.tsx": {
-      "sha256": "d59ba2048069c4cdd70e297f9247760bad75d3b06b4b70e58b1bce1febc7fe68",
+      "sha256": "0835a9dac20ed91f4072bf3c3f058f0ab0e138cdc424ef46b829ada97cd35a2c",
       "source_sha256": null
     },
     "src/components/VulnNotifyDialog.tsx": {
@@ -133,7 +133,7 @@
       "source_sha256": null
     },
     "src/components/WebApiActivityTimeline.tsx": {
-      "sha256": "2d21f26593badda5893f5c0062626277eacc5951c5305a52f3edd635f4616531",
+      "sha256": "b10e62003e4af753c25214d4039b1ff13a58d97db90d3b0937347b45f4f14639",
       "source_sha256": null
     },
     "src/components/WebApiAssetLaunchDialog.tsx": {
@@ -157,7 +157,7 @@
       "source_sha256": null
     },
     "src/components/WebApiBoardPanel.tsx": {
-      "sha256": "8e61d41ec836197cb64fe1bc126cdce5dc50e4ba17076f6750168b2140f2528f",
+      "sha256": "f274157e885695684e2038c3fb7b26c06b6f791674337c55439e8110f877d2ae",
       "source_sha256": null
     },
     "src/components/WebApiEgressShared.tsx": {
@@ -189,7 +189,7 @@
       "source_sha256": null
     },
     "src/components/WebApiFindingsPanel.tsx": {
-      "sha256": "e462a4ca1b00b4f86bb8a98d6b614392df93cb5a37515e676d3c01a0fbd43197",
+      "sha256": "278596560da99c61040c760182eb439dc795061a714749f76d09fcb222b17f7b",
       "source_sha256": null
     },
     "src/components/WebApiPendingApprovals.tsx": {
@@ -221,11 +221,11 @@
       "source_sha256": null
     },
     "src/components/WebApiReportsPanel.tsx": {
-      "sha256": "79080cc3e4501da1b36abb62285bdec83f6e6e2561b63468db5ca186e3d04900",
+      "sha256": "95343937f8f49d63b205418d69957c809bce14f1de0134d571b9954b1a51178f",
       "source_sha256": null
     },
     "src/components/WebApiRetest.tsx": {
-      "sha256": "9fe12d3c865ed515a60612a3707a621ba693ed2647503973e71c93cc30fea31f",
+      "sha256": "5dd242212245043f5edcb759ba2137638bc3c6fe2dba90127567ca51e4f20c8d",
       "source_sha256": null
     },
     "src/components/WebApiScenarioPicker.tsx": {
@@ -261,7 +261,7 @@
       "source_sha256": null
     },
     "src/components/WebApiVerification.tsx": {
-      "sha256": "88717ffe48fc5392741ff9bd9e202c1cafeb46bdef9eb0fcb55c46fad3a94ea9",
+      "sha256": "5e3dcdd3529fe13219f16f8a59c6f4f5aa5156f43af8d47bf9b9656448294c06",
       "source_sha256": null
     },
     "src/components/WebApiWorkspaceFrame.tsx": {
@@ -313,7 +313,7 @@
       "source_sha256": "89b2538c2cde139efa811bb420fda520465add49d2d4f41a619f760610629452"
     },
     "src/i18n/locales/en/chat.ts": {
-      "sha256": "7090ceab8a504a3ba2112990dd0de3993303feaeb8245567e066a8557c087ef8",
+      "sha256": "5ec376621dfee7c9048a39a2efa2f0d42315654a1819171f4b7dde266ecf7c87",
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b"
     },
     "src/i18n/locales/en/config.ts": {
@@ -329,7 +329,7 @@
       "source_sha256": "251e50a3df1b23ba5fd4437177b7d8f10fe2baae83a413596c15335e9dd89537"
     },
     "src/i18n/locales/zh/chat.ts": {
-      "sha256": "a770ad9f3229bee11056976500f7f4ca8422c2cf1f9ecf35d75554be8a5dba0f",
+      "sha256": "f10f00130949ce22c686389d932e6a8acb755f3abd73561814685d7f59293615",
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d"
     },
     "src/i18n/locales/zh/config.ts": {
@@ -337,7 +337,7 @@
       "source_sha256": "e95bacc61beafab4a9dc94765c876b872e76be22b0310b6b03185fbdf6ab35c9"
     },
     "src/index.css": {
-      "sha256": "6416116f1551d1e76668cd79a35dcc729cfa76839f936f186855215e809aa56f",
+      "sha256": "dd2ac68faa640c274b87818a8eb6f7ecc3d03550fbd180269cb49c06a113a2d9",
       "source_sha256": "d9969beea0941f5713b124b7606e5781e0ce53004f2dca66fbf85d817d99a670"
     },
     "src/lib/credential-message.ts": {

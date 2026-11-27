@@ -32,6 +32,8 @@ import './WebApiActivityTimeline.css'
 
 interface Props {
   taskId: string
+  /** 当前任务研究会话 id（task.initial_session_id）：引用它自身的条目不再显示“打开会话”。 */
+  researchSessionId: string
   /** 任务运行中：5s 自动重取第一页。 */
   running: boolean
   /** 待审批（App 的 pendingApprovals 同源）。 */
@@ -42,6 +44,8 @@ interface Props {
   onViewEvidence: (taskId: string, evidenceId: string) => void
   onViewFinding: (findingId: string) => void
   onViewReport: (reportId: string) => void
+  /** 子 Agent 条目的 Oracle：切到本任务黑板并选中该 Oracle。 */
+  onViewOracle: (oracleId: string) => void
   onOpenSession: (sessionId: string) => void
 }
 
@@ -193,6 +197,7 @@ const EMPTY_FIRST_PAGE: FirstPageState = { items: [], counts: null, hasMore: fal
 
 export default function WebApiActivityTimeline({
   taskId,
+  researchSessionId,
   running,
   approvals,
   onResolveApproval,
@@ -200,6 +205,7 @@ export default function WebApiActivityTimeline({
   onViewEvidence,
   onViewFinding,
   onViewReport,
+  onViewOracle,
   onOpenSession,
 }: Props) {
   const { t } = useTranslation('chat')
@@ -564,9 +570,11 @@ export default function WebApiActivityTimeline({
             <ActivityDetail
               item={selected}
               taskId={taskId}
+              researchSessionId={researchSessionId}
               onViewEvidence={onViewEvidence}
               onViewFinding={onViewFinding}
               onViewReport={onViewReport}
+              onViewOracle={onViewOracle}
               onOpenSession={onOpenSession}
             />
           ) : (
@@ -588,9 +596,11 @@ export default function WebApiActivityTimeline({
             <ActivityDetail
               item={selected}
               taskId={taskId}
+              researchSessionId={researchSessionId}
               onViewEvidence={onViewEvidence}
               onViewFinding={onViewFinding}
               onViewReport={onViewReport}
+              onViewOracle={onViewOracle}
               onOpenSession={onOpenSession}
             />
           )}
@@ -603,16 +613,20 @@ export default function WebApiActivityTimeline({
 function ActivityDetail({
   item,
   taskId,
+  researchSessionId,
   onViewEvidence,
   onViewFinding,
   onViewReport,
+  onViewOracle,
   onOpenSession,
 }: {
   item: WebApiActivityItem
   taskId: string
+  researchSessionId: string
   onViewEvidence: Props['onViewEvidence']
   onViewFinding: Props['onViewFinding']
   onViewReport: Props['onViewReport']
+  onViewOracle: Props['onViewOracle']
   onOpenSession: Props['onOpenSession']
 }) {
   const { t } = useTranslation('chat')
@@ -621,7 +635,13 @@ function ActivityDetail({
   const severity = item.severity ? SEVERITY_STYLE[item.severity] : null
   const elapsed = item.ended_at ? formatElapsed(item.at, item.ended_at) : ''
   const refs = item.refs
-  const hasRefs = refs.evidence_ids.length > 0 || !!refs.finding_id || !!refs.report_id || !!refs.session_id
+  // 引用当前研究会话自身的条目（推理、事实、Oracle 提出/认领、研究会话结束）点了原地不动，
+  // 不显示“打开会话”。子 Agent 条目（session 且已认领 Oracle，或 Oracle 事件出自子会话）
+  // 不再尝试打开 Hub 未保存的子会话（必然 session not found），改为“查看探索方向”定位黑板
+  // Oracle；其它按条目类型给明确文案。
+  const showOpenSession = !!refs.session_id && refs.session_id !== researchSessionId
+  const isSubagentSession = showOpenSession && refs.oracle_id !== '' && (item.kind === 'session' || item.kind === 'oracle')
+  const hasRefs = refs.evidence_ids.length > 0 || !!refs.finding_id || !!refs.report_id || showOpenSession
   const refButton = 'h-7 rounded-md border border-border/60 px-2 text-[12px] text-foreground hover:bg-muted/40'
 
   return (
@@ -684,9 +704,22 @@ function ActivityDetail({
               {t('webapi.activityViewReport')}
             </button>
           )}
-          {refs.session_id && (
+          {showOpenSession && !isSubagentSession && (
             <button type="button" onClick={() => onOpenSession(refs.session_id)} className={refButton}>
-              {t('webapi.activityOpenSession')}
+              {item.kind === 'verification'
+                ? t('webapi.activityOpenVerificationSession')
+                : item.kind === 'retest'
+                  ? t('webapi.activityOpenRetestSession')
+                  : item.kind === 'report'
+                    ? t('webapi.activityOpenReportSession')
+                    : t('webapi.activityOpenSession')}
+            </button>
+          )}
+          {isSubagentSession && (
+            <button type="button" onClick={() => onViewOracle(refs.oracle_id)} className={refButton}>
+              {item.oracle_number
+                ? t('webapi.activityOpenOracle', { number: item.oracle_number })
+                : t('webapi.activityOpenOracleNoNumber')}
             </button>
           )}
         </div>

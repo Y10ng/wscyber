@@ -170,7 +170,7 @@ function Card({ children, className, style }: { children: ReactNode; className?:
 function SectionTitle({ children, actions }: { children: ReactNode; actions?: ReactNode }) {
   return (
     <div className="flex flex-wrap items-center justify-between gap-2">
-      <h2 className="text-[12px] font-semibold text-foreground">{children}</h2>
+      <h2 className="ws-read-l2">{children}</h2>
       {actions}
     </div>
   )
@@ -759,7 +759,7 @@ function Appendix({ card, masked, onOpenTaskFinding, onOpenTaskEgress, assetActi
   return (
     <section className="overflow-hidden rounded-lg border border-border bg-card">
       <div className="flex items-center justify-between border-b border-border bg-[var(--bg-subtle)] px-4 py-2.5">
-        <span className="text-[12px] font-semibold text-foreground">{t('vulnCard.appendix')}</span>
+        <span className="ws-read-l2">{t('vulnCard.appendix')}</span>
       </div>
       <div className="divide-y divide-border">
         <AppendixItem
@@ -1014,7 +1014,7 @@ function LifecycleTimeline({ events }: { events: WebApiVulnCardEvent[] }) {
   const { t } = useTranslation('chat')
   return (
     <Card className="space-y-3">
-      <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.lifecycleTitle')}</h3>
+      <h3 className="ws-read-l2">{t('vulnCard.lifecycleTitle')}</h3>
       {events.length === 0 ? (
         <p className="text-[12px] text-muted-foreground">—</p>
       ) : (
@@ -1588,7 +1588,7 @@ export default function VulnCardPage({
                       </span>
                     )}
                     {!embedded && (
-                    <h1 className="min-w-0 break-words text-[16px] font-semibold leading-snug tracking-tight text-foreground sm:text-[17px]">
+                    <h1 className="ws-read-l1 min-w-0 break-words tracking-tight">
                       {card.header.title_template.split(' · ').map((segment, index) => (
                         <span key={`${segment}-${index}`}>
                           {index > 0 ? <span className="mx-1 text-muted-foreground">·</span> : null}
@@ -1766,7 +1766,7 @@ export default function VulnCardPage({
                         }}
                       >
                         <div className="mb-1 flex items-center gap-1.5">
-                          <span className="text-[12px] font-semibold text-foreground">{t('vulnCard.impactTitle')}</span>
+                          <span className="ws-read-l2">{t('vulnCard.impactTitle')}</span>
                           <Tooltip>
                             <TooltipTrigger asChild>
                               <button type="button" aria-label={t('vulnCard.impactHelp')} className="text-muted-foreground/70 hover:text-foreground">
@@ -1778,11 +1778,11 @@ export default function VulnCardPage({
                             </TooltipContent>
                           </Tooltip>
                         </div>
-                        <p className="text-[15px] font-medium leading-relaxed text-foreground">{repro.impact}</p>
+                        <p className="ws-read-body">{repro.impact}</p>
                         {repro.preconditions ? (
-                          <div className="flex items-start gap-2 border-t border-border pt-2.5 text-[12px]">
-                            <span className="shrink-0 font-semibold text-secondary-foreground">{t('vulnCard.preconditions')}</span>
-                            <span className="min-w-0 text-foreground">{repro.preconditions}</span>
+                          <div className="flex items-start gap-2 border-t border-border pt-2.5">
+                            <span className="ws-read-l3 shrink-0">{t('vulnCard.preconditions')}</span>
+                            <span className="ws-read-body min-w-0">{repro.preconditions}</span>
                           </div>
                         ) : null}
                       </Card>
@@ -1854,7 +1854,7 @@ export default function VulnCardPage({
                         {repro.remediation.length === 0 ? (
                           <p className="text-[12px] text-muted-foreground">—</p>
                         ) : (
-                          <ul className="list-disc space-y-2 pl-4 text-[12px] text-secondary-foreground">
+                          <ul className="ws-read-body list-disc space-y-2 pl-4">
                             {repro.remediation.map((item, index) => <li key={index}>{item}</li>)}
                           </ul>
                         )}
@@ -1864,7 +1864,7 @@ export default function VulnCardPage({
                           <SectionTitle>
                             <span className="inline-flex items-center gap-1.5"><CheckCircle2 className="h-3.5 w-3.5 text-emerald-600" />{t('vulnCard.retestMethod')}</span>
                           </SectionTitle>
-                          <p className="whitespace-pre-wrap text-[12px] leading-relaxed text-secondary-foreground">{repro.retest_method || '—'}</p>
+                          <p className="ws-read-body whitespace-pre-wrap">{repro.retest_method || '—'}</p>
                         </div>
                         {retestRunning && retestRequest ? (
                           <div className="flex flex-wrap items-center gap-2 text-[11.5px]">
@@ -1989,7 +1989,7 @@ export default function VulnCardPage({
 
               <aside className={cn('vuln-card-aside w-full shrink-0 space-y-3.5', !embedded && 'min-[1024px]:sticky min-[1024px]:top-4 min-[1024px]:w-[340px] min-[1440px]:w-[376px]')}>
                 <Card className="space-y-3">
-                  <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.triageTitle')}</h3>
+                  <h3 className="ws-read-l2">{t('vulnCard.triageTitle')}</h3>
                   <VulnTriageForm
                     vulnKey={card.header.key}
                     triage={card.triage}
@@ -2001,7 +2001,7 @@ export default function VulnCardPage({
 
                 <Card className="space-y-2.5">
                   <div className="flex flex-wrap items-center justify-between gap-2">
-                    <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.notifyTitle')}</h3>
+                    <h3 className="ws-read-l2">{t('vulnCard.notifyTitle')}</h3>
                     <div className="flex items-center gap-1.5">
                       <span className="text-[11px] text-muted-foreground">
                         {card.notify.configured
@@ -2076,7 +2076,7 @@ export default function VulnCardPage({
                 </Card>
 
                 <Card className="space-y-2.5">
-                  <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.assetTitle')}</h3>
+                  <h3 className="ws-read-l2">{t('vulnCard.assetTitle')}</h3>
                   {card.header.asset ? (
                     <div className="grid grid-cols-[76px_1fr] gap-y-1.5 text-[12px]">
                       <span className="text-muted-foreground">{t('vulnCard.assetNameLabel')}</span>
@@ -2102,7 +2102,7 @@ export default function VulnCardPage({
                 {card.related.length > 0 && (
                   <Card className="space-y-2.5">
                     <div className="flex items-center justify-between gap-2">
-                      <h3 className="text-[12px] font-semibold text-foreground">{t('vulnCard.relatedTitle')}</h3>
+                      <h3 className="ws-read-l2">{t('vulnCard.relatedTitle')}</h3>
                       <span className="text-[11px] text-muted-foreground">{t('vulnCard.countItems', { count: card.related.length })}</span>
                     </div>
                     <div className="space-y-1.5">

@@ -187,13 +187,16 @@ interface Props {
   onOpenSession: (sessionId: string) => void
   /** 用户提出/调整 Oracle 后通知 App 刷新工作区页签计数。 */
   onCountsChanged?: () => void
+  /** 时间线“查看探索方向”：按 ID 定位本任务黑板 Oracle 并选中。 */
+  focusOracleId?: string | null
+  onFocusConsumed?: () => void
 }
 
 /**
  * 任务黑板：指标条 + Oracle / 接口地图 / 事实三段。
  * 只做后端 M2 已冻结的读取与人工 Oracle 操作；成立不等于漏洞确认。
  */
-export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, onOpenSession, onCountsChanged }: Props) {
+export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, onOpenSession, onCountsChanged, focusOracleId = null, onFocusConsumed }: Props) {
   const { t } = useTranslation('chat')
   const [section, setSection] = useState<BoardSection>('oracles')
   const [board, setBoard] = useState<WebApiBoardDigest | null>(null)
@@ -503,6 +506,31 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
     setMapQuery(endpointKey)
   }, [])
 
+  // 时间线“查看探索方向”：先按全部 Oracle 取一页找 ID（列表接口无 id 筛选），
+  // 再切到 Oracle 段并选中；找不到时保持黑板默认视图，不阻断其它操作。
+  useEffect(() => {
+    if (!focusOracleId) return
+    let cancelled = false
+    void listWebApiBoardOracles(task.id, { limit: 200 })
+      .then((result) => {
+        if (cancelled) return
+        const found = result.items.find((item) => item.id === focusOracleId)
+        if (!found) return
+        setSection('oracles')
+        setOracleStatus('all')
+        setOracleCategory('')
+        setSelectedNumber(found.number)
+        setShowDetail(true)
+        setActionError('')
+        setOracles(result.items)
+        setOracleHasMore(result.has_more)
+        setOracleNextCursor(result.next_cursor)
+      })
+      .catch(() => { /* 定位失败保留当前视图；黑板自身读取错误照常显示。 */ })
+      .finally(() => { if (!cancelled) onFocusConsumed?.() })
+    return () => { cancelled = true }
+  }, [focusOracleId, task.id, onFocusConsumed])
+
   const openPropose = (endpointKeys: string[] = []) => {
     setProposePrefill(endpointKeys)
     setProposeOpen(true)
@@ -805,22 +833,22 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
                       <p className="whitespace-pre-wrap text-[14px] leading-[1.65] text-foreground">{selectedOracle.question}</p>
 
                       <dl className="grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2 text-[13px]">
-                        <dt className="text-muted-foreground">{t('board.fieldCategory')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldCategory')}</dt>
                         <dd className="text-foreground">{t(CATEGORY_LABEL_KEYS[selectedOracle.category] ?? 'board.categoryOther')}</dd>
-                        <dt className="text-muted-foreground">{t('board.fieldPriority')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldPriority')}</dt>
                         <dd className="flex items-center gap-1.5 text-foreground">
                           <span aria-hidden className={cn('h-2 w-2 rounded-full', PRIORITY_DOT[selectedOracle.priority])} />
                           {t(PRIORITY_LABEL_KEYS[selectedOracle.priority])}
                         </dd>
-                        <dt className="text-muted-foreground">{t('board.fieldStatus')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldStatus')}</dt>
                         <dd>
                           <Badge size="sm" variant={statusVariant(selectedOracle.status)} className={cn(selectedOracle.status === 'dropped' && 'line-through decoration-1')}>
                             {t(STATUS_LABEL_KEYS[selectedOracle.status] ?? 'board.statusOpen')}
                           </Badge>
                         </dd>
-                        <dt className="text-muted-foreground">{t('board.fieldOrigin')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldOrigin')}</dt>
                         <dd className="text-foreground">{selectedOracle.origin === 'user' ? t('board.originUser') : t('board.originModel')}</dd>
-                        <dt className="text-muted-foreground">{t('board.fieldSession')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldSession')}</dt>
                         <dd className="min-w-0">
                           {selectedOracle.claimed_session_id ? (
                             subsessionBySession.has(selectedOracle.claimed_session_id) ? (
@@ -842,14 +870,14 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
                             )
                           ) : <span className="text-muted-foreground">—</span>}
                         </dd>
-                        <dt className="text-muted-foreground">{t('board.fieldCreated')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldCreated')}</dt>
                         <dd className="text-foreground">{formatTime(selectedOracle.created_at) || '—'}</dd>
-                        <dt className="text-muted-foreground">{t('board.fieldUpdated')}</dt>
+                        <dt className="ws-read-l3">{t('board.fieldUpdated')}</dt>
                         <dd className="text-foreground">{formatTime(selectedOracle.updated_at) || '—'}</dd>
                       </dl>
 
                       <section>
-                        <h3 className="mb-2 text-[12px] font-medium text-muted-foreground">{t('board.endpointsTitle')}</h3>
+                        <h3 className="ws-read-l2 mb-2">{t('board.endpointsTitle')}</h3>
                         {selectedOracle.endpoint_keys.length === 0 ? (
                           <p className="text-[12px] text-muted-foreground">{t('board.endpointsEmpty')}</p>
                         ) : (
@@ -870,9 +898,9 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
                       </section>
 
                       <section>
-                        <h3 className="mb-2 text-[12px] font-medium text-muted-foreground">{t('board.resultTitle')}</h3>
+                        <h3 className="ws-read-l2 mb-2">{t('board.resultTitle')}</h3>
                         {selectedOracle.result_summary ? (
-                          <p className="whitespace-pre-wrap text-[13px] leading-[1.65] text-foreground">{selectedOracle.result_summary}</p>
+                          <p className="ws-read-body whitespace-pre-wrap">{selectedOracle.result_summary}</p>
                         ) : (
                           <p className="text-[12px] text-muted-foreground">{t('board.resultEmpty')}</p>
                         )}
@@ -901,7 +929,7 @@ export default function WebApiBoardPanel({ task, onViewFinding, onViewEvidence, 
                       </section>
 
                       <section>
-                        <h3 className="mb-2 text-[12px] font-medium text-muted-foreground">{t('board.eventsTitle')}</h3>
+                        <h3 className="ws-read-l2 mb-2">{t('board.eventsTitle')}</h3>
                         {(selectedOracle.events?.length ?? 0) === 0 ? (
                           <p className="text-[12px] text-muted-foreground">{t('board.eventsEmpty')}</p>
                         ) : (
