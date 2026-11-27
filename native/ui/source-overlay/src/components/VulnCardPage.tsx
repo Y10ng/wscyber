@@ -24,8 +24,8 @@ import {
   type WebApiVulnStatus,
 } from '../api'
 import {
-  DeadlineText, DispositionBadge, NotificationStatusBadge, ReplayHintBadge, SeverityBadge, StatusBadge,
-  VerdictBadge,
+  DeadlineText, DispositionBadge, EgressEvidenceBadge, NotificationStatusBadge, ReplayHintBadge,
+  SeverityBadge, StatusBadge, VerdictBadge,
 } from './ui-badges'
 import HttpPairBlock, {
   displayPath, rawRequestText, responseBodyLines, useEvidenceHttpView,
@@ -44,6 +44,8 @@ interface VulnCardPageProps {
   onOpenTaskFinding: (taskId: string, findingId: string) => void
   /** 在任务工作区流量视图定位某条证据（一键重放结果“在流量中查看”）。 */
   onOpenTaskEvidence: (taskId: string, evidenceId: string) => void
+  /** 在任务工作区“流量 → 工具出口”定位某条出口记录（终端/浏览器/爬虫证据）。 */
+  onOpenTaskEgress: (taskId: string, egressId: string) => void
   /** 打开复测会话（进行中行与 in_flight 错误里的链接）。 */
   onOpenSession: (sessionId: string) => void
   /** 推送对话框“前往集成”（未配置时）。 */
@@ -682,10 +684,11 @@ interface AssetVulnActions {
   moveMember: (member: WebApiVulnCardMember, targetId: string | null) => void
 }
 
-function Appendix({ card, masked, onOpenTaskFinding, assetActions }: {
+function Appendix({ card, masked, onOpenTaskFinding, onOpenTaskEgress, assetActions }: {
   card: WebApiVulnCard
   masked: boolean
   onOpenTaskFinding: (taskId: string, findingId: string) => void
+  onOpenTaskEgress: (taskId: string, egressId: string) => void
   /** 仅资产漏洞条目（header.asset 非空且非 finding: 键）传入；finding: 条目为 null。 */
   assetActions: AssetVulnActions | null
 }) {
@@ -731,13 +734,42 @@ function Appendix({ card, masked, onOpenTaskFinding, assetActions }: {
           onToggle={() => toggle('evidence')}
         >
           <div className="space-y-0.5">
-            {evidence.map((item) => (
-              <div key={`${item.task_id}:${item.evidence_id}`} className="flex flex-wrap items-center gap-2 border-b border-border/60 py-1 font-mono text-[11.5px] last:border-0">
-                <span className="min-w-0 break-all">{item.method} {displayPath(item.url)}{item.status_code != null ? ` → ${item.status_code}` : ''}</span>
-                <span className="rounded bg-muted px-1.5 py-px font-sans text-[10.5px] text-muted-foreground">{t(sourceLabelKey(item))}</span>
-                <span className="ml-auto shrink-0 text-muted-foreground">{formatShort(item.created_at)}</span>
-              </div>
-            ))}
+            {evidence.map((item) => {
+              const isEgress = item.source_kind === 'egress'
+              const summary = `${item.method} ${displayPath(item.url)}${item.status_code != null ? ` → ${item.status_code}` : ''}`
+              return (
+                <div key={`${item.task_id}:${item.evidence_id}`} className="border-b border-border/60 py-1 last:border-0">
+                  <div className="flex flex-wrap items-center gap-2 font-mono text-[11.5px]">
+                    {isEgress ? (
+                      <button
+                        type="button"
+                        onClick={() => onOpenTaskEgress(item.task_id, item.evidence_id)}
+                        title={item.note || undefined}
+                        className="min-w-0 break-all text-left transition-colors hover:text-primary focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      >
+                        {summary}
+                      </button>
+                    ) : (
+                      <span className="min-w-0 break-all">{summary}</span>
+                    )}
+                    {isEgress ? <EgressEvidenceBadge tool={item.egress_tool} note={item.note} /> : null}
+                    <span className="rounded bg-muted px-1.5 py-px font-sans text-[10.5px] text-muted-foreground">{t(sourceLabelKey(item))}</span>
+                    <span className="ml-auto shrink-0 text-muted-foreground">{formatShort(item.created_at)}</span>
+                  </div>
+                  {isEgress ? (
+                    <div className="mt-1 whitespace-pre-wrap break-words font-mono text-[12px] text-foreground">
+                      {item.egress_preview ? (
+                        <>
+                          {item.egress_preview}
+                        </>
+                      ) : (
+                        <span className="text-muted-foreground">{t('webapi.evidenceEgressPreviewEmpty')}</span>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+              )
+            })}
             {evidenceCount > 200 && (
               <p className="pt-1 text-[11px] text-muted-foreground">{t('vulnCard.onlyFirst200')}</p>
             )}
@@ -967,7 +999,7 @@ function LifecycleTimeline({ events }: { events: WebApiVulnCardEvent[] }) {
 }
 
 export default function VulnCardPage({
-  vulnKey, onBack, onSwitch, onOpenAssetVuln, onOpenTaskFinding, onOpenTaskEvidence, onOpenSession, onOpenIntegrations, onOpenMenu,
+  vulnKey, onBack, onSwitch, onOpenAssetVuln, onOpenTaskFinding, onOpenTaskEvidence, onOpenTaskEgress, onOpenSession, onOpenIntegrations, onOpenMenu,
 }: VulnCardPageProps) {
   const { t } = useTranslation('chat')
   const [card, setCard] = useState<WebApiVulnCard | null>(null)
@@ -1864,7 +1896,10 @@ export default function VulnCardPage({
                       <div className="text-[11px] font-medium text-muted-foreground">{t('vulnCard.rawEvidence')}</div>
                       {card.appendix.evidence.slice(0, 10).map((item) => (
                         <div key={`${item.task_id}:${item.evidence_id}`} className="flex items-center justify-between gap-2 rounded bg-muted/40 px-2 py-1 font-mono">
-                          <span className="min-w-0 break-all">{item.method} {displayPath(item.url)}{item.status_code != null ? ` → ${item.status_code}` : ''}</span>
+                          <span className="flex min-w-0 items-center gap-1.5 break-all">
+                            <span>{item.method} {displayPath(item.url)}{item.status_code != null ? ` → ${item.status_code}` : ''}</span>
+                            {item.source_kind === 'egress' ? <EgressEvidenceBadge tool={item.egress_tool} note={item.note} /> : null}
+                          </span>
                           <span className="shrink-0 text-muted-foreground">{formatShort(item.created_at)}</span>
                         </div>
                       ))}
@@ -1876,6 +1911,7 @@ export default function VulnCardPage({
                   card={card}
                   masked={masked}
                   onOpenTaskFinding={onOpenTaskFinding}
+                  onOpenTaskEgress={onOpenTaskEgress}
                   assetActions={isAssetVuln ? { targets, targetsLoading, acting, loadTargets, moveMember } : null}
                 />
               </div>

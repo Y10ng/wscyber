@@ -1,6 +1,6 @@
 import { useState } from 'react'
 import { useTranslation } from 'react-i18next'
-import { ChevronDown, ChevronRight, Image as ImageIcon, Loader2 } from 'lucide-react'
+import { ChevronDown, ChevronRight, ExternalLink, Image as ImageIcon, Loader2 } from 'lucide-react'
 import { fromBinary, fromJson, type JsonValue } from '@bufbuild/protobuf'
 import { TrafficFlowSchema, type TrafficFlow } from '@cyber/aop'
 import type { TrafficHttpView } from '@cyber/traffic'
@@ -10,6 +10,7 @@ import { webApiEvidenceImageURL, type WebApiEvidenceDetail, type WebApiFindingEv
 import { formatShortDateTime } from '../lib/time'
 import HttpPairBlock from './HttpPairBlock'
 import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
+import { EgressEvidenceBadge } from './ui-badges'
 
 // 把后端持久化的 Flow protobuf 原件解码为 TrafficFlow，再交给共享 HttpPairBlock
 // 渲染；与 WebApiEvidencePanel 同一解码路径，不把替换字符当原件、不重放。
@@ -98,6 +99,7 @@ export function EvidenceReference({
   registerEvidenceRef,
   origins,
   taskId,
+  onOpenEgress,
 }: {
   index: number
   item: WebApiFindingEvidenceSnapshot
@@ -111,31 +113,70 @@ export function EvidenceReference({
   origins?: string[]
   /** 任务 id：缺失时不显示“图片”入口（证据图片接口按任务鉴权）。 */
   taskId?: string
+  /** 出口记录（wx_…）没有完整 Flow：点击跳任务的“流量 → 工具出口”并选中该条。 */
+  onOpenEgress?: (evidenceId: string) => void
 }) {
   const { t } = useTranslation('chat')
   const [imageOpen, setImageOpen] = useState(false)
   const inScopePath = origins && origins.length > 0 ? sameOriginPath(item.url, origins) : null
+  const isEgress = item.source_kind === 'egress'
+  const rowClassName = 'flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40'
+  const rowBody = (
+    <>
+      {isEgress ? (
+        <ExternalLink className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+      ) : expanded ? (
+        <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      ) : (
+        <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />
+      )}
+      <span className="w-6 shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">{index + 1}</span>
+      <span className="shrink-0 text-[12px] text-muted-foreground">{t(relationLabelKey(item.relation))}</span>
+      <span className={cn('shrink-0 font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
+      {isEgress && <EgressEvidenceBadge tool={item.egress_tool} note={item.note} />}
+      {inScopePath !== null ? (
+        <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={item.url}>{inScopePath}</span>
+      ) : (
+        <span className="min-w-0 flex-1 break-all font-mono text-[12px]" title={item.url}>{item.url}</span>
+      )}
+      {item.http_status != null && <span className="shrink-0 font-mono text-[12px] text-muted-foreground">{item.http_status}</span>}
+    </>
+  )
   return (
     <li className="rounded-md border border-border/60">
-      <button
-        ref={(el) => registerEvidenceRef(item.evidence_id, el)}
-        type="button"
-        onClick={onToggle}
-        aria-expanded={expanded}
-        className="flex w-full items-center gap-2 px-2.5 py-1.5 text-left transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-      >
-        {expanded ? <ChevronDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" /> : <ChevronRight className="h-3.5 w-3.5 shrink-0 text-muted-foreground" />}
-        <span className="w-6 shrink-0 font-mono text-[12px] tabular-nums text-muted-foreground">{index + 1}</span>
-        <span className="shrink-0 text-[12px] text-muted-foreground">{t(relationLabelKey(item.relation))}</span>
-        <span className={cn('shrink-0 font-mono text-[12px] font-semibold', methodTone(item.method))}>{item.method || '-'}</span>
-        {inScopePath !== null ? (
-          <span className="min-w-0 flex-1 truncate font-mono text-[12px]" title={item.url}>{inScopePath}</span>
-        ) : (
-          <span className="min-w-0 flex-1 break-all font-mono text-[12px]" title={item.url}>{item.url}</span>
-        )}
-        {item.http_status != null && <span className="shrink-0 font-mono text-[12px] text-muted-foreground">{item.http_status}</span>}
-      </button>
-      {expanded && (
+      {isEgress ? (
+        <button
+          ref={(el) => registerEvidenceRef(item.evidence_id, el)}
+          type="button"
+          onClick={() => onOpenEgress?.(item.evidence_id)}
+          title={item.note || undefined}
+          className={rowClassName}
+        >
+          {rowBody}
+        </button>
+      ) : (
+        <button
+          ref={(el) => registerEvidenceRef(item.evidence_id, el)}
+          type="button"
+          onClick={onToggle}
+          aria-expanded={expanded}
+          className={rowClassName}
+        >
+          {rowBody}
+        </button>
+      )}
+      {isEgress ? (
+        <div className="border-t border-border/50 px-2.5 py-1.5">
+          {item.egress_preview ? (
+            <div className="whitespace-pre-wrap break-words font-mono text-[12px] text-foreground">
+              {item.egress_preview}
+              {item.preview_truncated && <span className="text-warning"> {t('webapi.evidenceEgressTruncated')}</span>}
+            </div>
+          ) : (
+            <span className="text-[12px] text-muted-foreground">{t('webapi.evidenceEgressPreviewEmpty')}</span>
+          )}
+        </div>
+      ) : expanded && (
         <div className="border-t border-border/50">
           {loading ? (
             <div className="flex h-40 items-center justify-center text-muted-foreground"><Loader2 className="h-5 w-5 animate-spin" /></div>
@@ -179,7 +220,7 @@ export function EvidenceReference({
           ) : null}
         </div>
       )}
-      {taskId ? (
+      {taskId && !isEgress ? (
         <WebApiEvidenceImageDialog
           open={imageOpen}
           onClose={() => setImageOpen(false)}

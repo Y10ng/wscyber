@@ -190,6 +190,7 @@ export default function App({ services }: { services: HubServices }) {
   const [focusFindingId, setFocusFindingId] = useState<string | null>(null)
   const [focusReportId, setFocusReportId] = useState<string | null>(null)
   const [focusEvidenceId, setFocusEvidenceId] = useState<string | null>(null)
+  const [focusEgressId, setFocusEgressId] = useState<string | null>(null)
   // 审批记录（R2）：执行视图按当前任务取 pending 判定归属，全部记录补全终态。
   const [executionApprovalData, setExecutionApprovalData] = useState<ExecutionApprovalData>(EMPTY_APPROVAL_DATA)
   // 顶栏“待审批 N”点击：切执行视图并滚动到第一条待审批（信号递增）。
@@ -198,6 +199,8 @@ export default function App({ services }: { services: HubServices }) {
   const pendingReportIdRef = useRef<{ sessionID: string; reportID: string } | null>(null)
   // 漏洞卡“在流量中查看”：先按 task 解析初始会话，任务加载后切流量视图并定位证据。
   const pendingEvidenceIdRef = useRef<{ sessionID: string; evidenceID: string } | null>(null)
+  // 漏洞卡/全局页“在流量中查看出口记录”：按 task 解析初始会话后切流量视图并选中该条出口记录。
+  const pendingEgressIdRef = useRef<{ sessionID: string; egressID: string } | null>(null)
   const activeSessionIDRef = useRef(chat.activeSessionID)
   activeSessionIDRef.current = chat.activeSessionID
   const extensionRevision = useObservable(services.slots.revision)
@@ -230,6 +233,7 @@ export default function App({ services }: { services: HubServices }) {
     setFocusFindingId(null)
     setFocusReportId(null)
     setFocusEvidenceId(null)
+    setFocusEgressId(null)
     setWorkspaceView('flow')
     setLastWorkspaceView('findings')
     setWebApiTaskError('')
@@ -239,6 +243,7 @@ export default function App({ services }: { services: HubServices }) {
     if (pendingFindingIdRef.current && pendingFindingIdRef.current.sessionID !== id) pendingFindingIdRef.current = null
     if (pendingReportIdRef.current && pendingReportIdRef.current.sessionID !== id) pendingReportIdRef.current = null
     if (pendingEvidenceIdRef.current && pendingEvidenceIdRef.current.sessionID !== id) pendingEvidenceIdRef.current = null
+    if (pendingEgressIdRef.current && pendingEgressIdRef.current.sessionID !== id) pendingEgressIdRef.current = null
     let cancelled = false
     // 解析链任一终点落回 false（取消的旧解析不落，由新 effect 继续持有解析态）。
     const settle = () => { if (!cancelled) setSessionResolving(false) }
@@ -320,6 +325,10 @@ export default function App({ services }: { services: HubServices }) {
             setFocusEvidenceId(pendingEvidenceIdRef.current.evidenceID)
             setWorkspaceView('traffic')
             pendingEvidenceIdRef.current = null
+          } else if (pendingEgressIdRef.current?.sessionID === id) {
+            setFocusEgressId(pendingEgressIdRef.current.egressID)
+            setWorkspaceView('traffic')
+            pendingEgressIdRef.current = null
           }
           settle()
         } else {
@@ -753,6 +762,12 @@ export default function App({ services }: { services: HubServices }) {
     setWorkspaceView('traffic')
   }, [activeWebApiTask])
 
+  // 出口记录证据（wx_…）：切换流量视图并交给面板选中该条（面板再切到“工具出口”来源）。
+  const handleViewEgress = useCallback((evidenceId: string) => {
+    setFocusEgressId(evidenceId)
+    setWorkspaceView('traffic')
+  }, [])
+
   // 时间线「查看候选」：切换候选视图并定位该 finding。
   const handleViewFinding = useCallback((findingId: string) => {
     setFocusFindingId(findingId)
@@ -806,6 +821,18 @@ export default function App({ services }: { services: HubServices }) {
     try {
       const task = await getWebApiTask(taskID)
       pendingEvidenceIdRef.current = { sessionID: task.initial_session_id, evidenceID }
+      void chat.selectSession(task.initial_session_id)
+    } catch (err) {
+      setWebApiTaskError(err instanceof Error ? err.message : String(err))
+    }
+  }, [chat.selectSession])
+
+  // 漏洞卡证据区的出口记录：按 task_id 解析初始会话，再经 pendingEgressIdRef
+  // 在任务工作区切到流量视图并选中该条出口记录。
+  const handleOpenTaskEgress = useCallback(async (taskID: string, egressID: string) => {
+    try {
+      const task = await getWebApiTask(taskID)
+      pendingEgressIdRef.current = { sessionID: task.initial_session_id, egressID }
       void chat.selectSession(task.initial_session_id)
     } catch (err) {
       setWebApiTaskError(err instanceof Error ? err.message : String(err))
@@ -946,6 +973,8 @@ export default function App({ services }: { services: HubServices }) {
                     task={activeWebApiTask}
                     focusEvidenceId={focusEvidenceId}
                     onFocusConsumed={() => setFocusEvidenceId(null)}
+                    focusEgressId={focusEgressId}
+                    onEgressFocusConsumed={() => setFocusEgressId(null)}
                   />
                 ) : workspaceView === 'findings' ? (
                   <WebApiFindingsPanel
@@ -963,6 +992,7 @@ export default function App({ services }: { services: HubServices }) {
                     onFocusConsumed={() => setFocusFindingId(null)}
                     onVerificationStarted={bumpWebApiCountsRevision}
                     onRetestStarted={bumpWebApiCountsRevision}
+                    onViewEgress={handleViewEgress}
                   />
                 ) : workspaceView === 'reports' ? (
                   <WebApiReportsPanel
@@ -1233,6 +1263,7 @@ export default function App({ services }: { services: HubServices }) {
                       onOpenAssetVuln={handleOpenAssetVuln}
                       onOpenTaskFinding={handleOpenTaskFinding}
                       onOpenTaskEvidence={handleOpenTaskEvidence}
+                      onOpenTaskEgress={handleOpenTaskEgress}
                       onOpenSession={openTaskSession}
                       onOpenIntegrations={() => navigate('integrations')}
                       onOpenMenu={() => setSidebarOpen(true)}

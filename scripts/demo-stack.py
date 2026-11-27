@@ -9,6 +9,7 @@
   python3 scripts/demo-stack.py selftest [--chain] 经 Hub API 跑一遍研究（--chain 再跑验证/报告/复测）
   python3 scripts/demo-stack.py approval-demo     经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）
   python3 scripts/demo-stack.py egress-demo       经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）
+  python3 scripts/demo-stack.py evidence-ref-demo 经 Hub API 跑一次“证据引用演示”（终端出口记录作为候选证据）
   python3 scripts/demo-stack.py proxy-demo        出口代理全链：代理档/测试连通、任务经代理研究与终端、直连对照、
                                                   代理宕机 fail-closed；可重复运行（同名代理档复用）
   python3 scripts/demo-stack.py subagent-demo [--slow N]  并行探索 Oracle；可延迟子 Agent 每次回复 N 秒
@@ -723,6 +724,37 @@ def script_egress(conv, origin):
     return {'text': '\n'.join(lines)}
 
 
+EVIDENCE_REF_MARK = '证据引用演示'
+
+
+def script_evidence_ref(conv, origin):
+    """可选剧本（首条消息含“证据引用演示”）：终端出口记录作为候选证据，验证 B-R4 的前端展示。"""
+    bash_results = conv.of('bash')
+    if not bash_results:
+        command = f"curl -s -o /dev/null -w '%{{http_code}}\\n' {origin}/api/items"
+        return {'text': '证据引用演示：先在终端访问授权 origin，再从工具结果的 egress_records 里取出口记录 ID。',
+                'calls': [('bash', {'command': command})]}
+    if not conv.of('webapi_finding'):
+        record = None
+        for result in bash_results:
+            match = re.search(r'egress_records:[^\n]*?\b(wx_[A-Za-z0-9]+)', result['raw'] or '')
+            if match:
+                record = match.group(1)
+                break
+        if not record:
+            return {'text': '证据引用演示：终端工具结果里没有 egress_records 的 wx_ 记录，无法保存候选。'}
+        content = {
+            'title': '演示：终端出口记录作为证据',
+            'description': '演示模型从终端工具结果的 egress_records 中取出口记录 ID，并把它作为候选证据引用。全部为测试数据。',
+            'steps': [{'text': '在终端访问授权 origin 的 /api/items，工具结果末尾附出口记录 ID。', 'evidence_indices': [0]}],
+            'remediation': '演示用途，不代表真实漏洞。',
+            'limitations': '演示模型按脚本引用终端出口记录；未覆盖浏览器/爬虫出口记录。',
+            'evidence': [{'evidence_id': record, 'relation': 'supporting'}],
+        }
+        return {'text': f'证据引用演示：引用终端出口记录 {record} 保存候选。', 'calls': [('webapi_finding', {'content': content})]}
+    return {'text': '证据引用演示结束：候选已保存，证据引用为终端出口记录。'}
+
+
 # 代理演示（proxy-demo）可选剧本标记：首条消息或同一会话后续用户消息含标记时触发；默认剧本不受影响。
 PROXY_SINGLE_MARK = '代理演示·单请求'  # 一次 GET /api/health，然后据工具结果小结
 PROXY_TERMINAL_MARK = '代理演示·终端'  # 复用“出口演示”的两条终端 curl（授权 origin / 未授权 18089）
@@ -995,6 +1027,8 @@ def script_research(conv):
         return script_browser(conv, origin)
     if EGRESS_MARK in conv.first_user:
         return script_egress(conv, origin)
+    if EVIDENCE_REF_MARK in conv.first_user:
+        return script_evidence_ref(conv, origin)
     http_results, finding_results = conv.of('webapi_http'), conv.of('webapi_finding')
     if not http_results:
         lines = [f'先在授权 origin {origin} 内做一轮只读摸底，共 {len(RESEARCH_PLAN)} 个 GET 请求：']
@@ -2052,6 +2086,54 @@ def cmd_egress_demo(_args):
 
 
 # ---------------------------------------------------------------------------
+# evidence-ref-demo：终端出口记录作为候选证据（B-R4 前端展示用）
+# ---------------------------------------------------------------------------
+
+
+def cmd_evidence_ref_demo(_args):
+    node = demo_node()
+    if not node:
+        sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
+    node_id = node['hello']['nodeId']
+    task_id = 'demo-evref-' + uuid.uuid4().hex[:8]
+    task = api('PUT', f'/api/webapi/tasks/{task_id}', {
+        'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据。',
+        'objective': f'{EVIDENCE_REF_MARK}：终端访问授权 origin，并把工具出口记录作为候选证据引用。',
+        'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
+    api('PUT', f'/api/webapi/tasks/{task_id}/policy', {'scope': 'origins', 'approval': 'off'})
+    log(f'[证据引用演示] task={task_id}')
+    session_id = task['initial_session_id']
+    first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
+                       'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']]])
+    try:
+        run_session('证据引用演示', session_id, node_id, first)
+    except Exception as exc:
+        log(f'[证据引用演示] 失败：{exc}')
+        sys.exit(1)
+    status, findings = http_json('GET', f'/api/webapi/tasks/{task_id}/findings?limit=50')
+    if status != 200:
+        log(f'[证据引用演示] 候选列表失败 HTTP {status}：{findings}')
+        sys.exit(1)
+    items = findings.get('items') or []
+    if not items:
+        log(f'[证据引用演示] 没有候选；原始响应：{findings}')
+        sys.exit(1)
+    finding_id = items[0]['finding_id']
+    status, detail = http_json('GET', f'/api/webapi/tasks/{task_id}/findings/{finding_id}')
+    if status != 200:
+        log(f'[证据引用演示] 候选详情失败 HTTP {status}：{detail}')
+        sys.exit(1)
+    evidence = detail.get('evidence') or []
+    log(f'[证据引用演示] 候选 {detail.get("number")} {detail.get("content", {}).get("title")}，证据 {len(evidence)} 条：')
+    for item in evidence:
+        log(f'- evidence_id={item.get("evidence_id")} source_kind={item.get("source_kind")} '
+            f'egress_tool={item.get("egress_tool") or "-"} preview={(item.get("egress_preview") or "")[:120]!r}')
+    if not any(item.get('source_kind') == 'egress' for item in evidence):
+        log(f'[证据引用演示] 没有 egress 证据；原始响应：{detail}')
+        sys.exit(1)
+
+
+# ---------------------------------------------------------------------------
 # proxy-demo：出口代理（PX）全链——代理档与测试连通、任务走代理研究、终端出口经代理、
 # 直连对照、代理宕机 fail-closed（未发送、不卡住），最后全局默认回直连。全部测试数据。
 # ---------------------------------------------------------------------------
@@ -2638,6 +2720,7 @@ def main():
     sub.add_parser('approval-demo', help='经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）')
     sub.add_parser('browser-demo', help='浏览器与爬虫经出口放行/拒绝，并检查 Chromium 清理')
     sub.add_parser('egress-demo', help='经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）')
+    sub.add_parser('evidence-ref-demo', help='经 Hub API 跑一次“证据引用演示”（终端出口记录作为候选证据）')
     proxy = sub.add_parser('proxy', help=f'停止 / 重新启动演示代理（socks5 {PROXY_SOCKS_PORT}、http {PROXY_HTTP_PORT}），演示代理宕机')
     proxy.add_argument('mode', choices=['on', 'off'])
     sub.add_parser('proxy-demo', help=f'出口代理全链：代理档与测试连通、任务经代理研究/终端、直连对照、'
@@ -2660,7 +2743,8 @@ def main():
     if args.command == '_proxy':
         return serve_proxy(args.kind)
     {'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'fix': cmd_fix, 'selftest': cmd_selftest,
-     'approval-demo': cmd_approval_demo, 'egress-demo': cmd_egress_demo, 'browser-demo': cmd_browser_demo,
+     'approval-demo': cmd_approval_demo, 'egress-demo': cmd_egress_demo, 'evidence-ref-demo': cmd_evidence_ref_demo,
+     'browser-demo': cmd_browser_demo,
      'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
      'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo}[args.command](args)
 

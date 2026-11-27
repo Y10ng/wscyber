@@ -27,8 +27,8 @@ interface Props {
   onViewExecution: (sessionID: string) => void
 }
 
-// 角色固定顺序：研究 → 评估 → 子 Agent → 验证 → 报告 → 复测。
-const ROLE_ORDER: Record<string, number> = { research: 0, evaluator: 1, subagent: 2, verification: 3, report: 4, retest: 5 }
+// 角色固定顺序：研究 → 评估 → 上下文压缩 → 子 Agent → 验证 → 报告 → 复测。
+const ROLE_ORDER: Record<string, number> = { research: 0, evaluator: 1, compactor: 2, subagent: 3, verification: 4, report: 5, retest: 6 }
 
 // 任务「用量」视图：合计一行 + 按会话表 +（按模型 / 按日期 并排小表）。
 // 只读，进入视图与手动刷新时加载；不轮询。不显示费用（无价格依据）。
@@ -198,7 +198,7 @@ export default function WebApiUsagePanel({ task, onViewExecution }: Props) {
                     // 评估调用按研究会话归属，无独立候选/报告关联，与研究行一样显示 —。
                     const related = session.role === 'report'
                       ? (session.report_id ? (links[session.report_id] || '') : '')
-                      : session.role === 'evaluator'
+                      : session.role === 'evaluator' || session.role === 'compactor'
                         ? ''
                         : (session.finding_id ? (links[session.finding_id] || '') : '')
                     return (

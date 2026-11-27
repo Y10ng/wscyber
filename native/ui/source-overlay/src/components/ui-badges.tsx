@@ -381,3 +381,25 @@ export function ReplayHintBadge({ hint, className }: {
     </span>
   )
 }
+
+/** 证据来源小徽标（身份对比 / 一键重放 / 出口记录）：灰底提示，不表达状态。 */
+export function EvidenceSourceTag({ label, title }: { label: string; title?: string }) {
+  return (
+    <span className="ws-st-badge shrink-0 bg-slate-100 px-1.5 text-[10.5px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300" title={title || undefined}>
+      {label}
+    </span>
+  )
+}
+
+const EGRESS_EVIDENCE_LABEL_KEYS: Record<string, string> = {
+  terminal: 'webapi.evidenceEgressTerminal',
+  browser: 'webapi.evidenceEgressBrowser',
+  katana: 'webapi.evidenceEgressCrawler',
+}
+
+/** 出口记录作证据：按来源工具显示“终端出口/浏览器出口/爬虫出口”，未知工具显示“出口记录”。 */
+export function EgressEvidenceBadge({ tool, note }: { tool?: string; note?: string }) {
+  const { t } = useTranslation('chat')
+  const key = tool ? EGRESS_EVIDENCE_LABEL_KEYS[tool] : undefined
+  return <EvidenceSourceTag label={t(key || 'webapi.evidenceEgressRecord')} title={note} />
+}

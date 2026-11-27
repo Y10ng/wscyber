@@ -41,10 +41,12 @@ interface Props {
   onVerificationStarted?: () => void
   /** 发起复测成功后通知 App bump 导航计数。 */
   onRetestStarted?: () => void
+  /** 出口记录证据点击：跳任务的“流量 → 工具出口”并选中该条。 */
+  onViewEgress: (evidenceId: string) => void
 }
 
 // 只读候选：紧凑列表 + 有限行宽详情；证据引用按需读取本任务真实请求/响应并就近展开。
-export default function WebApiFindingsPanel({ task, onStartVerification, onStartRetest, onViewExecution, verificationLaunch, onDismissVerificationLaunch, onResetVerificationLaunch, retestLaunch, onDismissRetestLaunch, onResetRetestLaunch, focusFindingId, onFocusConsumed, onVerificationStarted, onRetestStarted }: Props) {
+export default function WebApiFindingsPanel({ task, onStartVerification, onStartRetest, onViewExecution, verificationLaunch, onDismissVerificationLaunch, onResetVerificationLaunch, retestLaunch, onDismissRetestLaunch, onResetRetestLaunch, focusFindingId, onFocusConsumed, onVerificationStarted, onRetestStarted, onViewEgress }: Props) {
   const { t } = useTranslation('chat')
   const [items, setItems] = useState<WebApiFindingSummary[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -468,6 +470,7 @@ export default function WebApiFindingsPanel({ task, onStartVerification, onStart
             evidenceError={evidenceError}
             onToggleEvidence={toggleEvidence}
             onOpenEvidence={openEvidence}
+            onViewEgress={onViewEgress}
             registerEvidenceRef={registerEvidenceRef}
             task={task}
             onStartVerification={onStartVerification}
@@ -502,6 +505,7 @@ function FindingDetailBody({
   evidenceError,
   onToggleEvidence,
   onOpenEvidence,
+  onViewEgress,
   registerEvidenceRef,
   task,
   onStartVerification,
@@ -528,6 +532,7 @@ function FindingDetailBody({
   evidenceError: string
   onToggleEvidence: (evidenceId: string) => void
   onOpenEvidence: (evidenceId: string) => void
+  onViewEgress: (evidenceId: string) => void
   registerEvidenceRef: (evidenceId: string, el: HTMLButtonElement | null) => void
   task: WebApiTask
   onStartVerification: StartVerification
@@ -621,12 +626,12 @@ function FindingDetailBody({
                             // 非法/越界索引保持纯文本，不跳错到别的证据。
                             return <span key={refIndex} className="font-mono text-[12px] text-muted-foreground">[{evidenceIndex + 1}]</span>
                           }
-                          const evidenceId = evidence[evidenceIndex].evidence_id
+                          const evidenceItem = evidence[evidenceIndex]
                           return (
                             <button
                               key={refIndex}
                               type="button"
-                              onClick={() => onOpenEvidence(evidenceId)}
+                              onClick={() => evidenceItem.source_kind === 'egress' ? onViewEgress(evidenceItem.evidence_id) : onOpenEvidence(evidenceItem.evidence_id)}
                               aria-label={t('webapi.evidenceRefLocate', { n: evidenceIndex + 1 })}
                               title={t('webapi.evidenceRefLocate', { n: evidenceIndex + 1 })}
                               className="inline-flex items-center rounded px-1 py-0.5 font-mono text-[12px] tabular-nums text-muted-foreground transition-colors hover:bg-muted hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
@@ -682,6 +687,7 @@ function FindingDetailBody({
                 evidenceView={evidenceView}
                 evidenceDetail={evidenceDetail}
                 onToggleEvidence={onToggleEvidence}
+                onViewEgress={onViewEgress}
                 registerEvidenceRef={registerEvidenceRef}
               />
             </div>
@@ -712,6 +718,7 @@ function FindingDetailBody({
             evidenceView={evidenceView}
             evidenceDetail={evidenceDetail}
             onToggleEvidence={onToggleEvidence}
+            onViewEgress={onViewEgress}
             registerEvidenceRef={registerEvidenceRef}
           />
         </div>
@@ -742,6 +749,7 @@ function FindingAside({
   evidenceView,
   evidenceDetail,
   onToggleEvidence,
+  onViewEgress,
   registerEvidenceRef,
 }: {
   task: WebApiTask
@@ -763,6 +771,7 @@ function FindingAside({
   evidenceView: TrafficHttpView | null
   evidenceDetail: WebApiEvidenceDetail | null
   onToggleEvidence: (evidenceId: string) => void
+  onViewEgress: (evidenceId: string) => void
   registerEvidenceRef: (evidenceId: string, el: HTMLButtonElement | null) => void
 }) {
   const { t } = useTranslation('chat')
@@ -784,6 +793,7 @@ function FindingAside({
                 view={expandedEvidenceId === item.evidence_id ? evidenceView : null}
                 detail={expandedEvidenceId === item.evidence_id ? evidenceDetail : null}
                 onToggle={() => onToggleEvidence(item.evidence_id)}
+                onOpenEgress={onViewEgress}
                 registerEvidenceRef={registerEvidenceRef}
                 origins={task.origins}
                 taskId={task.id}

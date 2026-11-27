@@ -27,7 +27,7 @@ import {
 import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
 import HttpPairBlock, { requestTargetText } from './HttpPairBlock'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
-import { AuthzHintBadge, OracleNumber } from './ui-badges'
+import { AuthzHintBadge, EvidenceSourceTag, OracleNumber } from './ui-badges'
 import { useResizableColumns, type ResizableColumn } from '../hooks/useResizableColumns'
 import { formatDateTime } from '../lib/time'
 
@@ -36,6 +36,9 @@ interface Props {
   /** 定位并选中该 evidence（模式同候选面板的 focusFindingId）；消费后回调清空。 */
   focusEvidenceId?: string | null
   onFocusConsumed?: () => void
+  /** 定位并选中该条工具出口记录（wx_…）：切到“工具出口”来源并读取详情；消费后回调清空。 */
+  focusEgressId?: string | null
+  onEgressFocusConsumed?: () => void
 }
 
 // 把后端持久化的 Flow protobuf 原件解码为 TrafficFlow，再交给共享 HttpPairBlock
@@ -146,15 +149,6 @@ function SubagentSourceTag({ number }: { number: string }) {
       </TooltipTrigger>
       <TooltipContent>{t('webapi.subagentTrafficTooltip')}</TooltipContent>
     </Tooltip>
-  )
-}
-
-// 证据来源（一键重放 / 多账号身份对比）：样式与上面的子 Agent 标签一致，仅作提示。
-function EvidenceSourceTag({ label, title }: { label: string; title: string }) {
-  return (
-    <span className="ws-st-badge shrink-0 bg-slate-100 px-1.5 text-[10.5px] font-medium text-slate-600 dark:bg-slate-800 dark:text-slate-300" title={title}>
-      {label}
-    </span>
   )
 }
 
@@ -352,7 +346,7 @@ function segmentOf(item: WebApiEvidence): TrafficSegment {
   return 'incomplete'
 }
 
-export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusConsumed }: Props) {
+export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusConsumed, focusEgressId, onEgressFocusConsumed }: Props) {
   const { t } = useTranslation('chat')
   const [items, setItems] = useState<WebApiEvidence[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -684,6 +678,25 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
     void loadDetail(focusEvidenceId)
     onFocusConsumed?.()
   }, [focusEvidenceId, loadDetail, onFocusConsumed])
+
+  // 出口记录证据定位（wx_…）：切到“工具出口”来源，按 ID 直接读取详情并选中；
+  // 不在当前已加载列表内也能到达（与上方 evidence 定位同一思路）。
+  useEffect(() => {
+    if (!focusEgressId) return
+    setSource('terminal')
+    detailSeq.current++
+    setSelectedId(null)
+    setDetail(null)
+    setFlow(null)
+    setDetailError('')
+    setDetailLoading(false)
+    setEgressSegment('all')
+    setEgressToolFilter('all')
+    setEgressSelectedId(focusEgressId)
+    void loadEgressDetail(focusEgressId)
+    void loadEgressList()
+    onEgressFocusConsumed?.()
+  }, [focusEgressId, loadEgressDetail, loadEgressList, onEgressFocusConsumed])
 
   const refresh = useCallback(() => {
     if (source === 'terminal') {

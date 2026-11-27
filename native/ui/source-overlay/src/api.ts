@@ -1123,6 +1123,11 @@ export interface WebApiVulnCardEvidence {
   url: string
   status_code: number | null
   created_at: string
+  // B-R4：request=webapi_http 证据；egress=终端/浏览器/爬虫出口记录（wx_…）。
+  source_kind?: 'request' | 'egress' | string
+  egress_tool?: string
+  egress_preview?: string
+  note?: string
 }
 
 export interface WebApiVulnCardChange {
@@ -1884,6 +1889,11 @@ export interface WebApiFindingEvidenceSnapshot {
   created_at: string
   completed_at?: string
   flow_sha256?: string
+  // B-R4：request=webapi_http 证据；egress=终端/浏览器/爬虫出口记录（wx_…）。
+  source_kind?: 'request' | 'egress' | string
+  egress_tool?: string
+  egress_preview?: string
+  note?: string
 }
 
 export interface WebApiFindingDetail {

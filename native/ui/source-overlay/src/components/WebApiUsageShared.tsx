@@ -19,6 +19,7 @@ const ROLE_LABEL_KEYS: Record<string, string> = {
   retest: 'webapi.usageRoleRetest',
   evaluator: 'webapi.usageRoleEvaluator',
   subagent: 'webapi.usageRoleSubagent',
+  compactor: 'webapi.usageRoleCompactor',
 }
 
 export function usageRoleLabelKey(role: string): string {
@@ -42,7 +43,7 @@ export function usageRoleTone(role: string): string {
   if (role === 'verification') return 'text-emerald-600 dark:text-emerald-400'
   if (role === 'report') return 'text-amber-600 dark:text-amber-400'
   if (role === 'retest') return 'text-purple-600 dark:text-purple-400'
-  if (role === 'evaluator') return 'text-slate-600 dark:text-slate-300'
+  if (role === 'evaluator' || role === 'compactor') return 'text-slate-600 dark:text-slate-300'
   if (role === 'subagent') return 'text-cyan-600 dark:text-cyan-400'
   return 'text-muted-foreground'
 }
