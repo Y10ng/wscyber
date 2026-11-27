@@ -1,6 +1,6 @@
 import type { ReactNode } from 'react'
 import { useTranslation } from 'react-i18next'
-import { BarChart3, FileText, Globe, ListChecks, ShieldAlert } from 'lucide-react'
+import { BarChart3, FileText, Globe, ListChecks, Send, ShieldAlert } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import { cn } from '@cyber/theme'
 import type { WebApiTaskViewCounts } from '../hooks/useWebApiTaskViewCounts'
@@ -39,6 +39,7 @@ const GROUPS: NavGroup[] = [
     labelKey: 'webapi.workspaceGroupObservables',
     items: [
       { view: 'traffic', labelKey: 'webapi.traffic', icon: Globe, countKey: 'traffic' },
+      { view: 'repeater', labelKey: 'webapi.repeater', icon: Send, countKey: null },
     ],
   },
   {
@@ -59,7 +60,7 @@ export default function WebApiWorkspaceFrame({ view, onViewChange, counts, child
     <div className="workspace-canvas workspace-frame flex min-h-0 min-w-0 flex-1 flex-row max-[1023px]:flex-col">
       <nav
         aria-label={t('webapi.workspaceTab')}
-        className="workspace-card workspace-frame-nav flex w-[188px] shrink-0 flex-col gap-0.5 p-2 max-[1023px]:w-full max-[1023px]:flex-row max-[1023px]:items-center max-[1023px]:gap-0.5 max-[1023px]:p-1.5"
+        className="workspace-card workspace-frame-nav flex w-[188px] shrink-0 flex-col gap-0.5 p-2 max-[1023px]:w-full max-[1023px]:flex-row max-[1023px]:items-center max-[1023px]:gap-0.5 max-[1023px]:overflow-x-auto max-[1023px]:p-1.5 max-[639px]:flex-wrap max-[639px]:gap-y-0.5"
       >
         {GROUPS.map((group, groupIndex) => (
           <div

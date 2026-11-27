@@ -11,10 +11,11 @@ import {
   TooltipTrigger, useConfirm,
 } from '@cyber/ui'
 import { newID } from '@cyber/aop'
+import { aopFlowToHttpView } from '@cyber/traffic'
 import { cn } from '@cyber/theme'
 import {
   actWebApiNotification, APIError, exportWebApiVulnCard,
-  getWebApiVulnCard, getWebApiVulnCardCurl, listWebApiAssetVulns, mergeWebApiVulns,
+  getWebApiEvidence, getWebApiVulnCard, getWebApiVulnCardCurl, listWebApiAssetVulns, mergeWebApiVulns,
   moveWebApiVulnMember, replayWebApiVulnStep, requestWebApiVulnRetest, saveWebApiVulnTitle,
   ReplayAPIError, VulnRetestAPIError, webApiEvidenceImageURL, webApiVulnExportFilename,
   type WebApiNotification, type WebApiReplayResult, type WebApiVuln, type WebApiVulnCard,
@@ -30,11 +31,13 @@ import {
 import HttpPairBlock, {
   displayPath, rawRequestText, responseBodyLines, useEvidenceHttpView,
 } from './HttpPairBlock'
+import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
 import VulnTriageForm from './VulnTriageForm'
 import VulnNotifyDialog from './VulnNotifyDialog'
 import { DialogFooterRow, DialogHeaderRow } from './ui-dialog'
 import { downloadText } from '../lib/download'
+import type { RepeaterDraft } from '../lib/repeaterStore'
 
 interface VulnCardPageProps {
   vulnKey: string
@@ -46,6 +49,8 @@ interface VulnCardPageProps {
   onOpenTaskEvidence: (taskId: string, evidenceId: string) => void
   /** 在任务工作区“流量 → 工具出口”定位某条出口记录（终端/浏览器/爬虫证据）。 */
   onOpenTaskEgress: (taskId: string, egressId: string) => void
+  /** R-RP：把关键请求发送到该任务工作区的“重放”（追加标签并切视图）。 */
+  onSendToRepeater: (taskId: string, draft: RepeaterDraft) => void
   /** 打开复测会话（进行中行与 in_flight 错误里的链接）。 */
   onOpenSession: (sessionId: string) => void
   /** 推送对话框“前往集成”（未配置时）。 */
@@ -55,6 +60,17 @@ interface VulnCardPageProps {
 
 function pad(value: number): string {
   return String(value).padStart(2, '0')
+}
+
+// 发送到重放的目标 origin；非 http(s) 返回空串（入口不放行）。
+function httpOrigin(url: string): string {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return ''
+  }
 }
 
 /** YYYY-MM-DD HH:mm（本地时区，24 小时制）。 */
@@ -341,7 +357,7 @@ function RetestErrorPanel({ message, sessionId, onOpenSession, onClose }: {
 }
 
 function StepBlock({
-  repro, step, index, masked, expanded, onToggle, onScreenshot, onNotify, onReplay,
+  repro, step, index, masked, expanded, onToggle, onScreenshot, onNotify, onReplay, onSendToRepeater,
   replayBusy, replayBlocked, replayCooldownSeconds,
 }: {
   repro: WebApiVulnCardRepro
@@ -353,6 +369,7 @@ function StepBlock({
   onScreenshot: (url: string, filename: string) => void
   onNotify: (message: string) => void
   onReplay: (step: number) => void
+  onSendToRepeater: (draft: RepeaterDraft) => void
   replayBusy: boolean
   replayBlocked: boolean
   replayCooldownSeconds: number
@@ -389,6 +406,21 @@ function StepBlock({
     mask: true,
     marks: [...step.request_marks_found, ...step.response_marks_found],
   })
+
+  // 重放需要原文：当前 view 可能是遮盖版（账号口令占位符），单独取一次未遮盖证据。
+  const sendToRepeater = async () => {
+    const target = httpOrigin(step.url)
+    if (!target) {
+      onNotify(t('webapi.repeaterUnsupportedRecord'))
+      return
+    }
+    try {
+      const detail = await getWebApiEvidence(repro.task_id, step.evidence_id)
+      onSendToRepeater({ raw: rawRequestText(aopFlowToHttpView(decodeEvidenceFlow(detail)), false), target })
+    } catch {
+      onNotify(t('webapi.repeaterUnsupportedRecord'))
+    }
+  }
 
   return (
     <div className="space-y-2">
@@ -434,6 +466,17 @@ function StepBlock({
           <Button type="button" variant="ghost" size="xs" className="gap-1" onClick={() => void copy()} disabled={!view}>
             <ClipboardCopy className="h-3 w-3" />
             {t('vulnCard.copy')}
+          </Button>
+          <Button
+            type="button"
+            variant="ghost"
+            size="xs"
+            className="gap-1"
+            disabled={!view}
+            onClick={() => void sendToRepeater()}
+          >
+            <Send className="h-3 w-3" />
+            {t('webapi.repeaterSendToRepeater')}
           </Button>
           <Button
             type="button"
@@ -999,7 +1042,7 @@ function LifecycleTimeline({ events }: { events: WebApiVulnCardEvent[] }) {
 }
 
 export default function VulnCardPage({
-  vulnKey, onBack, onSwitch, onOpenAssetVuln, onOpenTaskFinding, onOpenTaskEvidence, onOpenTaskEgress, onOpenSession, onOpenIntegrations, onOpenMenu,
+  vulnKey, onBack, onSwitch, onOpenAssetVuln, onOpenTaskFinding, onOpenTaskEvidence, onOpenTaskEgress, onSendToRepeater, onOpenSession, onOpenIntegrations, onOpenMenu,
 }: VulnCardPageProps) {
   const { t } = useTranslation('chat')
   const [card, setCard] = useState<WebApiVulnCard | null>(null)
@@ -1763,6 +1806,7 @@ export default function VulnCardPage({
                               onScreenshot={(url, filename) => setShot({ url, filename })}
                               onNotify={notify}
                               onReplay={(target) => void runReplay(target)}
+                              onSendToRepeater={(draft) => onSendToRepeater(repro.task_id, draft)}
                               replayBusy={Boolean(state?.busy)}
                               replayBlocked={anyReplayBusy && !state?.busy}
                               replayCooldownSeconds={replayCooldownSeconds}

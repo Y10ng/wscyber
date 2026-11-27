@@ -1350,6 +1350,77 @@ export async function replayWebApiVulnStep(key: string, step: number): Promise<W
   return res.json() as Promise<WebApiReplayResult>
 }
 
+// --- R-RP Repeater（native/REPEATER.md §2/§3）----------------------------
+/** 一次重放发送的结果；200 与 502 同形，denied 403 只有 status/evidence_id 等子集。 */
+export interface WebApiRepeaterResult {
+  evidence_id: string
+  status: 'completed' | 'unknown' | 'capture_failed' | 'proxy_failed' | 'denied' | string
+  reason: string
+  sent: boolean | null
+  http_status: number | null
+  reason_phrase?: string | null
+  elapsed_ms: number
+  request_bytes: number
+  request_body_bytes: number
+  response_bytes: number
+  capture_truncated: boolean
+  response_headers: { name: string; value: string }[] | null
+  body_base64: string | null
+  tls_warning: WebApiTlsWarning | null
+  egress_proxy: WebApiEgressProxyRef | null
+  destructive: boolean
+  destructive_reason: string
+  content_length_recomputed: boolean
+  turn_id?: string
+  tab: string
+  source: 'repeater'
+  /** 502 时后端另带 error。 */
+  error?: string
+  /** 部分错误体才有的字段（denied/unknown 等）。 */
+  masked_secrets?: number
+}
+
+export interface WebApiRepeaterError {
+  error?: string
+  status?: 'denied' | 'archived' | 'unresolved' | 'unknown' | 'proxy_failed' | 'capture_failed' | string
+  evidence_id?: string
+  reason?: string
+}
+
+/** 带 HTTP 状态与解析后错误体的重放失败；供 UI 区分 400/403/409/413/422/502。 */
+export class RepeaterAPIError extends APIError {
+  constructor(message: string, public readonly httpStatus: number, public readonly body: WebApiRepeaterError | null) {
+    super(message, httpStatus)
+    this.name = 'RepeaterAPIError'
+  }
+}
+
+/** 发送一次重放请求；raw 是原始请求字节（调用方按 UI 文本 UTF-8 编码）。 */
+export async function sendWebApiRepeater(taskId: string, body: {
+  target?: { url: string }
+  raw_base64: string
+  tab: string
+  mask: boolean
+}): Promise<WebApiRepeaterResult> {
+  const res = await authenticatedFetch(`/api/webapi/tasks/${encodeURIComponent(taskId)}/repeater/send`, {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+    cache: 'no-store',
+  })
+  if (!res.ok) {
+    let parsed: WebApiRepeaterError | null = null
+    try {
+      const value = await res.json()
+      if (value && typeof value === 'object') parsed = value as WebApiRepeaterError
+    } catch {
+      parsed = null
+    }
+    throw new RepeaterAPIError(parsed?.error || 'Failed to send request', res.status, parsed)
+  }
+  return res.json() as Promise<WebApiRepeaterResult>
+}
+
 // --- V3 漏洞卡“申请复测”（native/VULN_CARD.md「申请复测」）---
 export interface WebApiVulnRetestError {
   error?: string

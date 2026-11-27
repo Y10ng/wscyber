@@ -11,10 +11,10 @@ import WebApiScenarioPicker, { normalizeWebApiScenario, scenarioDraftOf, type We
 import { egressEffectiveText, normalizeEgressSetting, WebApiEgressField } from './WebApiEgressShared'
 import WebApiTaskUsageTotal from './WebApiTaskUsageTotal'
 
-export type WebApiView = 'execution' | 'flow' | 'traffic' | 'board' | 'findings' | 'vulns' | 'reports' | 'usage'
+export type WebApiView = 'execution' | 'flow' | 'traffic' | 'repeater' | 'board' | 'findings' | 'vulns' | 'reports' | 'usage'
 
-/** 「工作区」页签下的二级子视图（候选/漏洞/报告/流量/用量），顺序固定。 */
-export const WORKSPACE_VIEWS: WebApiView[] = ['findings', 'vulns', 'reports', 'traffic', 'usage']
+/** 「工作区」页签下的二级子视图（候选/漏洞/报告/流量/重放/用量），顺序固定。 */
+export const WORKSPACE_VIEWS: WebApiView[] = ['findings', 'vulns', 'reports', 'traffic', 'repeater', 'usage']
 
 interface Props {
   task: WebApiTask

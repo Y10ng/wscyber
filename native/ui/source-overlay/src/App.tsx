@@ -24,6 +24,7 @@ import WebApiExecutionTimeline, { ExecutionModeTabs } from './components/WebApiE
 import WebApiActivityTimeline from './components/WebApiActivityTimeline'
 import { buildExecutionTimeline } from './lib/execution-timeline'
 import type { ExecutionApproval } from './lib/execution-timeline'
+import { insertRepeaterDraft, type RepeaterDraft } from './lib/repeaterStore'
 import { WebApiVerificationBar } from './components/WebApiVerification'
 import { WebApiRetestBar } from './components/WebApiRetest'
 import WebApiReportsPanel from './components/WebApiReportsPanel'
@@ -31,6 +32,7 @@ import WebApiReportBar from './components/WebApiReportBar'
 import WebApiAssetsPanel from './components/WebApiAssetsPanel'
 import WebApiUsagePanel from './components/WebApiUsagePanel'
 import WebApiUsageDialog from './components/WebApiUsageDialog'
+import WebApiRepeaterPanel from './components/WebApiRepeaterPanel'
 import IntegrationsPage from './components/IntegrationsPage'
 import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
@@ -202,6 +204,8 @@ export default function App({ services }: { services: HubServices }) {
   const pendingEvidenceIdRef = useRef<{ sessionID: string; evidenceID: string } | null>(null)
   // 漏洞卡/全局页“在流量中查看出口记录”：按 task 解析初始会话后切流量视图并选中该条出口记录。
   const pendingEgressIdRef = useRef<{ sessionID: string; egressID: string } | null>(null)
+  // 漏洞卡关键请求“发送到重放”：按 task 解析初始会话后追加标签并切重放视图。
+  const pendingRepeaterRef = useRef<{ sessionID: string; draft: RepeaterDraft } | null>(null)
   const activeSessionIDRef = useRef(chat.activeSessionID)
   activeSessionIDRef.current = chat.activeSessionID
   const extensionRevision = useObservable(services.slots.revision)
@@ -245,6 +249,7 @@ export default function App({ services }: { services: HubServices }) {
     if (pendingReportIdRef.current && pendingReportIdRef.current.sessionID !== id) pendingReportIdRef.current = null
     if (pendingEvidenceIdRef.current && pendingEvidenceIdRef.current.sessionID !== id) pendingEvidenceIdRef.current = null
     if (pendingEgressIdRef.current && pendingEgressIdRef.current.sessionID !== id) pendingEgressIdRef.current = null
+    if (pendingRepeaterRef.current && pendingRepeaterRef.current.sessionID !== id) pendingRepeaterRef.current = null
     let cancelled = false
     // 解析链任一终点落回 false（取消的旧解析不落，由新 effect 继续持有解析态）。
     const settle = () => { if (!cancelled) setSessionResolving(false) }
@@ -330,6 +335,10 @@ export default function App({ services }: { services: HubServices }) {
             setFocusEgressId(pendingEgressIdRef.current.egressID)
             setWorkspaceView('traffic')
             pendingEgressIdRef.current = null
+          } else if (pendingRepeaterRef.current?.sessionID === id) {
+            insertRepeaterDraft(task.id, pendingRepeaterRef.current.draft)
+            setWorkspaceView('repeater')
+            pendingRepeaterRef.current = null
           }
           settle()
         } else {
@@ -840,6 +849,24 @@ export default function App({ services }: { services: HubServices }) {
     }
   }, [chat.selectSession])
 
+  // 流量证据“发送到重放”：追加标签并切重放视图（当前任务工作区内直接完成）。
+  const handleSendToRepeater = useCallback((draft: RepeaterDraft) => {
+    if (!activeWebApiTask) return
+    insertRepeaterDraft(activeWebApiTask.id, draft)
+    setWorkspaceView('repeater')
+  }, [activeWebApiTask])
+
+  // 漏洞卡关键请求“发送到重放”：按 task_id 解析初始会话，任务加载后追加标签并切重放视图。
+  const handleOpenTaskRepeater = useCallback(async (taskID: string, draft: RepeaterDraft) => {
+    try {
+      const task = await getWebApiTask(taskID)
+      pendingRepeaterRef.current = { sessionID: task.initial_session_id, draft }
+      void chat.selectSession(task.initial_session_id)
+    } catch (err) {
+      setWebApiTaskError(err instanceof Error ? err.message : String(err))
+    }
+  }, [chat.selectSession])
+
   // 全局报告页打开报告：按 task_id 解析初始会话，再经 pendingReportIdRef
   // 在任务工作区切到报告视图并选中该报告（同 handleReturnToReport）。
   const handleOpenTaskReport = useCallback(async (taskID: string, reportID: string) => {
@@ -976,7 +1003,10 @@ export default function App({ services }: { services: HubServices }) {
                     onFocusConsumed={() => setFocusEvidenceId(null)}
                     focusEgressId={focusEgressId}
                     onEgressFocusConsumed={() => setFocusEgressId(null)}
+                    onSendToRepeater={handleSendToRepeater}
                   />
+                ) : workspaceView === 'repeater' ? (
+                  <WebApiRepeaterPanel key={activeWebApiTask.id} task={activeWebApiTask} />
                 ) : workspaceView === 'findings' ? (
                   <WebApiFindingsPanel
                     task={activeWebApiTask}
@@ -1267,6 +1297,7 @@ export default function App({ services }: { services: HubServices }) {
                       onOpenTaskFinding={handleOpenTaskFinding}
                       onOpenTaskEvidence={handleOpenTaskEvidence}
                       onOpenTaskEgress={handleOpenTaskEgress}
+                      onSendToRepeater={handleOpenTaskRepeater}
                       onOpenSession={openTaskSession}
                       onOpenIntegrations={() => navigate('integrations')}
                       onOpenMenu={() => setSidebarOpen(true)}

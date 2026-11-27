@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from 'react'
 import type { MouseEvent as ReactMouseEvent } from 'react'
 import { useTranslation } from 'react-i18next'
-import { Columns3, Image as ImageIcon, Info, Loader2, RefreshCw, Search } from 'lucide-react'
+import { Columns3, Image as ImageIcon, Info, Loader2, RefreshCw, Search, Send } from 'lucide-react'
 import { fromBinary } from '@bufbuild/protobuf'
 import { TrafficFlowSchema, type TrafficFlow } from '@cyber/aop'
 import { aopFlowToHttpView, type TrafficHttpView } from '@cyber/traffic'
@@ -25,9 +25,10 @@ import {
   type WebApiTask,
 } from '../api'
 import WebApiEvidenceImageDialog from './WebApiEvidenceImageDialog'
-import HttpPairBlock, { requestTargetText } from './HttpPairBlock'
+import HttpPairBlock, { rawRequestText, requestTargetText } from './HttpPairBlock'
 import { decodeEvidenceFlow } from './WebApiEvidenceReference'
 import { AuthzHintBadge, EvidenceSourceTag, OracleNumber } from './ui-badges'
+import type { RepeaterDraft } from '../lib/repeaterStore'
 import { useResizableColumns, type ResizableColumn } from '../hooks/useResizableColumns'
 import { formatDateTime } from '../lib/time'
 
@@ -39,6 +40,8 @@ interface Props {
   /** 定位并选中该条工具出口记录（wx_…）：切到“工具出口”来源并读取详情；消费后回调清空。 */
   focusEgressId?: string | null
   onEgressFocusConsumed?: () => void
+  /** R-RP：把证据的原始请求发送到工作区“重放”（追加标签并切视图）。 */
+  onSendToRepeater?: (draft: RepeaterDraft) => void
 }
 
 // 把后端持久化的 Flow protobuf 原件解码为 TrafficFlow，再交给共享 HttpPairBlock
@@ -250,6 +253,17 @@ function splitUrl(url: string): { host: string; path: string } {
   }
 }
 
+// 发送到重放的目标 origin；非 http(s)（如 CONNECT tcp://）返回空串，入口不显示。
+function httpOrigin(url: string): string {
+  try {
+    const parsed = new URL(url)
+    if (parsed.protocol !== 'http:' && parsed.protocol !== 'https:') return ''
+    return `${parsed.protocol}//${parsed.host}`
+  } catch {
+    return ''
+  }
+}
+
 // 工具出口的 CONNECT 记录 url 只有 host:port（没有 scheme）：主机列显示整条，
 // 路径列显示「—」；带 scheme 的普通请求仍按 splitUrl 拆分。
 function splitEgressUrl(url: string): { host: string; path: string } {
@@ -346,7 +360,7 @@ function segmentOf(item: WebApiEvidence): TrafficSegment {
   return 'incomplete'
 }
 
-export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusConsumed, focusEgressId, onEgressFocusConsumed }: Props) {
+export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusConsumed, focusEgressId, onEgressFocusConsumed, onSendToRepeater }: Props) {
   const { t } = useTranslation('chat')
   const [items, setItems] = useState<WebApiEvidence[]>([])
   const [hasMore, setHasMore] = useState(false)
@@ -404,6 +418,57 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
   const view = useMemo(() => (flow ? aopFlowToHttpView(flow) : null), [flow])
   const egressView = useMemo(() => (egressFlow ? aopFlowToHttpView(egressFlow) : null), [egressFlow])
   const egressRawTCP = egressDetail ? isRawTcp(egressDetail.summary) : false
+  // 出口记录的 body 只保留前 4096 字节预览；请求体未达上限才视为完整请求
+  // （响应预览被截断不影响重放，重发只需要请求）。CONNECT/tcp 无 HTTP 原文。
+  const egressRequestComplete = !egressRawTCP && !!egressView && (egressView.request.body?.length ?? 0) < 4096
+  // R-RP “发送到重放”失败提示：不改列表/详情状态，就近显示在工具条。
+  const [sendToRepeaterError, setSendToRepeaterError] = useState('')
+
+  // 用已解码的 HTTP 视图组装 RAW 原文（未遮盖）与目标 origin；非 http(s) 不发送。
+  const sendViewToRepeater = useCallback((rawView: TrafficHttpView | null, url: string) => {
+    if (!rawView || !onSendToRepeater) return
+    const target = httpOrigin(url)
+    if (!target) {
+      setSendToRepeaterError(t('webapi.repeaterUnsupportedRecord'))
+      return
+    }
+    setSendToRepeaterError('')
+    onSendToRepeater({ raw: rawRequestText(rawView, false), target })
+  }, [onSendToRepeater, t])
+
+  const sendSelectedToRepeater = async () => {
+    const id = detail?.metadata.evidence_id || selectedId
+    if (!id || !detail) return
+    setSendToRepeaterError('')
+    try {
+      // 详情可能处于遮盖模式；重放需要原文，单独取一次未遮盖证据。
+      const fetched = await getWebApiEvidence(task.id, id)
+      sendViewToRepeater(aopFlowToHttpView(decodeEvidenceFlow(fetched)), detail.metadata.url)
+    } catch (err) {
+      setSendToRepeaterError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  // 列表行直接发送：按需读取该证据完整 Flow（不带 mask=1，保留原文作为待发请求）。
+  const sendRowToRepeater = async (item: WebApiEvidence) => {
+    setSendToRepeaterError('')
+    try {
+      const fetched = await getWebApiEvidence(task.id, item.evidence_id)
+      sendViewToRepeater(aopFlowToHttpView(decodeEvidenceFlow(fetched)), item.url)
+    } catch (err) {
+      setSendToRepeaterError(err instanceof Error ? err.message : String(err))
+    }
+  }
+
+  const sendEgressToRepeater = () => {
+    if (!egressDetail) return
+    // 只有完整请求才可重放：CONNECT/tcp 无 HTTP 原文；请求体达 4KiB 预览上限时可能被截断。
+    if (!egressRequestComplete) {
+      setSendToRepeaterError(t('webapi.repeaterUnsupportedRecord'))
+      return
+    }
+    sendViewToRepeater(egressView, egressDetail.summary.url)
+  }
   // 两个来源各自独立的列宽（localStorage 键不同），互不影响。
   const httpColumns = useResizableColumns(HTTP_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
   const egressColumns = useResizableColumns(EGRESS_COLUMNS_STORAGE_KEY, TRAFFIC_COLUMNS)
@@ -1041,7 +1106,7 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                             onKeyDown={(event) => { if (event.key === 'Enter' || event.key === ' ') { event.preventDefault(); select(item) } }}
                             aria-selected={selected}
                             className={cn(
-                              'h-[30px] cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40',
+                              'group h-[30px] cursor-pointer transition-colors hover:bg-muted/40 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-inset focus-visible:ring-primary/40',
                               selected && 'bg-primary/10 shadow-[inset_2px_0_0_hsl(var(--primary))]',
                             )}
                           >
@@ -1061,6 +1126,18 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                                   <EvidenceSourceTag label={t('webapi.sourceReplay')} title={t('webapi.sourceReplayHint')} />
                                 )}
                                 {item.tls_warning && <TlsWarningTag warning={item.tls_warning} />}
+                                {onSendToRepeater ? (
+                                  <button
+                                    type="button"
+                                    aria-label={t('webapi.repeaterSendToRepeater')}
+                                    title={t('webapi.repeaterSendToRepeater')}
+                                    onClick={(event) => { event.stopPropagation(); void sendRowToRepeater(item) }}
+                                    onKeyDown={(event) => event.stopPropagation()}
+                                    className="ml-auto flex h-5 w-5 shrink-0 items-center justify-center rounded text-muted-foreground opacity-0 transition-opacity hover:bg-muted/60 hover:text-foreground focus-visible:opacity-100 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40 group-hover:opacity-100 max-[1023px]:opacity-100"
+                                  >
+                                    <Send className="h-3 w-3" />
+                                  </button>
+                                ) : null}
                               </span>
                             </td>
                             <td data-col="host" className="truncate border-b border-border/40 px-1 align-middle font-mono text-[12px] text-foreground" title={host}>
@@ -1264,6 +1341,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                   <Button type="button" variant="ghost" size="xs" onClick={copy} className="gap-1 text-muted-foreground">
                     {copied ? t('webapi.copied') : copyError ? t('webapi.copyFailed') : t('webapi.copyDisplay')}
                   </Button>
+                  {onSendToRepeater ? (
+                    <Button type="button" variant="ghost" size="xs" className="gap-1 text-muted-foreground" disabled={!view} onClick={() => void sendSelectedToRepeater()}>
+                      <Send className="h-3.5 w-3.5" />
+                      {t('webapi.repeaterSendToRepeater')}
+                    </Button>
+                  ) : null}
+                  {sendToRepeaterError ? <span className="min-w-0 break-words text-[12px] text-destructive">{sendToRepeaterError}</span> : null}
                 </div>
                 {detail?.metadata.tls_warning ? (
                   <div role="status" className="shrink-0 break-words border-b border-border/60 bg-amber-500/5 px-3 py-1.5 text-[12px] leading-relaxed text-amber-600 dark:text-amber-400">
@@ -1378,6 +1462,13 @@ export default function WebApiEvidencePanel({ task, focusEvidenceId, onFocusCons
                       <Button type="button" variant="ghost" size="xs" onClick={copyEgress} className="gap-1 text-muted-foreground">
                         {copied ? t('webapi.copied') : copyError ? t('webapi.copyFailed') : t('webapi.copyDisplay')}
                       </Button>
+                      {onSendToRepeater && egressRequestComplete ? (
+                        <Button type="button" variant="ghost" size="xs" className="gap-1 text-muted-foreground" disabled={!egressView} onClick={sendEgressToRepeater}>
+                          <Send className="h-3.5 w-3.5" />
+                          {t('webapi.repeaterSendToRepeater')}
+                        </Button>
+                      ) : null}
+                      {sendToRepeaterError ? <span className="min-w-0 break-words text-[12px] text-destructive">{sendToRepeaterError}</span> : null}
                     </>
                   )}
                 </div>

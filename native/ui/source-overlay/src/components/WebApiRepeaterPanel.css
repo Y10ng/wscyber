@@ -1,0 +1,104 @@
+/* R-RP 工作区「重放」：标签栏 + 左右两栏（容器 ≥760）→ 上下堆叠。 */
+.repeater-root {
+  container-type: inline-size;
+}
+
+.repeater-tabbar {
+  padding-bottom: 1px;
+}
+
+/* 标签区横向滚动但隐藏滚动条；“+”在滚动区外，不覆盖最后一个标签。 */
+.repeater-tabscroll {
+  scrollbar-width: none;
+  -ms-overflow-style: none;
+}
+
+.repeater-tabscroll::-webkit-scrollbar {
+  display: none;
+}
+
+.repeater-body {
+  min-height: 0;
+}
+
+.repeater-pane {
+  min-height: 0;
+  container-type: inline-size;
+}
+
+.repeater-divider {
+  flex: none;
+  align-self: stretch;
+  width: 1px;
+  background: hsl(var(--border));
+}
+
+.repeater-mono,
+.repeater-raw,
+.repeater-hex,
+.repeater-root textarea,
+.repeater-root pre {
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, 'Liberation Mono', monospace;
+  font-variant-ligatures: none;
+}
+
+/* RAW 编辑器：不自动换行，横向滚动；高度由 flex 撑满工作区。 */
+.repeater-root textarea.repeater-raw {
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  overflow-y: auto;
+  min-height: 0;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+
+.repeater-root pre.repeater-raw {
+  white-space: pre;
+  overflow-wrap: normal;
+  font-size: 12px;
+  line-height: 1.5;
+  tab-size: 4;
+}
+
+.repeater-hex {
+  white-space: pre;
+  overflow-wrap: normal;
+  font-size: 12px;
+  line-height: 1.45;
+}
+
+/* 容器宽度不足 760px：上下堆叠，各自固定高度并独立滚动。 */
+@container (max-width: 759px) {
+  .repeater-body {
+    flex-direction: column;
+    overflow-y: auto;
+  }
+
+  .repeater-divider {
+    width: 100%;
+    height: 1px;
+    align-self: auto;
+  }
+
+  .repeater-body .repeater-pane {
+    flex: none;
+    height: min(320px, 46vh);
+    min-height: 260px;
+  }
+}
+
+/* 单栏约半屏宽时，目标输入独占一行，避免被其它工具压到不可见。 */
+@container (max-width: 700px) {
+  .repeater-request-toolbar .repeater-target-field {
+    flex-basis: 100%;
+  }
+}
+
+@container (max-width: 639px) {
+  .repeater-body .repeater-pane {
+    height: min(300px, 44vh);
+    min-height: 240px;
+  }
+}

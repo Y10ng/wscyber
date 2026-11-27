@@ -21,11 +21,11 @@
       "source_sha256": "6213828f615839613c74e222f2df5507b085daf1935e845898c292bb3d70a02a"
     },
     "src/App.tsx": {
-      "sha256": "362cb18630c85ac70f4ba464f2b92c715fd3abfb5be7a211a4a625d5d2a6ab43",
+      "sha256": "1e51f27f447ba4d679651ce76ab34599db1714e1d7ec257aa5d5cc9fea2b4ce4",
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192"
     },
     "src/api.ts": {
-      "sha256": "c1c2c31fd3bd2515efc54a20ae3ccd474f7c7798cdf09390470785ab2df40524",
+      "sha256": "821ecb1e0734596dfd83d0f887cae7efdf72a79b68668a35b3aa031c7dc9085f",
       "source_sha256": "7247148819c179c585fefee45abe366691a0f23e99252eefa0b70e75b2684ea5"
     },
     "src/components/AgentPanel.tsx": {
@@ -93,7 +93,7 @@
       "source_sha256": null
     },
     "src/components/VulnCardPage.tsx": {
-      "sha256": "19e074a40a265a91c30526681b0cda58ab34fa58613357516fa23b045d70984e",
+      "sha256": "f5a8644dbf9468b703f8f411500d2ab72b3d15ea748e7e9a7228b5bdd2fa7f86",
       "source_sha256": null
     },
     "src/components/VulnNotifyDialog.tsx": {
@@ -157,7 +157,7 @@
       "source_sha256": null
     },
     "src/components/WebApiEvidencePanel.tsx": {
-      "sha256": "2c5eb1c4479c560cad4d9633da449ddd6e03835327f571073309b2b96b62bb18",
+      "sha256": "1044da52abcbb54f514fae935ad3e45365cc6cb3b5e857ab734fbdbaf62e40e7",
       "source_sha256": null
     },
     "src/components/WebApiEvidenceReference.tsx": {
@@ -188,6 +188,14 @@
       "sha256": "057ca0e1e63aef39fb8e88a5a47f8f3da1bc4d3b39b1d0a27e8c88060e297c93",
       "source_sha256": null
     },
+    "src/components/WebApiRepeaterPanel.css": {
+      "sha256": "7135b02c488886954245aa4326a7fd7ac8851a4dffdcc861a33ad5da76e8f629",
+      "source_sha256": null
+    },
+    "src/components/WebApiRepeaterPanel.tsx": {
+      "sha256": "f399cd2143e8a2e38385f245f71e7cd609db6bfb356a0e896bb535e266e93ca4",
+      "source_sha256": null
+    },
     "src/components/WebApiReportBar.tsx": {
       "sha256": "38c56e8afd29f2cee20508cbb62ad86ced5cf3f7d9fbbbfbaaf50ce8fb350475",
       "source_sha256": null
@@ -213,7 +221,7 @@
       "source_sha256": null
     },
     "src/components/WebApiTaskBar.tsx": {
-      "sha256": "e0cc1836856234fccb7427bf17f097316cb3251779674ef46408d9340b7ad933",
+      "sha256": "9e269c2958b7560b3056c40faadc48f7cc0600db9687dfa58eab182cbd68627d",
       "source_sha256": null
     },
     "src/components/WebApiTaskDialog.tsx": {
@@ -245,7 +253,7 @@
       "source_sha256": null
     },
     "src/components/WebApiWorkspaceFrame.tsx": {
-      "sha256": "80529b3394c44e4f0010e14902553691421ca2d886d2cb5ad6adf91671f5c345",
+      "sha256": "2049a843d7d92b0f979dcb4b74d84483e89ee16015e069858c09f18c2480a91b",
       "source_sha256": null
     },
     "src/components/chat/JEVControlFlow.css": {
@@ -289,7 +297,7 @@
       "source_sha256": "89b2538c2cde139efa811bb420fda520465add49d2d4f41a619f760610629452"
     },
     "src/i18n/locales/en/chat.ts": {
-      "sha256": "e7f3288d43bb49b8deee910f0e9abeb68c35c24e4f1187441b7c57066c5f132a",
+      "sha256": "4d951fd2e9da0e50c025eeb0201f33d318659ce0cea4f0b5bc8cff7944498a98",
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b"
     },
     "src/i18n/locales/en/config.ts": {
@@ -305,7 +313,7 @@
       "source_sha256": "251e50a3df1b23ba5fd4437177b7d8f10fe2baae83a413596c15335e9dd89537"
     },
     "src/i18n/locales/zh/chat.ts": {
-      "sha256": "1afe4c39f6f2a0f552954891fecd8867dd4b324b44d1ff2f115c5bdd04791e2d",
+      "sha256": "26efddb28823d9a21ba69309bc40a367d400f8f5bc0d635f7ef359e98ed7ef26",
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d"
     },
     "src/i18n/locales/zh/config.ts": {
@@ -334,6 +342,10 @@
     },
     "src/lib/format-tokens.ts": {
       "sha256": "303d363a1d8a73884d6280f541a9f3725c099c027241e5d636fff01b1e0f0475",
+      "source_sha256": null
+    },
+    "src/lib/repeaterStore.ts": {
+      "sha256": "9c5d47024d16569d411e38d9acbb119e352c9fa984cccc5614fce453aaa40614",
       "source_sha256": null
     },
     "src/lib/report-message.ts": {
