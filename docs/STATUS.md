@@ -146,6 +146,8 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 - 未做（主会话判定）：Goal 完成标准与评估提示词、Oracle 认领纪律、每轮内层 stop_reason 持久化；不因“探索多/换方向”提修复。
 - 主会话：全包测试与依赖检查通过；演示环境 `proxy-demo`/`selftest --chain`/`egress-demo`/`approval-demo` 回归通过，`证据引用演示` 剧本可产生引用 `wx_` 的候选并实机验收。未验：真实模型是否会用 `wx_` 引用与响应头、真实压缩用量、浏览器/katana 出口记录作证据、390 深色。预览已升级到 B-R4（schema 6）。
 
+**R-AV 候选自动验证 + AI 初判等级（11-27，已提交 525f72c）：** 用户诉求“候选 AI 自动验证、漏洞等级 AI 初步定级”。任务级开关 `auto_verify`（默认开，`PUT /tasks/{id}/auto-verify`，审计 `task.autoverify`）；研究一轮结束（RunEnd，含 Goal 每轮）与候选保存（研究空闲时）唤醒串行队列，每任务同时 1 个，按编号顺序把尚无同修订判读的候选走与人工验证完全相同的服务端路径（抽出 `startVerificationSession`，计划后续共用）；失败/无判读/中断只记一次不重试（迁移 0007 两表，schema 7）。生效等级 `effectiveSeverity`：人工 triage 优先，否则最新验证 `suggested_severity`，返回 `severity_effective`/`severity_source`，列表/资产/筛选/计数/总览/推送标题/SLA 逾期统一按它；`PUT triage` 空串回落 AI。`GET /vulns` 加 `task_id=` 过滤（工作区漏洞 tab 用）。执行者自决：候选按编号排序、SLA 也按生效等级、canceled 不挡重开、会话结束无判读记 failed(no_result)。主会话：全包测试通过；演示 `selftest --chain` 4 候选依次自动验证完成（3 supported/1 inconclusive），开关关闭不触发、重开恢复；`proxy-demo`/`egress-demo`/`approval-demo` 回归通过。未验：真实模型 Goal 多轮触发时机、Hub 重启中断路径、跨任务并发排队。前端未做（开关、AI/人工徽标、全部验证按钮、工作区漏洞 tab）。
+
 ## 下一步
 
 1. **（11-22 用户定顺序）先把平台做好，部署更新与登录放后**：P1 ∥ D1（进行中，做完即停部署线）→ P2 → P3（Hub 接 PG，演示全链）→ P4 删 SQLite → **平台功能与打磨**（真实模型验证新能力〔用户自测〕、真实任务复盘遗留 B-R3、E 阶段按需；审批记录与通知登记持久化已由 R2 b112762 完成，R1 遗留的报告列表标题与工具拒绝文案已由 U2e/F2/7fd5bbd 修复，U2b 遗留缺口已由 U2e/U2g 补齐）→ 之后再做 D2–D4 部署更新与 P5–P7 租户/RLS/登录/管理界面。D3 SDL 需接口文档。

@@ -1917,6 +1917,33 @@ def check_message(origins, finding, label):
     return '\n'.join(lines + [f'- {o}' for o in origins])
 
 
+def wait_auto_verifications(task_id, findings, timeout=180):
+    """等待平台自动验证（R-AV）把每个候选验证完：候选视图 auto_verify.state 到终态。
+    返回 {finding_id: ([verification_id] 或 [], revision_id)}；未完成或失败的候选不放入（调用方手动补验证）。"""
+    def states():
+        out = {}
+        for finding in findings:
+            detail = api('GET', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}')
+            out[finding['finding_id']] = (detail, detail.get('auto_verify') or {})
+        return out
+    def settled():
+        current = states()
+        return current if all(state.get('state') in ('completed', 'failed', 'canceled') for _, state in current.values()) else None
+    current = wait_for(settled, timeout, 1) or states()
+    done = {}
+    for finding in sorted(findings, key=lambda f: current[f['finding_id']][1].get('started_at') or '~'):
+        detail, state = current[finding['finding_id']]
+        vid = state.get('verification_id') or ''
+        result = api('GET', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}/verifications/{vid}').get('result') if vid else None
+        log(f'[自动验证] {finding["number"]} state={state.get("state")}{(" error=" + state["error_kind"]) if state.get("error_kind") else ""} '
+            f'started={state.get("started_at", "")} ended={state.get("ended_at", "")} '
+            f'verdict={(result or {}).get("payload", {}).get("verdict")} 新证据={len((result or {}).get("evidence") or [])} '
+            f'生效等级={detail.get("severity_effective") or "未定级"}（{detail.get("severity_source")}）')
+        if state.get('state') == 'completed' and result:
+            done[finding['finding_id']] = ([vid], detail['revision_id'])
+    return done
+
+
 def cmd_selftest(args):
     node = demo_node()
     if not node:
@@ -1943,7 +1970,12 @@ def cmd_selftest(args):
         return
     origins = task['origins']
     verification_ids = {}
+    if task.get('auto_verify', True):
+        # R-AV：研究结束后平台按任务串行自动验证候选；这里只等待并读取结果，不再手动发起。
+        verification_ids = wait_auto_verifications(task_id, findings)
     for finding in findings:
+        if finding['finding_id'] in verification_ids:
+            continue
         detail = api('GET', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}')
         vid = str(uuid.uuid4())
         saved = api('PUT', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}/verifications/{vid}',
