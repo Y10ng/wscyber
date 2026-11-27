@@ -10,7 +10,7 @@ R1 发现的两个问题（工具拒绝文案不指明字段、报告列表草�
 
 **长期方向（11-17 用户提出）：** 企业自动化渗透 Harness（资产登记、周期任务、审批拦截、全工具出口、企业微信/SDL 推送、审计）。分阶段计划见 [roadmap](roadmap.md)。
 
-**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 13:13 UTC 从 be1cc7f 构建（后端+前端），schema 7，含出口代理、B-R4、R-AV 自动验证与 AI 初判、工作区漏洞 tab、Repeater；wangsu-kimi-latest 部署，开发期不留备份；部署时把 3 个已有任务的自动验证关闭（避免部署即触发真实验证，用户可在任务栏打开），新任务默认开；日志 `var/preview-upgrade-rav/hub-serve-20261127T131334Z.log`；以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
+**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 13:13 UTC 从 be1cc7f 构建后端，14:33 UTC 重启加载 dc68332 前端（UI-RV），schema 7，含出口代理、B-R4、R-AV 自动验证与 AI 初判、工作区漏洞 tab、Repeater；wangsu-kimi-latest 部署，开发期不留备份；部署时把 3 个已有任务的自动验证关闭（避免部署即触发真实验证，用户可在任务栏打开），新任务默认开；日志 `var/preview-upgrade-rav/hub-serve-20261127T131334Z.log`；以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
 
 ```bash
 cd /root/桌面/wscyber
@@ -151,6 +151,8 @@ U2b 验收时记下的缺口：原侧栏的会话重命名/删除、非 Web/API 
 **R-RP Repeater（11-27，后端已提交 fd5b6a4）：** `POST /api/webapi/tasks/{id}/repeater/send` 解析原始包（CRLF/LF、origin-form+`target.url` 或绝对 URL、Content-Length 重算、头校验同一键重放、≤1MiB），复用 `requestRecorder`（证据 `source=repeater`、同指纹未决保护、unknown 不重试），出口代理/证书放宽/AIA/30s/64KiB 与 `webapi_http` 一致；人工动作不走审批拦截，DELETE 照发并标 `destructive`，审计 `repeater.send`；证据可被候选/事实引用。主会话：全包测试通过；演示冒烟（普通 GET、DELETE、越界 denied、Host 不一致 422、自签 HTTPS 经 SOCKS5 代理）通过。契约 `native/REPEATER.md`。顺带：`internal/buildinfo` 测试 schema 改为跟随迁移版本；proxy-demo h 只取本步 HTTPS 证据（R-AV 自动验证会在同任务产生证据）。前端已提交 be1cc7f（多标签、左右两栏、RAW/格式化/HEX、响应美化、解码 Sheet 插入光标处、遮蔽仅显示、从流量/出口记录/漏洞卡发送到重放；两轮纠正）。未目测：502/409/413 失败文案、HTML 渲染、表单/XML 美化样本、原始 TCP 记录无入口。
 
 **R-AV 前端（11-27，已提交 c52bcb3）：** 任务栏策略弹窗“研究结束后自动验证候选”开关（切换即存、失败回滚）；候选行自动验证徽标（待验证/验证中/失败）与详情“AI 初判/人工定级”；“全部验证”串行按钮带进度；工作区新增“漏洞”tab（`vulns?task_id=`）；全局漏洞页与漏洞卡显示等级来源。主会话演示环境看截图：漏洞 tab 4 条含 AI 初判低/中危与未定级、开关 Popover、候选状态正常。未目测：started/failed 徽标（演示验证 <1s 且总能给出判读）、开关保存失败回滚、候选列表自动轮询（后台验证完成后需手动刷新）。
+
+**UI-RV 用户反馈三处（11-27，已提交 dc68332）：** 重放改为共享工具条（发送/目标/解码/遮蔽）+ 左右等高标题行 + 两栏正文，1440 实测标题与正文首行对齐 0px；请求/响应“美化”改为 HTTP 原文只格式化 body（JSON 缩进、表单逐行、轻量着色），请求美化可编辑回写 RAW，删除头部表格表单；工作区漏洞 tab 点条目在工作区内打开 embedded 漏洞卡（容器查询 ≥1100 并排，上/下一条、← 漏洞返回、“在全局漏洞页打开”才跳主菜单，同任务发送到重放留在工作区），全局页不变。预览已重启加载。
 
 ## 下一步
 
