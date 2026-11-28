@@ -117,7 +117,7 @@ func TestExploreScenarioMaxRoundsDefaultsValidationAudit(t *testing.T) {
 		t.Fatalf("asset save without rounds reset it: %s", raw)
 	}
 	var assetEvents []auditEventModel
-	if err := f.capability.store.orm.NewSelect().Model(&assetEvents).Where("asset_id = ? AND action = 'asset.update'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil || len(assetEvents) != 2 {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&assetEvents).Where("asset_id = ? AND action = 'asset.update'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil || len(assetEvents) != 2 {
 		t.Fatalf("asset audits = %+v %v", assetEvents, err)
 	}
 	if detail := auditDetail(t, assetEvents[0]); !strings.Contains(mustJSON(t, detail["changed"]), `"max_rounds"`) || detail["values"].(map[string]any)["max_rounds"] != float64(5) {

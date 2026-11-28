@@ -891,6 +891,27 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 
 ---
 
+## 14. P5a 实现说明（11-28）
+
+实现 §10 P5a 行：`native/pgschema/migrations/0010_tenancy.tx.up.sql`（§2.3 十步）、webapi 7 处单行表 `ON CONFLICT (tenant_id, …)` 与漏洞编号计数器（`finding_store.go` `nextFindingNumber`）、overlay `store_sqlite.go` 池会话默认 `app.role=system`。身份链路未动（P5b）：webapi 与 overlay 存储“无身份＝system+default”照旧，因此现有单租户全链在强制 RLS 下不回退。既定语义未改，下列为实现细节与偏差。
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | 表数 | 实际 **66 张业务表 + 4 张身份表 = 70 张**强制 RLS（0001 原生 4 + webapi 44，0002–0009 为 18 张而非 §2.2 合计里写的 22；§2.2 逐表清单本身是 18 行）。§2.2“70 张业务表 + 4 张身份表”为计数笔误，意图（除迁移表外全部 ENABLE+FORCE）不变。测试从 `pg_class` 取全部 public 表断言 `relrowsecurity AND relforcerowsecurity`（迁移表除外、且必须未启用），并断言共 70 张 |
+| 2 | 计数器播种 | `ON CONFLICT (tenant_id, name) DO UPDATE SET value = GREATEST(现值, MAX(number))` 代替 `DO NOTHING`：万一已有更小的计数器行也不会发出重复编号；P5a 前应用从未写过该计数器，结果相同 |
+| 3 | 取号 | 写事务内先 `SELECT tenant_id FROM webapi_tasks WHERE id = 任务`，再按 §2.4 的 `INSERT … ON CONFLICT … RETURNING value`；编号不再随候选删除回收（原 `MAX+1` 删光后会退回 1） |
+| 4 | 审计归属 | 保留列默认值 `wscyber_current_tenant()`，触发器 `wscyber_audit_tenant` 只在 `tenant_id` 仍为 NULL 时依次取任务、资产、GUC。设了租户时他租户任务/资产本就不可见，结果与“任务→资产→GUC”一致；未设租户（`system("")`/`admin("")`）时默认值为 NULL，由触发器按任务→资产补，都没有＝NULL（平台级） |
+| 5 | 定级归属 | 触发器名沿用 `wscyber_tenant_inherit`（函数 `wscyber_triage_tenant`），使“每表恰有默认值或继承触发器”的一致性测试与“先继承再 zref”的名字序都成立。asset 非空 → 资产；`finding:<id>` → 候选；其它键 → GUC（未设 `WT001`）；来源行不存在/不可见 `WT003`，显式或会话租户不一致 `WT002`（与 `wscyber_inherit_tenant` 一致） |
+| 6 | 引用同租户 | `wscyber_ref_same_tenant` 与 `wscyber_rule_scope_tenant`（触发器 `wscyber_tenant_zref_scope_id`）在 UPDATE 时**只在引用列变化时复核**：引用行事后被删（如任务删除后残留的规则、代理档删除）不妨碍改同一行其它列。引用行不存在或在 RLS 下不可见均 `WT005` |
+| 7 | 可空用量 | `wscyber_inherit_tenant_nullable` 是 `wscyber_inherit_tenant` 的副本，仅“外键列为空且未设租户”时允许 NULL；`aop_request_ledger` 默认值改 `wscyber_current_tenant()` |
+| 8 | 通知继承 | `webapi_notifications` 去默认值、加继承触发器后，`task_id` 非空但任务行不存在/不可见即 `WT003`（原为根表不核对）。现有路径都在任务存在时登记；若任务删除与登记并发，登记会失败并按既有重试/放弃逻辑处理（P5c 后台按租户时再复核） |
+| 9 | P5a 期间的身份效果 | `wscyber_can_see` 新语义下 `system(default)` 只见 default：P5b 前所有路径都落 default，行为不变；但上游 `Background()` 路径（仍是 system+default）对他租户会话追加事件得 `WT003`（原为 `WT002`）——P5b 改为 `system("")` 后消失（`pgschema/storetest` 已记录） |
+| 10 | 池会话默认 | `RuntimeParams["app.role"]="system"` 作为启动参数直接生效（PG 接受带点的占位参数），无需改用 `options=-c …`；事务内 `set_config(…, true)` 覆盖、事务结束回到 system。测试覆盖：存储池裸查询跨租户可见、普通池无身份读空、连接归还后只剩会话默认 |
+| 11 | 测试侧 | 绕过存储层直接核对行的测试一律带身份：webapi 测试改用 `store.sysORM(t)`（同库另开会话默认 system 的池，存储自己的池保持生产语义）；`taskStore` 为此记下打开时的连接串（不回显）。0002–0009 的增量迁移测试停在 0009（其后无身份读会读空），0010 在有数据库上的升级由 `migrate_0010_test.go` 覆盖。`cmd/wscyber-hub` 版本断言 9→10、`internal/testdb` 自测读表改带身份（两处均只改测试，超出 §10 可写清单但属版本号与 RLS 的机械跟随） |
+| 12 | 未在 P5a | §2.4 Webhook/判断模型密文 AAD 按租户（P5a 行未列，留 P5b/P5c）；单行设置读取显式 `tenant_id = ?`（§3.4，P5b）；`tenant_required`/`WT005` 的 HTTP 映射（P5b） |
+
+---
+
 ## 15. 用户内隔离（11-28 补充 2）
 
 用户原话：“应该是每个人只能看到自己的任务呀，不要搞混了，每个人都是只能看到自己的，怎么会能操作别人的会话发消息呢，除了管理员之外。”本节覆盖前文“普通用户可见/可改本租户全部数据”的假设：**租户内只共享设置，业务数据按用户隔离**。（§14 由 P5a 执行会话编写，本节不涉及。）

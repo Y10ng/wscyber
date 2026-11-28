@@ -389,7 +389,7 @@ func (c *Capability) handleBuiltinPut(w http.ResponseWriter, r *http.Request) {
 			from = row.Enabled
 		}
 		_, err = tx.NewInsert().Model(&approvalBuiltinStateModel{RuleID: id, Enabled: *body.Enabled, UpdatedAt: now}).
-			On("CONFLICT (rule_id) DO UPDATE").Set("enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at").Exec(ctx)
+			On("CONFLICT (tenant_id, rule_id) DO UPDATE").Set("enabled = EXCLUDED.enabled, updated_at = EXCLUDED.updated_at").Exec(ctx)
 		return err
 	}); err != nil {
 		writeError(w, http.StatusInternalServerError, "保存内置规则状态失败")

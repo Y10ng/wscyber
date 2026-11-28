@@ -59,12 +59,12 @@ func (s *taskStore) notifyOpsSettings(ctx context.Context) (*notifyOpsSettingsMo
 func (s *taskStore) putNotifySettingsAll(ctx context.Context, model *notifySettingsModel, ops *notifyOpsSettingsModel) error {
 	model.ID, ops.ID = notifyChannelWeCom, notifyChannelWeCom
 	return s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.NewInsert().Model(model).On("CONFLICT (id) DO UPDATE").
+		if _, err := tx.NewInsert().Model(model).On("CONFLICT (tenant_id, id) DO UPDATE").
 			Set("webhook_cipher = EXCLUDED.webhook_cipher, enabled = EXCLUDED.enabled, require_confirm = EXCLUDED.require_confirm, base_url = EXCLUDED.base_url, updated_at = EXCLUDED.updated_at").
 			Exec(ctx); err != nil {
 			return err
 		}
-		_, err := tx.NewInsert().Model(ops).On("CONFLICT (id) DO UPDATE").
+		_, err := tx.NewInsert().Model(ops).On("CONFLICT (tenant_id, id) DO UPDATE").
 			Set("notify_approval = EXCLUDED.notify_approval, notify_schedule_failed = EXCLUDED.notify_schedule_failed, notify_weekly_digest = EXCLUDED.notify_weekly_digest, weekly_digest_since = EXCLUDED.weekly_digest_since, updated_at = EXCLUDED.updated_at").
 			Exec(ctx)
 		return err

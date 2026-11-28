@@ -192,6 +192,9 @@ func SchemaModule() webservice.SchemaModule {
 // 所有访问经 read/write 助手（store_tx.go）。
 type taskStore struct {
 	orm *bun.DB
+	// database 是打开 orm 用的连接串（不回显）；只供测试另开 system("") 核对池（P5a 起强制 RLS，
+	// 不带身份的直接查询读不到任何行）。
+	database pgschema.DatabaseURL
 }
 
 // openTaskStore 用 pgschema 的统一连接参数打开 webapi 池，并要求库已迁移到
@@ -214,7 +217,7 @@ func openTaskStore(database pgschema.DatabaseURL) (*taskStore, error) {
 		_ = orm.Close()
 		return nil, fmt.Errorf("webapi 数据库 %s: %w", database, err)
 	}
-	return &taskStore{orm: orm}, nil
+	return &taskStore{orm: orm, database: database}, nil
 }
 
 func (s *taskStore) Close() error {

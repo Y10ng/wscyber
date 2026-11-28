@@ -149,6 +149,24 @@ func findingNumber(number int64) string { return fmt.Sprintf("WSC-%06d", number)
 func newFindingID() string              { return "wf_" + newSessionID() + newSessionID() }
 func newFindingRevisionID() string      { return "wfr_" + newSessionID() + newSessionID() }
 
+// findingNumberCounter 是 webapi_counters 里漏洞编号计数器的名字（native/TENANCY.md §2.4）。
+const findingNumberCounter = "finding_number"
+
+// nextFindingNumber 在写事务内为任务所属租户取下一个漏洞编号：计数器行锁串行、租户内递增，
+// tenant_id 显式取自任务行（不依赖身份范围下的 MAX(number)）。0010 迁移已按现有最大编号播种。
+func nextFindingNumber(ctx context.Context, tx bun.Tx, taskID string) (int64, error) {
+	var tenantID string
+	if err := tx.NewSelect().Table("webapi_tasks").Column("tenant_id").Where("id = ?", taskID).Limit(1).Scan(ctx, &tenantID); err != nil {
+		return 0, fmt.Errorf("读取任务租户: %w", err)
+	}
+	var number int64
+	if err := tx.NewRaw(`INSERT INTO webapi_counters (tenant_id, name, value) VALUES (?, ?, 1)
+ON CONFLICT (tenant_id, name) DO UPDATE SET value = webapi_counters.value + 1 RETURNING value`, tenantID, findingNumberCounter).Scan(ctx, &number); err != nil {
+		return 0, fmt.Errorf("取漏洞编号: %w", err)
+	}
+	return number, nil
+}
+
 func snapshotFindingEvidence(model requestModel, relation string) FindingEvidenceSnapshot {
 	snapshot := FindingEvidenceSnapshot{
 		EvidenceID: model.ID, Relation: relation, SessionID: model.SessionID, TurnID: model.TurnID, CallID: model.CallID,
@@ -242,11 +260,11 @@ func (s *taskStore) saveFinding(ctx context.Context, inv operation.Invocation, t
 		claim.PayloadJSON = string(payload)
 		created := args.FindingID == ""
 		if created {
-			var maximum int64
-			if err := tx.NewSelect().Model((*findingModel)(nil)).ColumnExpr("COALESCE(MAX(number), 0)").Scan(ctx, &maximum); err != nil {
+			number, err := nextFindingNumber(ctx, tx, taskID)
+			if err != nil {
 				return err
 			}
-			claim.Number = maximum + 1
+			claim.Number = number
 			finding := &findingModel{ID: claim.FindingID, TaskID: taskID, Number: claim.Number, Status: "candidate", CurrentRevision: 1, CurrentRevisionID: claim.ID, CreatedAt: now, UpdatedAt: now}
 			if _, err := tx.NewInsert().Model(finding).Exec(ctx); err != nil {
 				return err

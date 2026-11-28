@@ -140,7 +140,7 @@ func (s *taskStore) vulnSLA(ctx context.Context) (VulnSLA, error) {
 func (s *taskStore) putVulnSLA(ctx context.Context, sla VulnSLA, at string) error {
 	model := &vulnSLAModel{ID: vulnSLAID, CriticalDays: sla.CriticalDays, HighDays: sla.HighDays, MediumDays: sla.MediumDays, LowDays: sla.LowDays, UpdatedAt: at}
 	return s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewInsert().Model(model).On("CONFLICT (id) DO UPDATE").
+		_, err := tx.NewInsert().Model(model).On("CONFLICT (tenant_id, id) DO UPDATE").
 			Set("critical_days = EXCLUDED.critical_days, high_days = EXCLUDED.high_days, medium_days = EXCLUDED.medium_days, low_days = EXCLUDED.low_days, updated_at = EXCLUDED.updated_at").
 			Exec(ctx)
 		return err

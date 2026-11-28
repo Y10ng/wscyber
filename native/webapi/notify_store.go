@@ -75,7 +75,7 @@ func (s *taskStore) putNotifySettings(ctx context.Context, model *notifySettings
 	model.ID = notifyChannelWeCom
 	return s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewInsert().Model(model).
-			On("CONFLICT (id) DO UPDATE").
+			On("CONFLICT (tenant_id, id) DO UPDATE").
 			Set("webhook_cipher = EXCLUDED.webhook_cipher, enabled = EXCLUDED.enabled, require_confirm = EXCLUDED.require_confirm, base_url = EXCLUDED.base_url, updated_at = EXCLUDED.updated_at").
 			Exec(ctx)
 		return err

@@ -281,7 +281,7 @@ func TestWebAPIVulnManualOps(t *testing.T) {
 	if status, _, _ := f.do("GET", "/api/webapi/assets/a1/vulns/"+exportVuln, ""); status != 404 {
 		t.Fatalf("emptied auto vuln = %d", status)
 	}
-	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.orm, "id = ?", exportVuln); exists == nil {
+	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.sysORM(t), "id = ?", exportVuln); exists == nil {
 		t.Fatal("emptied auto vuln row deleted")
 	}
 	// 同键新候选仍落入被移空的 auto 条目。
@@ -296,7 +296,7 @@ func TestWebAPIVulnManualOps(t *testing.T) {
 			t.Fatalf("move back = %d %s", status, raw)
 		}
 	}
-	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.orm, "id = ?", "manual-1"); exists != nil {
+	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.sysORM(t), "id = ?", "manual-1"); exists != nil {
 		t.Fatal("empty manual vuln kept")
 	}
 	if v := vulnOf(f.vulns("a1", ""), f3); v.ID != auto || v.MemberCount != 4 {
@@ -308,7 +308,7 @@ func TestWebAPIVulnManualOps(t *testing.T) {
 	if status, _, _ := f.do("POST", "/api/webapi/assets/a1/vulns/manual-2/merge", `{"from":"manual-3"}`); status != 200 {
 		t.Fatalf("merge manual = %d", status)
 	}
-	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.orm, "id = ?", "manual-3"); exists != nil {
+	if exists, _ := findOptional[assetVulnModel](t.Context(), f.capability.store.sysORM(t), "id = ?", "manual-3"); exists != nil {
 		t.Fatal("merged manual vuln kept")
 	}
 }

@@ -14,6 +14,16 @@ import (
 )
 
 // withTenant 在带 app.tenant_id 的事务里执行（同 webapi 存储 inTx 的身份设置）。
+// requireAppliedThrough 断言库里已应用的最后一个迁移是 upTo（各增量迁移测试停在 0009：
+// 0010 起强制 RLS，旧测试里不带身份的读查询会读空，0010 在已有数据库上的升级由 migrate_0010_test.go 覆盖）。
+func requireAppliedThrough(t *testing.T, db *bun.DB, upTo string) {
+	t.Helper()
+	status, err := pgschema.Status(t.Context(), db)
+	if err != nil || len(status.Applied) == 0 || status.Applied[len(status.Applied)-1].Name != upTo || len(status.Unknown) != 0 {
+		t.Fatalf("应停在 %s: %+v %v", upTo, status, err)
+	}
+}
+
 func withTenant(t *testing.T, db *bun.DB, tenant string, fn func(context.Context, bun.Tx) error) error {
 	t.Helper()
 	return db.RunInTx(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
@@ -34,7 +44,7 @@ func TestMigrate0002OnBaselineWithData(t *testing.T) {
 		t.Fatalf("应用 0001: %v %v", result.Applied, err)
 	}
 	status, err := pgschema.Status(ctx, db)
-	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"}) || status.Current() {
+	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}) || status.Current() {
 		t.Fatalf("停在 0001 的状态 %+v %v", status, err)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); !errors.Is(err, pgschema.ErrSchemaNotCurrent) {
@@ -60,7 +70,7 @@ VALUES ('n-old', 'approval:op-old', 'approval_pending', 'task-old', '', '', '', 
 	}
 
 	for i := range 3 {
-		result, err := pgschema.Migrate(ctx, db)
+		result, err := pgschema.MigrateUpTo(ctx, db, "0009")
 		if err != nil {
 			t.Fatal(err)
 		}
@@ -72,9 +82,7 @@ VALUES ('n-old', 'approval:op-old', 'approval_pending', 'task-old', '', '', '', 
 			t.Fatalf("第 %d 次迁移应用 %v，期望 %v", i+1, result.Applied, want)
 		}
 	}
-	if err := pgschema.RequireCurrent(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	requireAppliedThrough(t, db, "0009")
 	status, err = pgschema.Status(ctx, db)
 	if err != nil || len(status.Applied) != 9 || status.Applied[1].Name != "0002" || status.Applied[1].GroupID != 2 {
 		t.Fatalf("迁移后状态 %+v %v", status, err)
@@ -146,7 +154,7 @@ VALUES ('approval:op-ap-1', 'approval_pending', 'ap-1', '{}', 0, '2026-11-23T00:
 		t.Fatalf("canceled 应可落库: %v", err)
 	}
 
-	// 同库再走完整启动路径（单实例锁 + 迁移 + 运行池校验）两次：幂等。
+	// 同库再走完整启动路径（单实例锁 + 迁移 + 运行池校验）两次：第一次补上 0010，之后幂等。
 	for range 2 {
 		instance, err := pgschema.Start(ctx, database.URL, nil)
 		if err != nil {
@@ -157,7 +165,7 @@ VALUES ('approval:op-ap-1', 'approval_pending', 'ap-1', '{}', 0, '2026-11-23T00:
 		}
 	}
 	var migrations int
-	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 9 {
+	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 10 {
 		t.Fatalf("迁移表行数 %d %v", migrations, err)
 	}
 }

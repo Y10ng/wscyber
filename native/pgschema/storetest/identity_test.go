@@ -109,10 +109,20 @@ func TestWithSystemTenantIsApplied(t *testing.T) {
 	if pgCode(err) != "WT001" {
 		t.Fatalf("system without tenant create = %v (code %q), want WT001", err, pgCode(err))
 	}
-	// 当前已知限制（P5 处理）：无身份 ctx 视为默认租户，向 t2 的会话追加事件被继承触发器拒绝（WT002）。
+	// 当前已知限制（P5b 改为无身份＝system("")）：无身份 ctx 视为 system(default)，0010 起 t2 的会话对它不可见，
+	// 追加事件时继承触发器找不到父行（WT003）。
 	err = f.store.AddAOPEvent(context.Background(), "s2", messageEvent("e-bg", "s2", "x"))
-	if pgCode(err) != "WT002" {
-		t.Fatalf("background append to t2 session = %v (code %q), want WT002", err, pgCode(err))
+	if pgCode(err) != "WT003" {
+		t.Fatalf("background append to t2 session = %v (code %q), want WT003", err, pgCode(err))
+	}
+	// 同理 system(default) 读不到 t2 的会话；system(t2) 与 system("") 可以。
+	if _, err := f.store.GetSession(context.Background(), "s2"); err == nil {
+		t.Fatal("system(default) 不应读到 t2 的会话")
+	}
+	for _, ctx := range []context.Context{service.WithSystem(context.Background(), "t2"), service.WithSystem(context.Background(), "")} {
+		if _, err := f.store.GetSession(ctx, "s2"); err != nil {
+			t.Fatalf("GetSession(s2): %v", err)
+		}
 	}
 	// 跨租户 system 读写子表：租户从父行继承。
 	if err := f.store.AddAOPEvent(service.WithSystem(context.Background(), ""), "s2", messageEvent("e-sys", "s2", "x")); err != nil {
@@ -148,7 +158,7 @@ func TestInvalidIdentityIsRejected(t *testing.T) {
 }
 
 // 读写方法在事务内用 set_config(..., true) 设置身份；事务结束（提交或回滚）后
-// 连接池里的每条连接都不应残留 app.* 设置。
+// 连接池里的每条连接都回到会话默认（app.role=system、不设租户与用户），不残留事务身份。
 func TestIdentityDoesNotOutliveTransaction(t *testing.T) {
 	f := newFixture(t)
 	addTenant(t, f.raw, "t2")
@@ -191,7 +201,7 @@ func TestIdentityDoesNotOutliveTransaction(t *testing.T) {
 			Scan(&role, &tenant, &user); err != nil {
 			t.Fatal(err)
 		}
-		if role != "" || tenant != "" || user != "" {
+		if role != "system" || tenant != "" || user != "" {
 			t.Fatalf("连接残留身份: role=%q tenant=%q user=%q", role, tenant, user)
 		}
 	}
@@ -202,17 +212,49 @@ func TestIdentityDoesNotOutliveTransaction(t *testing.T) {
 func TestStoreConnectionParameters(t *testing.T) {
 	f := newFixture(t)
 	orm := storeORM(t, f.store)
-	var app, tz, lockTimeout string
-	if err := orm.QueryRowContext(context.Background(), `SELECT current_setting('application_name'), current_setting('TimeZone'), current_setting('lock_timeout')`).Scan(&app, &tz, &lockTimeout); err != nil {
+	var app, tz, lockTimeout, role, tenant string
+	if err := orm.QueryRowContext(context.Background(), `SELECT current_setting('application_name'), current_setting('TimeZone'), current_setting('lock_timeout'), current_setting('app.role', true), COALESCE(current_setting('app.tenant_id', true), '')`).Scan(&app, &tz, &lockTimeout, &role, &tenant); err != nil {
 		t.Fatal(err)
 	}
-	if app != "wscyber-hub-native" || tz != "UTC" || lockTimeout != "10s" {
-		t.Fatalf("params = %q %q %q", app, tz, lockTimeout)
+	if app != "wscyber-hub-native" || tz != "UTC" || lockTimeout != "10s" || role != "system" || tenant != "" {
+		t.Fatalf("params = %q %q %q role=%q tenant=%q", app, tz, lockTimeout, role, tenant)
 	}
 	if stats := orm.Stats(); stats.MaxOpenConnections != 8 {
 		t.Fatalf("MaxOpenConnections = %d", stats.MaxOpenConnections)
 	}
 	if !strings.HasPrefix(app, "wscyber-") {
 		t.Fatal(app)
+	}
+}
+
+// 上游 events.go 直接用 s.store.orm 不经事务查 MAX(cursor)：连接池会话默认 app.role=system，
+// 强制 RLS 下这类裸查询按 system("") 跨租户可见（TENANCY §3.5）。
+func TestRawPoolQueriesSeeAllTenants(t *testing.T) {
+	f := newFixture(t)
+	addTenant(t, f.raw, "t-alpha")
+	addTenant(t, f.raw, "t-beta")
+	for _, tenant := range []string{"t-alpha", "t-beta"} {
+		ctx := service.WithSystem(context.Background(), tenant)
+		createSession(t, ctx, f.store, "s-"+tenant)
+		for _, id := range []string{"e1", "e2"} {
+			if err := f.store.AddAOPEvent(ctx, "s-"+tenant, messageEvent(id+"-"+tenant, "s-"+tenant, "x")); err != nil {
+				t.Fatal(err)
+			}
+		}
+	}
+	orm := storeORM(t, f.store)
+	for _, tenant := range []string{"t-alpha", "t-beta"} {
+		var cursor int64
+		if err := orm.NewRaw(`SELECT COALESCE(MAX(cursor), 0) FROM chat_aop_events WHERE session_id = ?`, "s-"+tenant).Scan(context.Background(), &cursor); err != nil || cursor != 2 {
+			t.Fatalf("裸查询 %s MAX(cursor) = %d %v", tenant, cursor, err)
+		}
+	}
+	if n := countRows(t, orm, `SELECT count(*) FROM chat_sessions`); n != 2 {
+		t.Fatalf("裸查询应跨租户可见两条会话，得到 %d", n)
+	}
+	// 不带默认角色的连接池（无身份）什么都看不到：可见性来自会话默认角色，而不是 RLS 失效。
+	plain := f.db.Open(t, "storetest-plain")
+	if n := countRows(t, plain, `SELECT count(*) FROM chat_sessions`); n != 0 {
+		t.Fatalf("无身份连接应读为空，得到 %d", n)
 	}
 }

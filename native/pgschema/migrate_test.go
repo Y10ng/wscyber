@@ -7,6 +7,8 @@ import (
 	"sync"
 	"testing"
 
+	"github.com/uptrace/bun"
+
 	"wscyber/native/internal/testdb"
 	"wscyber/native/pgschema"
 )
@@ -16,10 +18,10 @@ func TestKnownMigrations(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(names, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"}) {
+	if !slices.Equal(names, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}) {
 		t.Fatalf("内嵌迁移 %v", names)
 	}
-	if v := pgschema.SchemaVersion(); v != 9 {
+	if v := pgschema.SchemaVersion(); v != 10 {
 		t.Fatalf("SchemaVersion = %d", v)
 	}
 }
@@ -31,7 +33,7 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if status.Initialized || status.Current() || !slices.Equal(status.Pending, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"}) || status.Expected != "0009" {
+	if status.Initialized || status.Current() || !slices.Equal(status.Pending, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}) || status.Expected != "0010" {
 		t.Fatalf("空库状态 %+v", status)
 	}
 	// Status 只读：不应建出迁移表。
@@ -47,21 +49,24 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !slices.Equal(result.Applied, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009"}) {
+	if !slices.Equal(result.Applied, []string{"0001", "0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010"}) {
 		t.Fatalf("应用 %v", result.Applied)
 	}
 	status, err = pgschema.Status(ctx, db)
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !status.Current() || len(status.Applied) != 9 || status.Applied[0].Name != "0001" || status.Applied[1].Name != "0002" || status.Applied[2].Name != "0003" || status.Applied[3].Name != "0004" || status.Applied[4].Name != "0005" || status.Applied[5].Name != "0006" || status.Applied[6].Name != "0007" || status.Applied[7].Name != "0008" || status.Applied[8].Name != "0009" || status.Applied[0].GroupID != 1 || status.Applied[1].GroupID != 1 || status.Applied[2].GroupID != 1 || status.Applied[3].GroupID != 1 || status.Applied[4].GroupID != 1 || status.Applied[5].GroupID != 1 || status.Applied[6].GroupID != 1 || status.Applied[7].GroupID != 1 || status.Applied[8].GroupID != 1 || status.Applied[0].MigratedAt.IsZero() {
+	if !status.Current() || len(status.Applied) != 10 || status.Applied[0].Name != "0001" || status.Applied[1].Name != "0002" || status.Applied[2].Name != "0003" || status.Applied[3].Name != "0004" || status.Applied[4].Name != "0005" || status.Applied[5].Name != "0006" || status.Applied[6].Name != "0007" || status.Applied[7].Name != "0008" || status.Applied[8].Name != "0009" || status.Applied[9].Name != "0010" || status.Applied[0].GroupID != 1 || status.Applied[1].GroupID != 1 || status.Applied[2].GroupID != 1 || status.Applied[3].GroupID != 1 || status.Applied[4].GroupID != 1 || status.Applied[5].GroupID != 1 || status.Applied[6].GroupID != 1 || status.Applied[7].GroupID != 1 || status.Applied[8].GroupID != 1 || status.Applied[9].GroupID != 1 || status.Applied[0].MigratedAt.IsZero() {
 		t.Fatalf("迁移后状态 %+v", status)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); err != nil {
 		t.Fatal(err)
 	}
+	// 0010 起 tenants 也强制 RLS：以 system("") 读。
 	var name string
-	if err := db.NewRaw(`SELECT name FROM tenants WHERE id = 'default'`).Scan(ctx, &name); err != nil || name != "默认租户" {
+	if err := asIdentity(ctx, db, "system", "", func(tx bun.Tx) error {
+		return tx.NewRaw(`SELECT name FROM tenants WHERE id = 'default'`).Scan(ctx, &name)
+	}); err != nil || name != "默认租户" {
 		t.Fatalf("默认租户种子: %q %v", name, err)
 	}
 
@@ -76,10 +81,12 @@ func TestMigrateEmptyDatabase(t *testing.T) {
 		}
 	}
 	var rows, tenants int
-	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &rows); err != nil || rows != 9 {
+	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &rows); err != nil || rows != 10 {
 		t.Fatalf("迁移表行数 %d %v", rows, err)
 	}
-	if err := db.NewRaw(`SELECT count(*) FROM tenants`).Scan(ctx, &tenants); err != nil || tenants != 1 {
+	if err := asIdentity(ctx, db, "system", "", func(tx bun.Tx) error {
+		return tx.NewRaw(`SELECT count(*) FROM tenants`).Scan(ctx, &tenants)
+	}); err != nil || tenants != 1 {
 		t.Fatalf("租户行数 %d %v", tenants, err)
 	}
 }
@@ -103,8 +110,8 @@ func TestMigrateConcurrentStartsApplyOnce(t *testing.T) {
 		}
 		applied += len(results[i].Applied)
 	}
-	if applied != 9 {
-		t.Fatalf("并发迁移共应用 %d 个迁移，期望 9（每个迁移恰一次）", applied)
+	if applied != 10 {
+		t.Fatalf("并发迁移共应用 %d 个迁移，期望 10（每个迁移恰一次）", applied)
 	}
 }
 

@@ -39,12 +39,10 @@ VALUES ('r-old', '合成规则', true, 'task', 'task-old', 'http', 'judge', '{"p
 	}); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := pgschema.Migrate(ctx, db); err != nil || !slices.Equal(result.Applied, []string{"0009"}) {
+	if result, err := pgschema.MigrateUpTo(ctx, db, "0009"); err != nil || !slices.Equal(result.Applied, []string{"0009"}) {
 		t.Fatalf("应用 0009: %v %v", result.Applied, err)
 	}
-	if err := pgschema.RequireCurrent(ctx, db); err != nil {
-		t.Fatal(err)
-	}
+	requireAppliedThrough(t, db, "0009")
 	var action string
 	if err := db.NewRaw(`SELECT action FROM webapi_approval_rules WHERE id = 'r-old'`).Scan(ctx, &action); err != nil || action != "judge" {
 		t.Fatalf("旧规则 = %q %v", action, err)

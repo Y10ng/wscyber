@@ -185,7 +185,7 @@ func TestEvalUsageGoalLoopCountsEvaluatorCalls(t *testing.T) {
 	persistUsageEvents(t, f, events, sessions["t1"], sessions["t2"], "plain-session")
 
 	var rows []evalUsageModel
-	if err := f.capability.store.orm.NewSelect().Model(&rows).Order("task_id", "created_at").Scan(t.Context()); err != nil || len(rows) != 6 {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&rows).Order("task_id", "created_at").Scan(t.Context()); err != nil || len(rows) != 6 {
 		t.Fatalf("eval usage rows = %+v %v", rows, err)
 	}
 	for index, row := range rows {

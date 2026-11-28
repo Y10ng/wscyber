@@ -535,7 +535,7 @@ func TestLoosenR4CompactionUsageRecorded(t *testing.T) {
 		t.Fatalf("compact=%d other=%d usage events=%d", compactCalls.Load(), otherCalls.Load(), usageEvents.Load())
 	}
 	var rows []compactUsageModel
-	if err := f.capability.store.orm.NewSelect().Model(&rows).Scan(t.Context()); err != nil || len(rows) != int(compactCalls.Load()) {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&rows).Scan(t.Context()); err != nil || len(rows) != int(compactCalls.Load()) {
 		t.Fatalf("compact rows = %+v %v", rows, err)
 	}
 	for _, row := range rows {
@@ -553,7 +553,7 @@ func TestLoosenR4CompactionUsageRecorded(t *testing.T) {
 		t.Fatalf("usage = %+v by_session=%+v", report.Totals, *report.BySession)
 	}
 	var evalRows int
-	if err := f.capability.store.orm.NewRaw(`SELECT count(*) FROM webapi_eval_usage`).Scan(t.Context(), &evalRows); err != nil || evalRows != 0 {
+	if err := f.capability.store.sysORM(t).NewRaw(`SELECT count(*) FROM webapi_eval_usage`).Scan(t.Context(), &evalRows); err != nil || evalRows != 0 {
 		t.Fatalf("压缩调用被计入评估表 %d %v", evalRows, err)
 	}
 	// 判定不到唯一会话（无 compact_start）：仍登记，只计全局。
@@ -566,7 +566,7 @@ func TestLoosenR4CompactionUsageRecorded(t *testing.T) {
 		t.Fatal(err)
 	}
 	rows = nil
-	_ = f.capability.store.orm.NewSelect().Model(&rows).Order("created_at").Scan(t.Context())
+	_ = f.capability.store.sysORM(t).NewSelect().Model(&rows).Order("created_at").Scan(t.Context())
 	if len(rows) != before+1 || rows[len(rows)-1].SessionID != "" || rows[len(rows)-1].TaskID != "" {
 		t.Fatalf("未归属压缩行 = %+v", rows)
 	}

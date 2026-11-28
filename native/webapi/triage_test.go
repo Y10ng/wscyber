@@ -176,7 +176,7 @@ func TestTriagePutValidationNotFoundAndNoChange(t *testing.T) {
 		t.Fatalf("encoded standalone = %+v", view)
 	}
 	var stored vulnTriageModel
-	if err := f.cap.store.orm.NewSelect().Model(&stored).Where("vuln_key = ?", "finding:wf_F3").Scan(t.Context()); err != nil || stored.AssetID != "" {
+	if err := f.cap.store.sysORM(t).NewSelect().Model(&stored).Where("vuln_key = ?", "finding:wf_F3").Scan(t.Context()); err != nil || stored.AssetID != "" {
 		t.Fatalf("stored standalone = %+v %v", stored, err)
 	}
 

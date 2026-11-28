@@ -283,7 +283,7 @@ func TestBoardIngestTrafficIncrementalIdempotent(t *testing.T) {
 		}
 	}
 	var cursor boardIngestModel
-	if err := f.cap.store.orm.NewSelect().Model(&cursor).Where("task_id = ?", f.task.ID).Scan(t.Context()); err != nil || cursor.LastID != "we_later" {
+	if err := f.cap.store.sysORM(t).NewSelect().Model(&cursor).Where("task_id = ?", f.task.ID).Scan(t.Context()); err != nil || cursor.LastID != "we_later" {
 		t.Fatalf("cursor = %+v %v", cursor, err)
 	}
 }

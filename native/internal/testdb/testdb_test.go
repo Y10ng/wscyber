@@ -44,18 +44,15 @@ func TestParallelDatabasesAreIsolatedAndDropped(t *testing.T) {
 				if err != nil {
 					t.Fatal(err)
 				}
+				// 0010 起强制 RLS：以 system("") 读全表（跨租户），确认看到的只有本库这一行。
 				var ids []string
-				rows, err := db.QueryContext(ctx, `SELECT id FROM webapi_tasks`)
-				if err != nil {
-					t.Fatal(err)
-				}
-				defer rows.Close()
-				for rows.Next() {
-					var got string
-					if err := rows.Scan(&got); err != nil {
-						t.Fatal(err)
+				if err := db.RunInTx(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
+					if _, err := tx.ExecContext(ctx, `SELECT set_config('app.role', 'system', true)`); err != nil {
+						return err
 					}
-					ids = append(ids, got)
+					return tx.NewRaw(`SELECT id FROM webapi_tasks`).Scan(ctx, &ids)
+				}); err != nil {
+					t.Fatal(err)
 				}
 				if len(ids) != 1 || ids[0] != id {
 					t.Fatalf("并行测试库互相可见: %v", ids)

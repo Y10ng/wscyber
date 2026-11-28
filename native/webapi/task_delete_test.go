@@ -205,6 +205,8 @@ func TestTaskDeleteRemovesTaskDataAndKeepsHistory(t *testing.T) {
 	seedRow(t, store, "webapi_asset_vuln_members", map[string]any{"finding_id": target.finding, "vuln_id": "vm-only", "asset_id": "a1", "task_id": target.taskID})
 	seedRow(t, store, "webapi_asset_vuln_members", map[string]any{"finding_id": target.finding2, "vuln_id": "va-auto", "asset_id": "a1", "task_id": target.taskID})
 	seedRow(t, store, "webapi_asset_vuln_members", map[string]any{"finding_id": other.finding, "vuln_id": "vm-mixed", "asset_id": "a1", "task_id": other.taskID})
+	// 0010 起成员的 finding_id 须引用同租户已存在的候选（WT005）：先补一条本任务的候选。
+	seedRow(t, store, "webapi_findings", map[string]any{"id": other.finding2 + "-x", "task_id": target.taskID})
 	seedRow(t, store, "webapi_asset_vuln_members", map[string]any{"finding_id": other.finding2 + "-x", "vuln_id": "vm-mixed", "asset_id": "a1", "task_id": target.taskID})
 	otherBefore := map[string]int64{}
 	for _, table := range []string{"webapi_requests", "webapi_findings", "webapi_verifications", "webapi_reports", "webapi_retests", "webapi_task_subsessions", "webapi_board_facts", "webapi_asset_tasks"} {
@@ -219,7 +221,8 @@ func TestTaskDeleteRemovesTaskDataAndKeepsHistory(t *testing.T) {
 	if err := json.Unmarshal([]byte(raw), &result); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]int64{"requests": 1, "findings": 2, "verifications": 1, "reports": 1, "retests": 1, "egress_flows": 1, "board_endpoints": 1,
+	// findings 3：两条 seedDeleteTask 候选 + 上面为人工混合成员补的一条（WT005）。
+	want := map[string]int64{"requests": 1, "findings": 3, "verifications": 1, "reports": 1, "retests": 1, "egress_flows": 1, "board_endpoints": 1,
 		"board_facts": 1, "board_oracles": 1, "authz_compares": 1, "subsessions": 1, "sessions": 5}
 	if result.TaskID != target.taskID || fmt.Sprint(result.Deleted) != fmt.Sprint(want) || result.OrphanVulnsRemoved != 1 || len(body) != 3 {
 		t.Fatalf("result = %s", raw)
@@ -310,7 +313,7 @@ func TestTaskDeleteRemovesTaskDataAndKeepsHistory(t *testing.T) {
 	_ = json.Unmarshal([]byte(entry.DetailJSON), &detail)
 	if entry.Actor != auditActorUser || entry.TargetKind != "task" || entry.TargetID != target.taskID || entry.TaskID != "" || entry.AssetID != "" ||
 		entry.Summary != "删除任务：删除测试 del-task" || detail["task_id"] != target.taskID || detail["title"] != "删除测试 del-task" ||
-		detail["sessions"] != float64(5) || detail["requests"] != float64(1) || detail["findings"] != float64(2) || detail["orphan_vulns_removed"] != float64(1) {
+		detail["sessions"] != float64(5) || detail["requests"] != float64(1) || detail["findings"] != float64(3) || detail["orphan_vulns_removed"] != float64(1) {
 		t.Fatalf("audit = %+v detail=%v", entry, detail)
 	}
 

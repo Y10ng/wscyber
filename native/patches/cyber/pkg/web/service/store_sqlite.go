@@ -11,7 +11,11 @@
 //   - 不建表、不迁移，只校验迁移已应用且声明的表/列存在（store_schema.go）；
 //   - 每个读写方法在自己的事务里先 set_config 身份（store_pg_identity.go）；
 //   - instr → strpos；文本排序显式 COLLATE "C"（按字节比较）；
-//   - 事件游标与制品游标写入额外持事务级 advisory lock（见各处注释）。
+//   - 事件游标与制品游标写入额外持事务级 advisory lock（见各处注释）；
+//   - 连接池会话默认 app.role=system（P5a，native/TENANCY.md §3.5）：上游少数
+//     不经事务的裸查询（events.go 直接用 s.store.orm 取 MAX(cursor)）在强制 RLS
+//     下按 system("") 跨租户可见；事务内 set_config(…, true) 覆盖它，事务结束
+//     回到会话默认值。
 
 package service
 
@@ -48,6 +52,8 @@ const (
 	storeConnMaxLifetime = 30 * time.Minute
 	storeConnMaxIdleTime = 5 * time.Minute
 	storeOpenTimeout     = 15 * time.Second
+	// storeDefaultRoleParam 是连接池会话级默认身份角色（见文件头）。
+	storeDefaultRoleParam = "app.role"
 )
 
 // SQLiteStore is the Hub's native session/event/artifact store. Despite the
@@ -77,6 +83,8 @@ func NewSQLiteStore(dsn string, modules ...SchemaModule) (*SQLiteStore, error) {
 	cfg.RuntimeParams["application_name"] = storeApplicationName
 	cfg.RuntimeParams["timezone"] = "UTC"
 	cfg.RuntimeParams["lock_timeout"] = "10s"
+	// 自定义 GUC 作为启动参数下发（PG 接受带点的占位参数），覆盖连接串里的同名设置。
+	cfg.RuntimeParams[storeDefaultRoleParam] = identityRoleSystem
 	db := stdlib.OpenDB(*cfg)
 	db.SetMaxOpenConns(storeMaxOpenConns)
 	db.SetMaxIdleConns(storeMaxIdleConns)

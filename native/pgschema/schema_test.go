@@ -27,8 +27,9 @@ var tenantWhitelist = []string{"tenants", "user_sessions", "wscyber_migrations",
 // 基线新增的非模型表。
 var extraTables = []string{"tenants", "users", "user_sessions", "webapi_counters", "wscyber_migrations", "wscyber_migration_locks"}
 
-// tenant_id 允许为空的表：users（管理员不属租户）、审计（全局配置事件，§4.6）。
-var nullableTenant = []string{"users", "webapi_audit_events"}
+// tenant_id 允许为空的表：users（管理员不属租户）、审计（全局配置事件，§4.6）；
+// 0010 起请求账本与两张无法归属会话的用量表可为平台级（TENANCY §2.3 第 3 步）。
+var nullableTenant = []string{"users", "webapi_audit_events", "aop_request_ledger", "webapi_eval_usage", "webapi_compact_usage"}
 
 type columnInfo struct {
 	dataType string
@@ -256,13 +257,28 @@ func TestBaselineTenantMachinery(t *testing.T) {
 		}
 	}
 
-	// RLS：策略已建、但 P5 前不启用。
-	var enabled []string
-	if err := db.NewRaw(`SELECT COALESCE(array_agg(relname::text), '{}') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind = 'r' AND (relrowsecurity OR relforcerowsecurity)`).Scan(ctx, pgdialect.Array(&enabled)); err != nil {
+	// RLS（0010 起）：除迁移表外每张表都 ENABLE + FORCE。表清单直接取 pg_class，新加的表忘了启用会在这里暴露。
+	var notForced []string
+	if err := db.NewRaw(`
+SELECT COALESCE(array_agg(relname::text ORDER BY relname), '{}') FROM pg_class
+WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
+  AND relname NOT IN ('wscyber_migrations', 'wscyber_migration_locks')
+  AND NOT (relrowsecurity AND relforcerowsecurity)`).Scan(ctx, pgdialect.Array(&notForced)); err != nil {
 		t.Fatal(err)
 	}
-	if len(enabled) != 0 {
-		t.Errorf("P1 不应启用 RLS: %v", enabled)
+	if len(notForced) != 0 {
+		t.Errorf("这些表未 ENABLE+FORCE ROW LEVEL SECURITY: %v", notForced)
+	}
+	var forced int
+	if err := db.NewRaw(`SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity`).Scan(ctx, &forced); err != nil || forced != 70 {
+		t.Errorf("强制 RLS 的表 %d 张（期望 66 张业务表 + 4 张身份表）: %v", forced, err)
+	}
+	var migrationRLS []string
+	if err := db.NewRaw(`SELECT COALESCE(array_agg(relname::text), '{}') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname IN ('wscyber_migrations', 'wscyber_migration_locks') AND (relrowsecurity OR relforcerowsecurity)`).Scan(ctx, pgdialect.Array(&migrationRLS)); err != nil {
+		t.Fatal(err)
+	}
+	if len(migrationRLS) != 0 {
+		t.Errorf("迁移表不应启用 RLS: %v", migrationRLS)
 	}
 	var unpolicied []string
 	if err := db.NewRaw(`

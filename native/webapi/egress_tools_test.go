@@ -143,7 +143,7 @@ func (f *toolsFixture) waitRows(t *testing.T, taskID string, cond func([]egressF
 	deadline := time.Now().Add(8 * time.Second)
 	for {
 		var rows []egressFlowModel
-		if err := f.capability.store.orm.NewSelect().Model(&rows).Where("task_id = ?", taskID).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
+		if err := f.capability.store.sysORM(t).NewSelect().Model(&rows).Where("task_id = ?", taskID).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if cond(rows) {

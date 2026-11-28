@@ -11,7 +11,10 @@ import (
 	toolpb "github.com/chainreactors/cyber/aop/tool"
 	types "github.com/chainreactors/cyber/core/types"
 	service "github.com/chainreactors/cyber/pkg/web/service"
+	"github.com/jackc/pgx/v5"
+	"github.com/jackc/pgx/v5/stdlib"
 	"github.com/uptrace/bun"
+	"github.com/uptrace/bun/dialect/pgdialect"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
@@ -20,20 +23,37 @@ import (
 
 type fixture struct {
 	store *service.SQLiteStore
-	raw   *bun.DB // 测试自己的连接池，用于直接核对行（不经存储层身份）
+	raw   *bun.DB // 测试自己的连接池，用于直接核对行：会话默认 system("")（0010 起强制 RLS，跨租户可见）
 	db    testdb.Database
 }
 
 func newFixture(t *testing.T, modules ...service.SchemaModule) fixture {
 	t.Helper()
 	db := testdb.New(t)
-	raw := db.Open(t, "storetest")
+	raw := openSystemPool(t, db)
 	store, err := service.NewSQLiteStore(db.DSN(), modules...)
 	if err != nil {
 		t.Fatalf("NewSQLiteStore: %v", err)
 	}
 	t.Cleanup(func() { _ = store.Close() })
 	return fixture{store: store, raw: raw, db: db}
+}
+
+// openSystemPool 打开会话默认 app.role=system、不设租户的连接池（即 system("")）。
+func openSystemPool(t *testing.T, db testdb.Database) *bun.DB {
+	t.Helper()
+	cfg, err := pgx.ParseConfig(db.DSN())
+	if err != nil {
+		t.Fatal(err)
+	}
+	if cfg.RuntimeParams == nil {
+		cfg.RuntimeParams = map[string]string{}
+	}
+	cfg.RuntimeParams["application_name"] = "storetest"
+	cfg.RuntimeParams["app.role"] = "system"
+	raw := bun.NewDB(stdlib.OpenDB(*cfg), pgdialect.New())
+	t.Cleanup(func() { _ = raw.Close() })
+	return raw
 }
 
 // storeORM 取存储内部连接池（未导出字段 orm），只用于检查连接上的会话设置

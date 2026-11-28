@@ -586,7 +586,7 @@ func TestRuleTestEndpointMatchesRealDecision(t *testing.T) {
 	}
 	// 试一试不写记录。
 	var count int
-	if err := f.capability.store.orm.NewRaw(`SELECT count(*) FROM webapi_gate_decisions WHERE call_id = ''`).Scan(t.Context(), &count); err != nil || count != 0 {
+	if err := f.capability.store.sysORM(t).NewRaw(`SELECT count(*) FROM webapi_gate_decisions WHERE call_id = ''`).Scan(t.Context(), &count); err != nil || count != 0 {
 		t.Fatalf("test wrote records: %d %v", count, err)
 	}
 }
@@ -605,7 +605,7 @@ func enableBuiltins(t *testing.T, c *Capability, ids ...string) {
 	for _, id := range ids {
 		if err := c.store.write(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
 			_, err := tx.NewInsert().Model(&approvalBuiltinStateModel{RuleID: id, Enabled: true, UpdatedAt: notifyTime(time.Now())}).
-				On("CONFLICT (rule_id) DO UPDATE").Set("enabled = EXCLUDED.enabled").Exec(ctx)
+				On("CONFLICT (tenant_id, rule_id) DO UPDATE").Set("enabled = EXCLUDED.enabled").Exec(ctx)
 			return err
 		}); err != nil {
 			t.Fatal(err)
@@ -626,7 +626,7 @@ func insertRule(t *testing.T, c *Capability, row approvalRuleModel) {
 func gateRowsOf(t *testing.T, c *Capability) []gateDecisionModel {
 	t.Helper()
 	var rows []gateDecisionModel
-	if err := c.store.orm.NewSelect().Model(&rows).OrderExpr("created_at ASC, id ASC").Scan(t.Context()); err != nil {
+	if err := c.store.sysORM(t).NewSelect().Model(&rows).OrderExpr("created_at ASC, id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return rows
@@ -766,7 +766,7 @@ func TestApprovalResolveWithNote(t *testing.T) {
 	if status, _, _ := f.do("GET", "/api/webapi/approvals/"+row.ID+"/rule-draft?action=judge", ""); status != 400 {
 		t.Fatal("bad draft action")
 	}
-	if _, err := c.store.orm.NewUpdate().Table("webapi_approvals").Set("summary = ?", approvalUnscrubbed).Where("id = ?", row.ID).Exec(t.Context()); err != nil {
+	if _, err := c.store.sysORM(t).NewUpdate().Table("webapi_approvals").Set("summary = ?", approvalUnscrubbed).Where("id = ?", row.ID).Exec(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	if status, _, _ := f.do("GET", "/api/webapi/approvals/"+row.ID+"/rule-draft", ""); status != 422 {

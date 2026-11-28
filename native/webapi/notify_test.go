@@ -166,7 +166,7 @@ func (f *notifyFixture) verify(taskID, findingID, revisionID, verdict string, fl
 func (f *notifyFixture) notifications() []notificationModel {
 	f.t.Helper()
 	var items []notificationModel
-	if err := f.capability.store.orm.NewSelect().Model(&items).OrderExpr("created_at ASC, id ASC").Scan(f.t.Context()); err != nil {
+	if err := f.capability.store.sysORM(f.t).NewSelect().Model(&items).OrderExpr("created_at ASC, id ASC").Scan(f.t.Context()); err != nil {
 		f.t.Fatal(err)
 	}
 	return items
@@ -532,7 +532,7 @@ func TestNotifyDeliveryMarkdownAndImage(t *testing.T) {
 		t.Fatalf("scrubFlow body = %s", scrubbed.Request.Body)
 	}
 	var evidence requestModel
-	_ = f.capability.store.orm.NewSelect().Model(&evidence).Where("session_id = ?", v.SessionID).Scan(t.Context())
+	_ = f.capability.store.sysORM(t).NewSelect().Model(&evidence).Where("session_id = ?", v.SessionID).Scan(t.Context())
 	expected, err := renderEvidenceImage(scrubbed, requestEvidenceImageMeta(evidence), evidenceImageOptions{})
 	if err != nil || !bytes.Equal(expected, decoded) {
 		t.Fatalf("image differs from masked render (err %v)", err)
@@ -648,7 +648,7 @@ func TestNotifyRetryFailedAndThrottle(t *testing.T) {
 	}
 
 	// 图片发送失败也计次；网络错误不外露 webhook 地址。
-	_, _ = f.capability.store.orm.NewUpdate().Model((*notificationModel)(nil)).Set("status = ?", NotifyQueued).Set("attempts = 0").Set("next_attempt_at = ?", notifyTime(f.now)).Where("id = ?", first).Exec(t.Context())
+	_, _ = f.capability.store.sysORM(t).NewUpdate().Model((*notificationModel)(nil)).Set("status = ?", NotifyQueued).Set("attempts = 0").Set("next_attempt_at = ?", notifyTime(f.now)).Where("id = ?", first).Exec(t.Context())
 	f.wecom.respond(0, 40008)
 	f.deliver()
 	if item = f.notificationByID(first); item.Attempts != 1 || !strings.HasPrefix(item.LastError, "图片：errcode 40008") {
@@ -707,7 +707,7 @@ func TestNotifyRateLimitAndImageSize(t *testing.T) {
 
 	// 图片超限：降到 30 行重渲；仍超则不发图、markdown 末尾注明。
 	var evidence requestModel
-	_ = f.capability.store.orm.NewSelect().Model(&evidence).Where("session_id = ?", v.SessionID).Scan(t.Context())
+	_ = f.capability.store.sysORM(t).NewSelect().Model(&evidence).Where("session_id = ?", v.SessionID).Scan(t.Context())
 	full, _ := renderEvidenceImage(flow, requestEvidenceImageMeta(evidence), evidenceImageOptions{})
 	short, _ := renderEvidenceImage(flow, requestEvidenceImageMeta(evidence), evidenceImageOptions{MaxLines: 30})
 	if len(short) >= len(full) {

@@ -178,7 +178,7 @@ func (c *egressCall) get(t *testing.T, rawURL string) (int, string) {
 func (f *egressFixture) rows(t *testing.T, where string, args ...any) []egressFlowModel {
 	t.Helper()
 	var models []egressFlowModel
-	if err := f.capability.store.orm.NewSelect().Model(&models).Where(where, args...).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&models).Where(where, args...).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return models

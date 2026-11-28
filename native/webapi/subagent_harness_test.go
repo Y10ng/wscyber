@@ -192,7 +192,7 @@ func oracleExplorerThroughNativeHarness(t *testing.T, mode string) {
 			t.Fatalf("model calls: child=%d parent(after delegation)=%d", childCalls, parentCalls)
 		}
 		var subs []taskSubsessionModel
-		if err := f.cap.store.orm.NewSelect().Model(&subs).Scan(t.Context()); err != nil || len(subs) != 1 {
+		if err := f.cap.store.sysORM(t).NewSelect().Model(&subs).Scan(t.Context()); err != nil || len(subs) != 1 {
 			t.Fatalf("subsessions=%+v err=%v", subs, err)
 		}
 		sub := subs[0]
@@ -244,7 +244,7 @@ func oracleExplorerThroughNativeHarness(t *testing.T, mode string) {
 		}
 	}
 	var subs []taskSubsessionModel
-	if err := f.cap.store.orm.NewSelect().Model(&subs).Scan(t.Context()); err != nil || len(subs) != 1 {
+	if err := f.cap.store.sysORM(t).NewSelect().Model(&subs).Scan(t.Context()); err != nil || len(subs) != 1 {
 		t.Fatalf("subsessions = %+v %v", subs, err)
 	}
 	sub := subs[0]

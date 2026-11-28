@@ -18,7 +18,7 @@ import (
 func auditRows(t *testing.T, capability *Capability) []auditEventModel {
 	t.Helper()
 	var rows []auditEventModel
-	if err := capability.store.orm.NewSelect().Model(&rows).OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
+	if err := capability.store.sysORM(t).NewSelect().Model(&rows).OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return rows

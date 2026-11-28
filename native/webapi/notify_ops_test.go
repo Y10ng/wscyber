@@ -20,7 +20,7 @@ func opsNotifications(t *testing.T, c *Capability, kind string) []notificationMo
 	t.Helper()
 	c.retryOpsRegistrations(t.Context()) // fixture 不启动后台投递，显式推进登记队列。
 	var items []notificationModel
-	if err := c.store.orm.NewSelect().Model(&items).Where("kind = ?", kind).OrderExpr("created_at ASC, id ASC").Scan(t.Context()); err != nil {
+	if err := c.store.sysORM(t).NewSelect().Model(&items).Where("kind = ?", kind).OrderExpr("created_at ASC, id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return items
@@ -82,7 +82,7 @@ func TestNotifyOpsSettingsAPI(t *testing.T) {
 	}
 	// 审计 notify.settings 带三项开关变化。
 	var audits []auditEventModel
-	if err := f.capability.store.orm.NewSelect().Model(&audits).Where("action = ?", "notify.settings").OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&audits).Where("action = ?", "notify.settings").OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	last := audits[len(audits)-1]
@@ -117,7 +117,7 @@ func opsByKey(t *testing.T, c *Capability, key string) notificationModel {
 	t.Helper()
 	c.retryOpsRegistrations(t.Context())
 	var item notificationModel
-	if err := c.store.orm.NewSelect().Model(&item).Where("dedupe_key = ?", key).Limit(1).Scan(t.Context()); err != nil {
+	if err := c.store.sysORM(t).NewSelect().Model(&item).Where("dedupe_key = ?", key).Limit(1).Scan(t.Context()); err != nil {
 		t.Fatalf("notification %s: %v", key, err)
 	}
 	return item
@@ -507,7 +507,7 @@ func TestNotifyOpsRetryDismiss(t *testing.T) {
 		t.Fatalf("retried = %+v", got)
 	}
 	var audits []auditEventModel
-	if err := f.capability.store.orm.NewSelect().Model(&audits).Where("target_id = ?", item.ID).OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&audits).Where("target_id = ?", item.ID).OrderExpr("at ASC, id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	actions := []string{}

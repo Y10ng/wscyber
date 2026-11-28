@@ -68,7 +68,7 @@ func TestWebAPITaskPolicyPutGetDefaults(t *testing.T) {
 		t.Fatalf("session lookup lacks policy: %s", recorder.Body.String())
 	}
 	var events []taskPolicyEventModel
-	if err := capability.store.orm.NewSelect().Model(&events).Where("task_id = ?", task.ID).Order("created_at ASC").Scan(t.Context()); err != nil || len(events) != 2 || events[0].Approval != "all" || events[1].Approval != "off" {
+	if err := capability.store.sysORM(t).NewSelect().Model(&events).Where("task_id = ?", task.ID).Order("created_at ASC").Scan(t.Context()); err != nil || len(events) != 2 || events[0].Approval != "all" || events[1].Approval != "off" {
 		t.Fatalf("policy events = %+v %v", events, err)
 	}
 	// 映射不到任务的会话按默认值。

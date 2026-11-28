@@ -139,7 +139,7 @@ func TestWebAPIAssetCredentialsWriteOnly(t *testing.T) {
 	}
 	cipherOf := func() string {
 		var model assetCredentialModel
-		if err := f.capability.store.orm.NewSelect().Model(&model).Where("id = ?", "c1").Scan(t.Context()); err != nil {
+		if err := f.capability.store.sysORM(t).NewSelect().Model(&model).Where("id = ?", "c1").Scan(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		return model.SecretCipher
@@ -400,7 +400,7 @@ func TestWebAPIAssetLaunchTask(t *testing.T) {
 	}
 	// 任务库行不含 secret。
 	var stored taskModel
-	if err := f.capability.store.orm.NewSelect().Model(&stored).Where("id = ?", "t1").Scan(t.Context()); err != nil || strings.Contains(stored.KnownInfo+stored.Objective, assetTestSecret) {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&stored).Where("id = ?", "t1").Scan(t.Context()); err != nil || strings.Contains(stored.KnownInfo+stored.Objective, assetTestSecret) {
 		t.Fatalf("task row = %+v %v", stored, err)
 	}
 	// 任务 GET 带 asset 与资产默认策略。

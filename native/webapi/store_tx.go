@@ -21,7 +21,7 @@ import (
 // 事务有效，连接归还池后不残留。ctx 无身份时与上游 overlay 存储一致，视为
 // system + 默认租户 "default"（P5 收紧）。
 //
-// 并发语义：业务代码（claim 的同指纹未决检查、MAX(number)+1 取号等）
+// 并发语义：业务代码（claim 的同指纹未决检查等；漏洞编号 P5a 起改用 webapi_counters 行锁）
 // 以所有 webapi 写事务全局串行为正确性前提。PG READ COMMITTED 下并发事务互不阻塞，
 // 所以 write 默认先取全局事务级 advisory lock webapiWriteLock，精确复现单写者
 // 串行；取锁后的每条语句都看得到之前所有已提交写事务。读不加锁，走 READ ONLY

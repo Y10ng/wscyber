@@ -666,7 +666,7 @@ func (s *taskStore) setDefaultProxy(ctx context.Context, proxyID string) (string
 			}
 		}
 		model := &egressSettingsModel{ID: egressSettingsID, DefaultProxyID: proxyID, UpdatedAt: nowRFC3339()}
-		_, err = tx.NewInsert().Model(model).On("CONFLICT (id) DO UPDATE").Set("default_proxy_id = EXCLUDED.default_proxy_id, updated_at = EXCLUDED.updated_at").Exec(ctx)
+		_, err = tx.NewInsert().Model(model).On("CONFLICT (tenant_id, id) DO UPDATE").Set("default_proxy_id = EXCLUDED.default_proxy_id, updated_at = EXCLUDED.updated_at").Exec(ctx)
 		return err
 	})
 	return previous, err

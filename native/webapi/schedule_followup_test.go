@@ -106,7 +106,7 @@ func (f *scheduleFixture) followups(runID string) []scheduleFollowupModel {
 
 func (f *scheduleFixture) marker(runID string) *scheduleRunFollowupModel {
 	f.t.Helper()
-	marker, err := findOptional[scheduleRunFollowupModel](f.t.Context(), f.capability.store.orm, "run_id = ?", runID)
+	marker, err := findOptional[scheduleRunFollowupModel](f.t.Context(), f.capability.store.sysORM(f.t), "run_id = ?", runID)
 	if err != nil {
 		f.t.Fatal(err)
 	}

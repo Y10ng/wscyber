@@ -428,7 +428,7 @@ type aopToolResult struct {
 func (f *proxyFixture) evidenceRow(t *testing.T, id string) requestModel {
 	t.Helper()
 	var model requestModel
-	if err := f.capability.store.orm.NewSelect().Model(&model).Where("id = ?", id).Scan(t.Context()); err != nil {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&model).Where("id = ?", id).Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return model
@@ -1050,7 +1050,7 @@ func waitEgressFlows(t *testing.T, store *taskStore, taskID string, want int) []
 	deadline := time.Now().Add(5 * time.Second)
 	for {
 		var rows []egressFlowModel
-		if err := store.orm.NewSelect().Model(&rows).Where("task_id = ?", taskID).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
+		if err := store.sysORM(t).NewSelect().Model(&rows).Where("task_id = ?", taskID).Order("created_at ASC", "id ASC").Scan(t.Context()); err != nil {
 			t.Fatal(err)
 		}
 		if len(rows) >= want || time.Now().After(deadline) {

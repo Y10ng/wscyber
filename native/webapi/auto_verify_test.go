@@ -36,7 +36,7 @@ func (f *autoVerifyFixture) saveTask(id string) *Task {
 func (f *autoVerifyFixture) runs(taskID string) []autoVerifyRunModel {
 	f.t.Helper()
 	out := []autoVerifyRunModel{}
-	if err := f.capability.store.orm.NewSelect().Model(&out).Where("task_id = ?", taskID).
+	if err := f.capability.store.sysORM(f.t).NewSelect().Model(&out).Where("task_id = ?", taskID).
 		OrderExpr("started_at ASC, id ASC").Scan(f.t.Context()); err != nil {
 		f.t.Fatal(err)
 	}

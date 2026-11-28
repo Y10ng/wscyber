@@ -122,7 +122,7 @@ func customOpenAI(stub *judgeStub, extra string) string {
 func saveJudgeRow(t *testing.T, c *Capability, row judgeSettingsModel) {
 	t.Helper()
 	if err := c.store.write(t.Context(), nil, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewInsert().Model(&row).On("CONFLICT (id) DO UPDATE").Set("enabled = EXCLUDED.enabled, source = EXCLUDED.source, provider = EXCLUDED.provider, " +
+		_, err := tx.NewInsert().Model(&row).On("CONFLICT (tenant_id, id) DO UPDATE").Set("enabled = EXCLUDED.enabled, source = EXCLUDED.source, provider = EXCLUDED.provider, " +
 			"base_url = EXCLUDED.base_url, model = EXCLUDED.model, api_key_cipher = EXCLUDED.api_key_cipher, timeout_seconds = EXCLUDED.timeout_seconds, " +
 			"strictness = EXCLUDED.strictness, on_error = EXCLUDED.on_error").Exec(ctx)
 		return err
@@ -231,7 +231,7 @@ func TestJudgeSettingsAPI(t *testing.T) {
 		t.Fatalf("custom jev = %v", view)
 	}
 	var row judgeSettingsModel
-	if err := c.store.orm.NewSelect().Model(&row).Where("id = ?", judgeSettingsID).Scan(t.Context()); err != nil || row.APIKeyCipher == "" || strings.Contains(row.APIKeyCipher, secret) {
+	if err := c.store.sysORM(t).NewSelect().Model(&row).Where("id = ?", judgeSettingsID).Scan(t.Context()); err != nil || row.APIKeyCipher == "" || strings.Contains(row.APIKeyCipher, secret) {
 		t.Fatalf("cipher row = %+v %v", row, err)
 	}
 	if key, err := c.judgeAPIKey(row); err != nil || key != secret {

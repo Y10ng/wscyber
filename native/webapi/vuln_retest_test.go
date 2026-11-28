@@ -22,7 +22,7 @@ func (f *notifyFixture) addRevision(taskID, findingID, title string) string {
 	f.t.Helper()
 	ctx := f.t.Context()
 	var finding findingModel
-	if err := f.capability.store.orm.NewSelect().Model(&finding).Where("id = ?", findingID).Scan(ctx); err != nil {
+	if err := f.capability.store.sysORM(f.t).NewSelect().Model(&finding).Where("id = ?", findingID).Scan(ctx); err != nil {
 		f.t.Fatal(err)
 	}
 	content := notifyContent()

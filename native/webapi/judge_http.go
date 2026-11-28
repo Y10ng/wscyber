@@ -219,7 +219,7 @@ func (c *Capability) handleJudgePut(w http.ResponseWriter, r *http.Request) {
 	}
 	next.UpdatedAt = notifyTime(time.Now())
 	if err := c.store.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
-		_, err := tx.NewInsert().Model(&next).On("CONFLICT (id) DO UPDATE").
+		_, err := tx.NewInsert().Model(&next).On("CONFLICT (tenant_id, id) DO UPDATE").
 			Set("enabled = EXCLUDED.enabled, source = EXCLUDED.source, provider = EXCLUDED.provider, base_url = EXCLUDED.base_url, model = EXCLUDED.model, " +
 				"api_key_cipher = EXCLUDED.api_key_cipher, timeout_seconds = EXCLUDED.timeout_seconds, strictness = EXCLUDED.strictness, on_error = EXCLUDED.on_error, updated_at = EXCLUDED.updated_at").
 			Exec(ctx)

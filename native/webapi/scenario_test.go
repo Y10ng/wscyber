@@ -39,7 +39,7 @@ func scenarioOf(t *testing.T, value map[string]any) map[string]any {
 func scenarioAudits(t *testing.T, c *Capability, action, taskID string) []auditEventModel {
 	t.Helper()
 	var events []auditEventModel
-	if err := c.store.orm.NewSelect().Model(&events).Where("action = ? AND task_id = ?", action, taskID).Order("at ASC", "id ASC").Scan(t.Context()); err != nil {
+	if err := c.store.sysORM(t).NewSelect().Model(&events).Where("action = ? AND task_id = ?", action, taskID).Order("at ASC", "id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	return events
@@ -59,7 +59,7 @@ func TestScenarioTaskDefaultsPutValidationAndAudit(t *testing.T) {
 	if events := scenarioAudits(t, f.capability, "task.create", "t1"); len(events) != 1 || auditDetail(t, events[0])["scenario"] != ScenarioWebAPIPentest {
 		t.Fatalf("task.create audit = %+v", events)
 	}
-	if n, err := f.capability.store.orm.NewSelect().Model((*taskScenarioModel)(nil)).Where("task_id = ?", "t1").Count(t.Context()); err != nil || n != 0 {
+	if n, err := f.capability.store.sysORM(t).NewSelect().Model((*taskScenarioModel)(nil)).Where("task_id = ?", "t1").Count(t.Context()); err != nil || n != 0 {
 		t.Fatalf("default task stored a scenario row: %d %v", n, err)
 	}
 
@@ -213,7 +213,7 @@ func TestScenarioAssetDefaultsCopiedToTasks(t *testing.T) {
 		t.Fatalf("asset save without scenario reset it: %d %s", status, raw)
 	}
 	var assetEvents []auditEventModel
-	if err := f.capability.store.orm.NewSelect().Model(&assetEvents).Where("asset_id = ? AND action LIKE 'asset.%'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil || len(assetEvents) != 2 {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&assetEvents).Where("asset_id = ? AND action LIKE 'asset.%'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil || len(assetEvents) != 2 {
 		t.Fatalf("asset audits = %+v %v", assetEvents, err)
 	}
 	if detail := auditDetail(t, assetEvents[1]); strings.Contains(mustJSON(t, detail["changed"]), "scenario") {
@@ -245,7 +245,7 @@ func TestScenarioAssetDefaultsCopiedToTasks(t *testing.T) {
 	if status, _, raw = f.do("PUT", "/api/webapi/assets/a1", strings.TrimSuffix(assetBody, "}")+`,"scenario":"webapi_pentest","done_criteria":""}`); status != 200 {
 		t.Fatalf("asset scenario change = %d %s", status, raw)
 	}
-	if err := f.capability.store.orm.NewSelect().Model(&assetEvents).Where("asset_id = ? AND action = 'asset.update'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil {
+	if err := f.capability.store.sysORM(t).NewSelect().Model(&assetEvents).Where("asset_id = ? AND action = 'asset.update'", "a1").Order("at ASC", "id ASC").Scan(t.Context()); err != nil {
 		t.Fatal(err)
 	}
 	last := auditDetail(t, assetEvents[len(assetEvents)-1])

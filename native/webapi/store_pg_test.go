@@ -102,6 +102,10 @@ func TestTaskStoreWritesWaitForGlobalWriteLock(t *testing.T) {
 	for _, kind := range []string{NotifyKindNew, NotifyKindManual} {
 		t.Run(kind, func(t *testing.T) {
 			store, hub := openPGTestStore(t)
+			// 0010 起通知随任务继承租户：先建任务（锁外）。
+			if _, err := store.Save(t.Context(), "synthetic-task", "k", "o", []string{"http://127.0.0.1:1"}); err != nil {
+				t.Fatal(err)
+			}
 			release := holdWebAPIWriteLock(t, hub)
 			readCtx, cancel := context.WithTimeout(t.Context(), time.Second)
 			_, err := store.notification(readCtx, "synthetic-missing")
