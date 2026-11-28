@@ -21,6 +21,7 @@ import (
 
 	"github.com/chainreactors/cyber/core/extension"
 	webpkg "github.com/chainreactors/cyber/pkg/web"
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
 	"github.com/chainreactors/cyber/tools/headless"
 
 	"wscyber/native/internal/buildinfo"
@@ -177,6 +178,23 @@ func embeddedManifestSHA(fsys fs.FS) string {
 }
 
 // versionExtension 注册 GET /api/wscyber/version；位于 /api/ 下，由原生 Auth 中间件鉴权。
+// authenticatorExtension 在扩展加载阶段（host 开始服务前）把认证器装入原生 Auth
+// （overlay auth_hook.go，native/TENANCY.md §3.2）：身份解析、租户头核对都在本项目代码里。
+func authenticatorExtension(authenticator webservice.RequestAuthenticator) extension.Extension {
+	return extension.Func{LoadFunc: func(scope *extension.Scope) error {
+		auth, err := extension.Use[webpkg.Auth](scope)
+		if err != nil {
+			return err
+		}
+		native, ok := auth.(*webservice.Auth)
+		if !ok {
+			return fmt.Errorf("原生 Auth 不是 overlay 版本（%T），无法装入认证器", auth)
+		}
+		native.SetRequestAuthenticator(authenticator)
+		return nil
+	}}
+}
+
 func versionExtension(info buildinfo.Info) extension.Extension {
 	handler := http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) {
 		w.Header().Set("Content-Type", "application/json")

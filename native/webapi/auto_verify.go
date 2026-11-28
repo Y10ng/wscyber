@@ -403,7 +403,8 @@ func (c *Capability) kickAutoVerify() {
 
 func (c *Capability) startAutoVerify() {
 	c.autoVerify.once.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		// P5b 过渡：候选自动验证仍只处理默认租户（P5c 改为跨租户扫描 + 按任务租户处理）。
+		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
 		c.autoVerify.cancel, c.autoVerify.done = cancel, make(chan struct{})
 		interval := c.autoVerify.interval
 		if interval <= 0 {

@@ -16,6 +16,9 @@
 //     不经事务的裸查询（events.go 直接用 s.store.orm 取 MAX(cursor)）在强制 RLS
 //     下按 system("") 跨租户可见；事务内 set_config(…, true) 覆盖它，事务结束
 //     回到会话默认值。
+//   - P5b（TENANCY §3.5）：无身份＝system("")；CreateSession 身份无租户返回
+//     ErrTenantRequired；节点制品（archiveArtifactEvents，上游以 Background 调用）按
+//     事件 session_id 查会话租户、分组在 system(t) 下插入，会话不存在的制品丢弃并记日志。
 
 package service
 
@@ -26,6 +29,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"log/slog"
 	"strconv"
 	"strings"
 	"time"
@@ -235,6 +239,11 @@ func (s *SQLiteStore) CreateSession(ctx context.Context, session *types.SessionR
 	model, err := sessionToModel(session)
 	if err != nil {
 		return err
+	}
+	if identity, err := storeIdentity(ctx); err != nil {
+		return err
+	} else if identity.TenantID == "" {
+		return ErrTenantRequired
 	}
 	return s.write(ctx, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewInsert().Model(model).Exec(ctx)
@@ -728,9 +737,60 @@ func (s *SQLiteStore) archiveArtifactEvents(ctx context.Context, appended []*aop
 	if err != nil {
 		return err
 	}
-	return s.write(ctx, func(ctx context.Context, tx bun.Tx) error {
-		return insertArtifactModels(ctx, tx, models)
+	// 调用方带了租户（显式身份）时照用；否则按事件所属会话的租户分组写（TENANCY §3.5）。
+	if identity, err := storeIdentity(ctx); err != nil {
+		return err
+	} else if identity.TenantID != "" {
+		return s.write(ctx, func(ctx context.Context, tx bun.Tx) error {
+			return insertArtifactModels(ctx, tx, models)
+		})
+	}
+	groups := map[string][]*rawArtifactModel{}
+	var order []string
+	tenants := map[string]string{}
+	for index, event := range appended {
+		sessionID := strings.TrimSpace(event.GetSessionId())
+		tenant, seen := tenants[sessionID]
+		if !seen {
+			tenant, err = s.sessionTenant(ctx, sessionID)
+			if err != nil {
+				return err
+			}
+			tenants[sessionID] = tenant
+		}
+		if tenant == "" {
+			slog.Warn("discard artifact event without a visible session", "event_id", event.GetId(), "session_id", sessionID)
+			continue
+		}
+		if _, ok := groups[tenant]; !ok {
+			order = append(order, tenant)
+		}
+		groups[tenant] = append(groups[tenant], models[index])
+	}
+	for _, tenant := range order {
+		batch := groups[tenant]
+		if err := s.write(WithSystem(ctx, tenant), func(ctx context.Context, tx bun.Tx) error {
+			return insertArtifactModels(ctx, tx, batch)
+		}); err != nil {
+			return err
+		}
+	}
+	return nil
+}
+
+// sessionTenant 在 system("") 下查会话所属租户；会话不存在返回 ""。
+func (s *SQLiteStore) sessionTenant(ctx context.Context, sessionID string) (string, error) {
+	if sessionID == "" {
+		return "", nil
+	}
+	var tenant string
+	err := s.read(WithSystem(ctx, ""), func(ctx context.Context, tx bun.Tx) error {
+		return tx.NewSelect().Table("chat_sessions").Column("tenant_id").Where("id = ?", sessionID).Limit(1).Scan(ctx, &tenant)
 	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return tenant, err
 }
 
 func artifactEventModels(appended []*aop.Event) ([]*rawArtifactModel, error) {

@@ -108,6 +108,9 @@ func (s *taskStore) claimPinnedRevision(ctx context.Context, want pinnedSource, 
 			return err
 		}
 		saved, err := load(ctx, tx)
+		if errors.Is(err, sql.ErrNoRows) && !inserted {
+			return errIDTaken // 插不进又读不到：ID 被他租户占用（TENANCY §2.4）
+		}
 		if err != nil {
 			return err
 		}

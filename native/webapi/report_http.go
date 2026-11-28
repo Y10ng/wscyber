@@ -84,6 +84,9 @@ func (c *Capability) handleReportPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	saved, isNew, conflict, err := c.store.saveReport(r.Context(), id, taskID, items)
+	if writeTenantError(w, err) {
+		return
+	}
 	if err != nil {
 		status, message := 500, "保存报告失败"
 		if errors.Is(err, errReportNotFound) {

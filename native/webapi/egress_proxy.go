@@ -253,7 +253,7 @@ func (s *taskStore) assetEgressMap(ctx context.Context, assetIDs []string) (map[
 }
 
 func egressSettingsTx(ctx context.Context, db bun.IDB) (*egressSettingsModel, error) {
-	return findOptional[egressSettingsModel](ctx, db, "id = ?", egressSettingsID)
+	return findOptional[egressSettingsModel](ctx, db, "id = ? AND "+currentTenantClause, egressSettingsID)
 }
 
 // ---- 生效值 ----
@@ -673,7 +673,7 @@ func (s *taskStore) setDefaultProxy(ctx context.Context, proxyID string) (string
 }
 
 func (s *taskStore) egressSettings(ctx context.Context) (*egressSettingsModel, error) {
-	return readOptional[egressSettingsModel](ctx, s, "id = ?", egressSettingsID)
+	return readOptional[egressSettingsModel](ctx, s, "id = ? AND "+currentTenantClause, egressSettingsID)
 }
 
 // ---- 标注 ----

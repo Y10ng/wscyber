@@ -1,8 +1,8 @@
 package storetest_test
 
 import (
-	"context"
 	"fmt"
+	service "github.com/chainreactors/cyber/pkg/web/service"
 	"strconv"
 	"sync"
 	"testing"
@@ -17,7 +17,7 @@ import (
 
 func TestAOPMessageRoundTripSkipsDeltas(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	created := time.Date(2026, 7, 19, 1, 2, 3, 0, time.UTC)
 	user := &aop.Event{
@@ -63,7 +63,7 @@ func TestAOPMessageRoundTripSkipsDeltas(t *testing.T) {
 
 func TestAppendAOPEventIsIdempotentByEventID(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	event := messageEvent("event-retry", "s1", "once")
 	cursor, persisted, err := f.store.AppendAOPEvent(ctx, "s1", event)
@@ -93,7 +93,7 @@ func TestAppendAOPEventIsIdempotentByEventID(t *testing.T) {
 
 func TestAppendAOPEventValidation(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	if _, _, err := f.store.AppendAOPEvent(ctx, "s1", &aop.Event{SessionId: "s1", Payload: &aop.Event_Status{Status: &aop.Status{State: "ready"}}}); err == nil {
 		t.Fatal("accepted event without id")
 	}
@@ -120,7 +120,7 @@ func turnEvent(id, session, turn string, started bool) *aop.Event {
 
 func TestTurnTerminalDetection(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	mustAppend := func(event *aop.Event) (int64, bool) {
 		t.Helper()
@@ -167,7 +167,7 @@ func TestTurnTerminalDetection(t *testing.T) {
 
 func TestMaxAOPEventSeq(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	if seq, err := f.store.MaxAOPEventSeq(ctx, "s1"); err != nil || seq != 0 {
 		t.Fatalf("empty max seq = %d %v", seq, err)
@@ -199,7 +199,7 @@ func cursors(t *testing.T, items []*aop.EventDelivery) []int64 {
 
 func TestListAOPEventPageAndAfter(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	// 游标 1..6；游标 3 的事件没有 session_id（存储但列出时被过滤）。
 	for i := 1; i <= 6; i++ {
@@ -252,7 +252,7 @@ func TestListAOPEventPageAndAfter(t *testing.T) {
 
 func TestStoredEventsRetainUnknownProtobufDataAsBytea(t *testing.T) {
 	f := newFixture(t)
-	ctx := t.Context()
+	ctx := service.WithSystem(t.Context(), "default")
 	createSession(t, ctx, f.store, "session")
 	event := &aop.Event{Id: "unknown-extension", SessionId: "session", Seq: 1,
 		Payload: &aop.Event_Extension{Extension: &anypb.Any{TypeUrl: "type.example/future.Event", Value: []byte{8, 42}}}}
@@ -272,7 +272,7 @@ func TestStoredEventsRetainUnknownProtobufDataAsBytea(t *testing.T) {
 
 func TestDeleteSessionCascadesEvents(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	createSession(t, ctx, f.store, "s2")
 	for _, id := range []string{"a", "b"} {
@@ -301,7 +301,7 @@ func TestDeleteSessionCascadesEvents(t *testing.T) {
 // 不经 Service.eventMu 的并发追加：每会话 advisory lock 使游标连续且唯一。
 func TestConcurrentAppendsGetDistinctCursors(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	const writers, perWriter = 8, 10
 	var wg sync.WaitGroup

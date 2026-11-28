@@ -108,7 +108,7 @@ func persistUsageEvents(t *testing.T, f *assetFixture, events *exploreEvents, se
 	}
 	defer store.Close()
 	for _, sessionID := range sessionIDs {
-		if err := store.CreateSession(t.Context(), &types.SessionRecord{Session: &aop.Session{Id: sessionID, NodeId: "node-a", State: "open"}}); err != nil {
+		if err := store.CreateSession(webservice.WithSystem(t.Context(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: sessionID, NodeId: "node-a", State: "open"}}); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -207,8 +207,21 @@ func TestEvalUsageGoalLoopCountsEvaluatorCalls(t *testing.T) {
 			t.Fatalf("task %s by_session = %+v", id, *report.BySession)
 		}
 	}
-	// 全局：三个会话 Agent 轮 6 次 + 评估 6 次；未归属的评估与非任务会话一起归 task_id=""。
-	global := usageReport(t, f, "")
+	// P5b（TENANCY §2.2）：认领不到会话的评估用量是平台级（tenant_id NULL）——default 租户视图看不到，
+	// 只有未选租户的 system("")/admin("") 视图含它。
+	tenantView := usageReport(t, f, "")
+	if tenantView.Totals.TotalTokens != 6*110+4*45 || tenantView.Totals.Calls != 10 {
+		t.Fatalf("default tenant totals = %+v", tenantView.Totals)
+	}
+	var nullRows int
+	if err := f.capability.store.sysORM(t).NewRaw(`SELECT count(*) FROM webapi_eval_usage WHERE tenant_id IS NULL`).Scan(t.Context(), &nullRows); err != nil || nullRows != 2 {
+		t.Fatalf("platform-level eval rows = %d %v", nullRows, err)
+	}
+	// 全部租户视图：三个会话 Agent 轮 6 次 + 评估 6 次；未归属的评估与非任务会话一起归 task_id=""。
+	global, err := f.capability.store.Usage(webservice.WithSystem(t.Context(), ""), "", time.Time{}, time.Time{})
+	if err != nil {
+		t.Fatal(err)
+	}
 	if global.Totals.TotalTokens != 6*110+6*45 || global.Totals.Calls != 12 {
 		t.Fatalf("global totals = %+v", global.Totals)
 	}

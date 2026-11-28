@@ -35,6 +35,9 @@ func (c *Capability) handleRetestPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, isNew, conflict, err := c.store.saveRetest(r.Context(), id, taskID, r.PathValue("finding_id"), sourceRevisionID)
+	if writeTenantError(w, err) {
+		return
+	}
 	if err != nil {
 		status := 500
 		message := "保存复测失败"

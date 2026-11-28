@@ -44,7 +44,7 @@ func (c *Capability) notifySettingsView(model *notifySettingsModel, ops *notifyO
 	}
 	view.Enabled, view.HasWebhook, view.RequireConfirm, view.BaseURL, view.UpdatedAt = model.Enabled, model.WebhookCipher != "", model.RequireConfirm, model.BaseURL, &model.UpdatedAt
 	if view.HasWebhook {
-		if webhook, err := c.decryptWebhook(model.WebhookCipher); err == nil {
+		if webhook, err := c.decryptWebhook(model.TenantID, model.WebhookCipher); err == nil {
 			view.WebhookHint = webhookHint(webhook)
 		} else {
 			view.WebhookHint = "（无法解密，请重新填写）"
@@ -89,6 +89,10 @@ func (c *Capability) handleNotifySettingsPut(w http.ResponseWriter, r *http.Requ
 		}
 	}
 	ctx := r.Context()
+	tenant, err := c.store.requireTenant(ctx) // 租户设置：全部租户视图须先选租户（TENANCY §7.2）
+	if writeTenantError(w, err) {
+		return
+	}
 	existing, err := c.store.notifySettings(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取推送配置失败")
@@ -99,7 +103,7 @@ func (c *Capability) handleNotifySettingsPut(w http.ResponseWriter, r *http.Requ
 		writeError(w, http.StatusInternalServerError, "读取推送配置失败")
 		return
 	}
-	model := &notifySettingsModel{Enabled: body.Enabled, RequireConfirm: body.RequireConfirm, BaseURL: baseURL, UpdatedAt: nowRFC3339()}
+	model := &notifySettingsModel{Enabled: body.Enabled, RequireConfirm: body.RequireConfirm, BaseURL: baseURL, UpdatedAt: nowRFC3339(), TenantID: tenant}
 	if existing != nil {
 		model.WebhookCipher = existing.WebhookCipher
 	}
@@ -136,7 +140,7 @@ func (c *Capability) handleNotifySettingsPut(w http.ResponseWriter, r *http.Requ
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if model.WebhookCipher, err = sealWebhook(aead, webhook); err != nil {
+		if model.WebhookCipher, err = sealWebhook(aead, tenant, webhook); err != nil {
 			writeError(w, http.StatusInternalServerError, "加密 webhook 失败")
 			return
 		}
@@ -160,7 +164,7 @@ func (c *Capability) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusConflict, "尚未配置企业微信 webhook")
 		return
 	}
-	webhook, err := c.decryptWebhook(model.WebhookCipher)
+	webhook, err := c.decryptWebhook(model.TenantID, model.WebhookCipher)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return

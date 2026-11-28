@@ -57,6 +57,9 @@ func (c *Capability) handleVerificationPut(w http.ResponseWriter, r *http.Reques
 		return
 	}
 	created, isNew, conflict, err := c.store.saveVerification(r.Context(), id, taskID, r.PathValue("finding_id"), sourceRevisionID)
+	if writeTenantError(w, err) {
+		return
+	}
 	if err != nil {
 		status := 500
 		message := "保存独立验证失败"

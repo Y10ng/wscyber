@@ -14,7 +14,7 @@ import (
 // Hub 的实际组合：核心表 + webapi 44 表，基线已全部建好。
 func TestOpenWithWebAPIModule(t *testing.T) {
 	f := newFixture(t, webapi.SchemaModule())
-	createSession(t, context.Background(), f.store, "s1")
+	createSession(t, defaultCtx(), f.store, "s1")
 	if _, err := f.store.GetSession(context.Background(), "s1"); err != nil {
 		t.Fatal(err)
 	}
@@ -24,7 +24,7 @@ func TestOpenWithWebAPIModule(t *testing.T) {
 func TestOpenRejectsMissingColumnWithoutModification(t *testing.T) {
 	db := testdb.New(t)
 	raw := db.Open(t, "storetest")
-	ctx := context.Background()
+	ctx := defaultCtx()
 	if _, err := raw.ExecContext(ctx, `ALTER TABLE chat_aop_events RENAME COLUMN event_proto TO event_json`); err != nil {
 		t.Fatal(err)
 	}
@@ -65,7 +65,7 @@ func TestOpenAllowsExtraColumnsAndTables(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer store.Close()
-	createSession(t, context.Background(), store, "s1")
+	createSession(t, defaultCtx(), store, "s1")
 }
 
 func TestOpenRejectsUnmigratedDatabase(t *testing.T) {
@@ -75,7 +75,7 @@ func TestOpenRejectsUnmigratedDatabase(t *testing.T) {
 		t.Fatalf("empty database = %v", err)
 	}
 	raw := db.Open(t, "storetest")
-	ctx := context.Background()
+	ctx := defaultCtx()
 	// 迁移表存在但没有已应用版本。
 	if _, err := raw.ExecContext(ctx, `CREATE TABLE wscyber_migrations (id bigserial PRIMARY KEY, name text NOT NULL, group_id bigint NOT NULL, migrated_at timestamptz NOT NULL)`); err != nil {
 		t.Fatal(err)

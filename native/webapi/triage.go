@@ -129,7 +129,7 @@ type TriageView struct {
 // ---- 存储 ----
 
 func (s *taskStore) vulnSLA(ctx context.Context) (VulnSLA, error) {
-	model, err := readOptional[vulnSLAModel](ctx, s, "id = ?", vulnSLAID)
+	model, err := readOptional[vulnSLAModel](ctx, s, "id = ? AND "+currentTenantClause, vulnSLAID)
 	if err != nil || model == nil {
 		return defaultVulnSLA, err
 	}

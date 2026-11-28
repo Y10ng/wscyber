@@ -99,6 +99,8 @@ type judgeSettingsModel struct {
 	Strictness     string `bun:"strictness,notnull"`
 	OnError        string `bun:"on_error,notnull"`
 	UpdatedAt      string `bun:"updated_at,notnull"`
+	// TenantID 只读（scanonly）：密钥 AAD 绑定租户（TENANCY §2.4）；写入由 GUC 默认值填。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 func defaultJudgeSettings() judgeSettingsModel {
@@ -124,14 +126,16 @@ type judgeUsageModel struct {
 
 // judgeSettings 读配置；无行＝默认（关闭）。
 func (s *taskStore) judgeSettings(ctx context.Context) (judgeSettingsModel, error) {
-	row, err := readOptional[judgeSettingsModel](ctx, s, "id = ?", judgeSettingsID)
+	row, err := readSettingsRow[judgeSettingsModel](ctx, s, judgeSettingsID)
 	if err != nil || row == nil {
 		return defaultJudgeSettings(), err
 	}
 	return *row, nil
 }
 
-func judgeKeyAAD() []byte { return []byte("judge:" + judgeSettingsID) }
+// judgeKeyAAD 绑定租户（TENANCY §2.4）；legacyJudgeKeyAAD 是 P5b 前的常量 AAD（只读 default 旧数据）。
+func judgeKeyAAD(tenantID string) []byte { return []byte("judge:" + judgeSettingsID + ":" + tenantID) }
+func legacyJudgeKeyAAD() []byte          { return []byte("judge:" + judgeSettingsID) }
 
 func sealWithAAD(aead cipher.AEAD, aad []byte, plain string) (string, error) {
 	nonce := make([]byte, aead.NonceSize())
@@ -354,7 +358,11 @@ func (c *Capability) judgeAPIKey(s judgeSettingsModel) (string, error) {
 	if err != nil {
 		return "", err
 	}
-	return openSealed(aead, judgeKeyAAD(), s.APIKeyCipher)
+	plain, err := openSealed(aead, judgeKeyAAD(s.TenantID), s.APIKeyCipher)
+	if err != nil && s.TenantID == identityDefaultTenant {
+		plain, err = openSealed(aead, legacyJudgeKeyAAD(), s.APIKeyCipher)
+	}
+	return plain, err
 }
 
 // judgeState 是配置 + 实际连接 + 就绪状态（判定、视图、测试共用）。

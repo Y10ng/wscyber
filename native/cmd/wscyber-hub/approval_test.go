@@ -3,6 +3,8 @@ package main
 import (
 	"context"
 	"encoding/json"
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
+	"io"
 	"net/http"
 	"net/http/httptest"
 	"sort"
@@ -33,7 +35,7 @@ func TestModelNodeApprovalThroughNativeBash(t *testing.T) {
 	for _, route := range capability.Routes(nil) {
 		handlers[route.Pattern] = route.Handler
 	}
-	request := httptest.NewRequest("PUT", "/api/webapi/tasks/approval-task", strings.NewReader(`{"known_info":"演示接口 example.test","objective":"审批演示","authorization":{"confirmed":true,"origins":["http://example.test"]}}`))
+	request := defaultTenantRequest("PUT", "/api/webapi/tasks/approval-task", strings.NewReader(`{"known_info":"演示接口 example.test","objective":"审批演示","authorization":{"confirmed":true,"origins":["http://example.test"]}}`))
 	request.SetPathValue("id", "approval-task")
 	recorder := httptest.NewRecorder()
 	handlers["PUT /api/webapi/tasks/{id}"].ServeHTTP(recorder, request)
@@ -49,7 +51,7 @@ func TestModelNodeApprovalThroughNativeBash(t *testing.T) {
 		{"PUT /api/webapi/tasks/{id}/policy", "/api/webapi/tasks/approval-task/policy", "id", "approval-task", `{"scope":"origins","approval":"high_risk"}`},
 		{"PUT /api/webapi/approval-builtins/{rule_id}", "/api/webapi/approval-builtins/cmd.dynamic", "rule_id", "cmd.dynamic", `{"enabled":true}`},
 	} {
-		request := httptest.NewRequest("PUT", call.path, strings.NewReader(call.body))
+		request := defaultTenantRequest("PUT", call.path, strings.NewReader(call.body))
 		request.SetPathValue(call.key, call.value)
 		recorder := httptest.NewRecorder()
 		handlers[call.pattern].ServeHTTP(recorder, request)
@@ -172,7 +174,7 @@ func approvalOffSession(t *testing.T, capability *webapi.Capability) string {
 		handlers[route.Pattern] = route.Handler
 	}
 	serve := func(pattern, path, body string) []byte {
-		request := httptest.NewRequest("PUT", path, strings.NewReader(body))
+		request := defaultTenantRequest("PUT", path, strings.NewReader(body))
 		request.SetPathValue("id", "approval-off-task")
 		recorder := httptest.NewRecorder()
 		handlers[pattern].ServeHTTP(recorder, request)
@@ -197,4 +199,11 @@ func newSchemaCapability(t *testing.T) *webapi.Capability {
 		t.Fatal(err)
 	}
 	return capability
+}
+
+// defaultTenantRequest 直接调 webapi 处理器（不经 HTTP 中间件）时挂上 default 租户身份
+// （P5b 起 webapi 存储无身份即报错）。
+func defaultTenantRequest(method, target string, body io.Reader) *http.Request {
+	request := httptest.NewRequest(method, target, body)
+	return request.WithContext(webservice.WithSystem(request.Context(), "default"))
 }

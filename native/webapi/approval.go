@@ -551,6 +551,7 @@ func (c *Capability) handleApprovalProtocol(ctx context.Context, envelope *aop.E
 		if pending.SessionId == "" || bound != "" && bound != pending.SessionId {
 			return reply(aop.NewProtocolError("GUARDRAIL_DENIED", "session scope mismatch"))
 		}
+		ctx = c.store.withSessionTenant(ctx, pending.SessionId) // 节点侧无 Hub 身份：按会话推断租户（TENANCY §3.6）
 		reviews := c.approvals.Pending(pending.SessionId)
 		// 子 Agent 会话没有 Hub 会话行，其待审批经父会话（研究会话）的 Pending 一并列出（Review.session_id 仍为子会话）。
 		children, err := c.store.runningSubsessionsOf(ctx, pending.SessionId)
@@ -569,6 +570,7 @@ func (c *Capability) handleApprovalProtocol(ctx context.Context, envelope *aop.E
 		if bound != "" && bound != resolve.SessionId {
 			return reply(aop.NewProtocolError("GUARDRAIL_DENIED", "session scope mismatch"))
 		}
+		ctx = c.store.withSessionTenant(ctx, resolve.SessionId)
 		target := resolve.SessionId
 		// 经父会话处理子 Agent 的审批：只认该父会话下运行中的子会话。
 		if owner := c.approvals.sessionOf(resolve.OperationId); owner != "" && owner != target {

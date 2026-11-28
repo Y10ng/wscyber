@@ -1,6 +1,8 @@
 package webapi
 
 import (
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
+
 	"context"
 	"database/sql"
 	"encoding/json"
@@ -42,6 +44,8 @@ type approvalFinish struct {
 	final  approvalModel
 	audit  *auditEventModel
 	extras approvalFinishExtras
+	// tenant 是入队时调用身份的租户（TENANCY §4.3）：补写在投递 goroutine 里以 system(tenant) 执行。
+	tenant string
 }
 
 type approvalBacklog struct {
@@ -165,7 +169,8 @@ func (c *Capability) finishApprovalRecord(ctx context.Context, draft *approvalDr
 		if c.backlog.items == nil {
 			c.backlog.items = map[string]approvalFinish{}
 		}
-		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit, extras: extras}
+		tenant, _ := c.store.identityTenant(ctx)
+		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit, extras: extras, tenant: tenant}
 		c.backlog.mu.Unlock()
 		c.wakeOps()
 	}
@@ -183,7 +188,7 @@ func (c *Capability) retryApprovalBacklog(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		attempt, cancel := context.WithTimeout(ctx, opsRegisterWait)
+		attempt, cancel := context.WithTimeout(webservice.WithSystem(ctx, item.tenant), opsRegisterWait)
 		_, err := c.store.finishApprovalWith(attempt, item.final, item.audit, item.extras)
 		cancel()
 		if err != nil {

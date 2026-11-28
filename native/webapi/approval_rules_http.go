@@ -147,7 +147,9 @@ func (c *Capability) ruleViews(ctx context.Context, rows []approvalRuleModel) ([
 
 func (s *taskStore) builtinStates(ctx context.Context) (map[string]bool, error) {
 	var rows []approvalBuiltinStateModel
-	if err := s.read(ctx, func(ctx context.Context, db bun.IDB) error { return db.NewSelect().Model(&rows).Scan(ctx) }); err != nil {
+	if err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
+		return db.NewSelect().Model(&rows).Where(currentTenantClause).Scan(ctx)
+	}); err != nil {
 		return nil, err
 	}
 	out := map[string]bool{}
@@ -615,7 +617,8 @@ func (s *taskStore) loadGateRows(ctx context.Context, taskID string) ([]approval
 		if assetID, err = taskAssetIDTx(ctx, db, taskID); err != nil {
 			return err
 		}
-		query := db.NewSelect().Model(&rows).Where("enabled").WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
+		// “全局”＝本租户范围（TENANCY §2.2）：显式按当前身份租户取，system("") 下不会混入他租户规则。
+		query := db.NewSelect().Model(&rows).Where("enabled").Where(currentTenantClause).WhereGroup(" AND ", func(q *bun.SelectQuery) *bun.SelectQuery {
 			q = q.Where("scope = ?", ruleScopeGlobal)
 			if assetID != "" {
 				q = q.WhereOr("scope = ? AND scope_id = ?", ruleScopeAsset, assetID)
@@ -629,7 +632,7 @@ func (s *taskStore) loadGateRows(ctx context.Context, taskID string) ([]approval
 			return err
 		}
 		var states []approvalBuiltinStateModel
-		if err := db.NewSelect().Model(&states).Scan(ctx); err != nil {
+		if err := db.NewSelect().Model(&states).Where(currentTenantClause).Scan(ctx); err != nil {
 			return err
 		}
 		disabled = disabledBuiltins(states)

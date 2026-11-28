@@ -305,7 +305,8 @@ func exerciseNativeNode(t *testing.T, addr, key, evidence string) {
 			}
 		}
 	}
-	conn, response, err := dialer.DialContext(ctx, "ws://"+addr+webpkg.ApplicationWebSocketPath, http.Header{"Authorization": {"Bearer " + key}})
+	// P5b：访问密钥连接带租户头选租户（不带＝system("")，不能新建会话）。
+	conn, response, err := dialer.DialContext(ctx, "ws://"+addr+webpkg.ApplicationWebSocketPath, http.Header{"Authorization": {"Bearer " + key}, "X-Wscyber-Tenant": {"default"}})
 	if response != nil {
 		response.Body.Close()
 	}

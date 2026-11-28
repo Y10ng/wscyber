@@ -430,7 +430,7 @@ func TestModelNodeExternal(t *testing.T) {
 	checkpoint("H4C_EMPTY_NODE")
 
 	dialer := websocket.Dialer{HandshakeTimeout: 3 * time.Second}
-	conn, response, err := dialer.DialContext(ctx, "ws://"+addr+webpkg.ApplicationWebSocketPath, http.Header{"Authorization": {"Bearer " + key}})
+	conn, response, err := dialer.DialContext(ctx, "ws://"+addr+webpkg.ApplicationWebSocketPath, http.Header{"Authorization": {"Bearer " + key}, "X-Wscyber-Tenant": {"default"}})
 	if response != nil {
 		response.Body.Close()
 	}

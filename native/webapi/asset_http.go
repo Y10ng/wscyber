@@ -255,6 +255,9 @@ func (c *Capability) handleAssetPut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	created, err := c.store.putAsset(r.Context(), *model)
+	if writeTenantError(w, err) {
+		return
+	}
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "保存资产失败")
 		return
@@ -363,6 +366,9 @@ func (c *Capability) handleCredentialPut(w http.ResponseWriter, r *http.Request)
 	err := c.store.putCredential(r.Context(), assetID, credentialID, body.Label, body.Username, body.Note, sealed)
 	if errors.Is(err, errCredentialOtherAsset) {
 		writeError(w, http.StatusConflict, err.Error())
+		return
+	}
+	if writeTenantError(w, err) {
 		return
 	}
 	if err != nil {

@@ -1,8 +1,8 @@
 package storetest_test
 
 import (
-	"context"
 	"fmt"
+	service "github.com/chainreactors/cyber/pkg/web/service"
 	"strconv"
 	"sync"
 	"testing"
@@ -16,7 +16,7 @@ import (
 
 func TestRequestLedgerLoadSave(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	hash := []byte{0x00, 0x01, 0xfe, 0xff}
 	response := &aop.CancelTurnResponse{Outcome: &aop.CancelTurnResponse_Accepted{Accepted: &aop.TurnReceipt{SessionId: "s1", TurnId: "t1", State: "canceled"}}}
 
@@ -64,7 +64,7 @@ func TestRequestLedgerLoadSave(t *testing.T) {
 
 func TestArtifactArchiveRoundTrip(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	first := artifactEvent(t, "artifact-1")
 	second := artifactEvent(t, "artifact-2")
 	deliveries, err := f.store.SyncArtifactEvents(ctx, []*aop.Event{first, first, second}, 0)
@@ -101,11 +101,11 @@ func TestArtifactArchiveUsesFixedPages(t *testing.T) {
 	for i := range events {
 		events[i] = artifactEvent(t, fmt.Sprintf("artifact-%03d", i))
 	}
-	first, err := f.store.SyncArtifactEvents(context.Background(), events, 0)
+	first, err := f.store.SyncArtifactEvents(defaultCtx(), events, 0)
 	if err != nil || len(first) != batch {
 		t.Fatalf("first page = %d %v", len(first), err)
 	}
-	second, err := f.store.SyncArtifactEvents(context.Background(), nil, batch)
+	second, err := f.store.SyncArtifactEvents(defaultCtx(), nil, batch)
 	if err != nil || len(second) != 1 {
 		t.Fatalf("second page = %d %v", len(second), err)
 	}
@@ -124,7 +124,7 @@ func TestArtifactArchiveRetainsLootInEitherOrder(t *testing.T) {
 		if lootFirst {
 			events = []*aop.Event{loot, artifact}
 		}
-		deliveries, err := f.store.SyncArtifactEvents(t.Context(), append(events, events...), 0)
+		deliveries, err := f.store.SyncArtifactEvents(service.WithSystem(t.Context(), "default"), append(events, events...), 0)
 		if err != nil || len(deliveries) != 2 {
 			t.Fatalf("archive: %v %v", deliveries, err)
 		}
@@ -138,7 +138,7 @@ func TestArtifactArchiveRetainsLootInEitherOrder(t *testing.T) {
 
 func TestArtifactArchiveRejectsInvalidEvents(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	noID := artifactEvent(t, "")
 	noTime := artifactEvent(t, "no-time")
 	noTime.EmittedAt = nil
@@ -159,7 +159,7 @@ func TestArtifactArchiveRejectsInvalidEvents(t *testing.T) {
 // 并发归档：所有事件落库且读者按游标翻页不漏（写入持同一把 advisory lock，按游标序提交）。
 func TestConcurrentArtifactSyncKeepsCursorOrder(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	const writers, perWriter = 6, 15
 	var wg sync.WaitGroup
 	errs := make(chan error, writers*perWriter)

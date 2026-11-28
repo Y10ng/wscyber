@@ -701,7 +701,7 @@ func (c *Capability) auditNotifySettings(ctx context.Context, before *notifySett
 	}
 	changed := newWebhook != ""
 	if changed && old.WebhookCipher != "" {
-		if previous, err := c.decryptWebhook(old.WebhookCipher); err == nil && previous == newWebhook {
+		if previous, err := c.decryptWebhook(old.TenantID, old.WebhookCipher); err == nil && previous == newWebhook {
 			changed = false
 		}
 	}

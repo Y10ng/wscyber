@@ -88,7 +88,7 @@ func tunnelDialFailureReason(err error) string {
 
 // recordTunnelFailure 写一条隧道未建立的 CONNECT 记录（sent=false）。
 func (e *egressEndpoint) recordTunnelFailure(route egressRoute, taskID, address string, mark *EgressProxyMark, reason string, startedAt time.Time) {
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(e.store.withSessionTenant(context.Background(), route.sessionID), 5*time.Second)
 	defer cancel()
 	if taskID == "" && route.sessionID != "" {
 		if task, err := e.store.egressTaskForSession(ctx, route.sessionID); err == nil && task != nil {
@@ -173,7 +173,7 @@ func (c *egressTunnelConn) Close() error {
 
 func (c *egressTunnelConn) insert() {
 	defer close(c.inserted)
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.e.store.withSessionTenant(context.Background(), c.route.sessionID), 5*time.Second)
 	defer cancel()
 	model := &egressFlowModel{
 		TaskID: c.taskID, SessionID: c.route.sessionID, TurnID: c.route.turnID, CallID: c.route.callID, Tool: c.route.tool,
@@ -196,7 +196,7 @@ func (c *egressTunnelConn) complete() {
 	if id == nil {
 		return
 	}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	ctx, cancel := context.WithTimeout(c.e.store.withSessionTenant(context.Background(), c.route.sessionID), 5*time.Second)
 	defer cancel()
 	completedAt := c.e.now().UTC().Format(time.RFC3339Nano)
 	if err := c.e.store.completeEgressTunnel(ctx, *id, c.written.Load(), c.read.Load(), completedAt); err != nil {

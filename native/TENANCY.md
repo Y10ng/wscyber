@@ -910,6 +910,28 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 11 | 测试侧 | 绕过存储层直接核对行的测试一律带身份：webapi 测试改用 `store.sysORM(t)`（同库另开会话默认 system 的池，存储自己的池保持生产语义）；`taskStore` 为此记下打开时的连接串（不回显）。0002–0009 的增量迁移测试停在 0009（其后无身份读会读空），0010 在有数据库上的升级由 `migrate_0010_test.go` 覆盖。`cmd/wscyber-hub` 版本断言 9→10、`internal/testdb` 自测读表改带身份（两处均只改测试，超出 §10 可写清单但属版本号与 RLS 的机械跟随） |
 | 12 | 未在 P5a | §2.4 Webhook/判断模型密文 AAD 按租户（P5a 行未列，留 P5b/P5c）；单行设置读取显式 `tenant_id = ?`（§3.4，P5b）；`tenant_required`/`WT005` 的 HTTP 映射（P5b） |
 
+### 14.1 P5b 实现说明（11-28）
+
+实现 §10 P5b 行：§3 身份链路（3.2 占位中间件、3.3 Connect/WS、3.4 webapi 存储、3.5 overlay 存储、3.6 会话推断、3.7 无身份收紧）、§4.1/§4.2 入口、§2.4 `id_taken` 与密文 AAD、`tenant_required` 映射。后台任务按租户（§5）未做，留 P5c；登录未做（P6a）；所有者隔离未做（P6a2），身份结构已预留 `UserID`/`OwnerID`。
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | overlay 清单 | 新增 4 项：`auth.go`（`8a5260a1…`）、`auth_hook.go`（新文件）、`application.go`（`850f48a3…`）、`application_dispatch.go`（`bc3bf285…`），哈希均与 §6.1 一致。`store_pg_identity.go`、`store_sqlite.go` 原已在清单 |
+| 2 | 认证器注册（偏差） | §6.1 写的是包级 `SetRequestAuthenticator`；实现为 `(*Auth).SetRequestAuthenticator` 实例方法——同进程可有多个 Hub（测试），包级全局会互相覆盖。Hub 用扩展 `authenticatorExtension` 在 `Load` 阶段经 `extension.Use[web.Auth]` 取到本实例 Auth 装入，时机仍在 host 开始服务前。会话句柄类型名 `AuthSession`（§6.1 写 `Session`，包内已有大量会话类名字） |
+| 3 | 占位认证器 | overlay 内置 `AccessKeyIdentity`（bearer → `system(X-WSCyber-Tenant|"")`、`/api/aop/node/ws` 恒 `system("")`、cookie → `admin("default")`）；webapi `AccessKeyAuthenticator` 复用它并在 `Authorize` 核对租户存在且未归档（不存在/归档 400，10 秒缓存）。Middleware：所有路径解析身份、`/api/`+`/cyber.rpc.` 无身份 401、回显 `X-WSCyber-Tenant`（全部租户视图 `*`）、`X-WSCyber-Expect-Tenant` 不符 409 `tenant_changed`、`agent-token` 仅 admin/system。`connectAuthInterceptor` 的只含头请求照常可判定（只依赖头） |
+| 4 | dispatch 守卫 | 三处之外**多一处 ListEvents**：上游 `Sessions.ListEvents` 不先 `GetSession`，直接按 session_id 读事件（RLS 下他租户为空列表，不泄露但语义与 Run/Close 的 NOT_FOUND 不一致），WS 路径加同一守卫 → `LIST_EVENTS_FAILED`。Connect `SessionService/ListEvents` 走上游 API 未改：他租户返回空列表（§3.3 已接受“RLS 自然拒绝”） |
+| 5 | overlay 存储 | 无身份＝`system("")`；`CreateSession` 无租户返回 `ErrTenantRequired`；`archiveArtifactEvents` 无租户时按事件 `SessionId` 查会话租户分组写，会话不存在的制品丢弃并 `slog.Warn`。新增仅测试用导出 `ArchiveArtifactEventsForTest`（storetest 在包外） |
+| 6 | webapi 身份（`webapi/identity.go`） | 显式身份 → 照用；有调用上下文 → `sessionTenant`（`chat_sessions` → 任务首会话 → 验证/复测/报告会话 → 子会话，按此优先级取一行；容量 4096、只按容量淘汰）；**会话尚无任何记录时推断为 `system("")`（偏差）**：§3.6 未写这种情况；本机直连/测试会话与尚未落库的普通对话会走到，按会话 ID 的精确查询查不到即“非任务会话”，与 P5b 前语义一致，需新建根表行的写在 `system("")` 下仍 WT001，不会落错租户。其余无身份 → `errNoIdentity`（日志带 webapi 内调用链）|
+| 7 | 节点侧入口 | 调用上下文自动推断；事件自带会话的钩子（`RunEnd`/`BeforeRun`/`ModelRequestPolicy`/子会话 `SessionStart/End`，后者按父会话）用 `sessionScoped` 包一层；出口代理（授权、拨号、denyUnrouted、flow 完成、隧道记录）、子会话用量观察者、节点 guardrail Pending/Resolve 用 `withSessionTenant`；评估/压缩用量：认领到会话 → 会话租户，认领不到 → `system("")`（行 `tenant_id` NULL，平台级）；AIA 审计 sink 入队时捕获调用 ctx；审批终态 backlog 项带入队租户、重试 `system(t)` |
+| 8 | 后台（P5b 过渡） | 计划调度、推送/运营登记/周报、自动验证三个 goroutine 入口显式 `WithSystem(ctx, "default")`（常量 `legacyBackgroundTenant`，P5c 改为 §5 的扫描 + 逐条）；启动恢复（遗留子会话、遗留待审批）已按 §5 用 `system("")`。无令牌的出口拒绝记录（无会话可推断）暂记 default |
+| 9 | 路由租户分类 | `webapi/route_tenancy.go` 一张表登记 108 条路由（静态 / R / T / A / “记录或新建”），`Routes` 统一包装：只在未选租户的身份（admin("") 或不带租户头的 system("")）下生效——T 类 409 `tenant_required`；A 类按路径参数查记录租户后 `asRecordTenant`（记录不存在交处理器 404；`PUT /tasks/{id}`、`PUT /assets/{id}` 不存在＝新建 → 409）。`asRecordTenant` 对 `system("")` 同样切换（§3.4 只写 admin；访问密钥不带租户头的脚本按记录操作也需要落记录租户）。§4.2 “T”中的读（`GET /vuln-sla`、`/proxies`、`/settings/egress`、`/notify/wecom`、`/approval-rules`、`/judge`）在全部租户视图下也 409，与 §7.2“须先选租户”一致 |
+| 10 | 单行设置 | 未改函数签名为显式 `tenantID`（偏差，等效）：读取统一加 `tenant_id = wscyber_current_tenant()`（`currentTenantClause`），即“当前身份的租户”；全部租户视图读到无行＝默认值，写入口先 `requireTenant`/路由 T 类拒绝。审批“全局”规则与内置开关的判定读取同样收窄。总览/漏洞列表在全部租户视图下的 SLA 仍取默认值（按条目租户分组取留 P5c/P7b，界面在全部租户视图下本就只读汇总） |
+| 11 | `id_taken` | 任务、资产（插不进又改不到）、凭据（他租户占用）、资产发起的 task_id、验证/复测/报告（插不进又读不到）→ 409 `{"error":"id_taken"}`；原生 OpenSession 撞库为 `OPEN_SESSION_FAILED`（接受）。`WT001`/`ErrTenantRequired` → 409 `tenant_required`，`WT005` → 400 |
+| 12 | 密文 AAD | Webhook `notify:wecom:<tenant>`、判断模型 `judge:default:<tenant>`；读取先新 AAD，`default` 再试旧常量 AAD。两张设置表模型加 `tenant_id` scanonly，读取显式 `?TableAlias.*` 带出 |
+| 13 | 其它行为修正 | `GET /tasks/{id}/evidence` 原不核对任务存在（不存在/他租户返回 200 空列表），改为先读任务、不可见 404；与 §4.2“按路径 ID 读取他租户 → 404”一致 |
+| 14 | 写锁日志 | §9：等全局写锁 >1s 打日志（带调用链）；锁键未改 |
+| 15 | 测试 | `webapi/tenant_routes_test.go`：从 `Capability.Routes` 枚举、与 `routeTenancies` 数量一致，B 以 A 的路径 ID 访问每条路由（404 / `id_taken` / 无路径 ID 的路由响应不含 A 的任何标识），A 同路径读 200 作对照；全部租户视图 R/T/A；ID 撞库；单行设置两租户、AAD 挪行不可解与 default 旧 AAD 回退；存储身份规则与会话推断（含子会话）。`cmd/wscyber-hub/tenant_transport_test.go`：真实 Hub + fixture 节点，`/cyber.rpc.*`/`/api/` 无凭据 401、未知租户 400、回显头、WS 连接身份（OpenSession 落租户、无租户 `tenant_required`、撞库失败）、他租户 Run/Cancel/Close/ListEvents/WatchEvents/命令/guardrail/JEV/Upload 全部 NOT_FOUND 类失败、Connect GetSession/ListSessions/DeleteSession 按租户；PTY 角色守卫（user 拒、admin/system 放）。既有测试：webapi 测试进程设 `testFallbackIdentity`＝system(default)（生产恒 nil；新租户测试用 `strictIdentity` 关掉，且生产 goroutine 用到回退会打日志——全包跑一遍为 0）；直接建原生会话、直接调处理器的测试改带 default 身份；`ui_test` 无凭据 `/cyber.rpc.unknown…` 由 404 改为 401（§3.3 目标行为）；评估用量测试改为“未归属＝平台级 NULL，仅全部租户视图可见” |
+
 ---
 
 ## 15. 用户内隔离（11-28 补充 2）

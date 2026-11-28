@@ -252,6 +252,9 @@ func (c *Capability) handlePutTask(w http.ResponseWriter, r *http.Request) {
 		writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
 		return
 	}
+	if writeTenantError(w, err) {
+		return
+	}
 	if err != nil {
 		writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "保存任务失败"})
 		return
@@ -396,18 +399,19 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 	if api != nil {
 		c.launcher = apiLauncher{api: api}
 		// 模型节点随 Hub 进程启动：上次遗留的 running 子会话按已中断结束并释放 Oracle（M5a）。
-		if err := c.store.releaseOrphanSubsessions(context.Background(), time.Now()); err != nil {
+		// 启动恢复跨租户（TENANCY §5）：system("")。
+		if err := c.store.releaseOrphanSubsessions(webservice.WithSystem(context.Background(), ""), time.Now()); err != nil {
 			log.Printf("webapi 遗留子会话释放失败：%v", err)
 		}
 		// 上次进程遗留的待审批：调用已随进程中断，记录改为 canceled 并写审计，对应待审批通知不再登记/发送（R2）。
-		if err := c.recoverInterruptedApprovals(context.Background()); err != nil {
+		if err := c.recoverInterruptedApprovals(webservice.WithSystem(context.Background(), "")); err != nil {
 			log.Printf("webapi 遗留待审批清理失败：%v", err)
 		}
 		c.startScheduler()
 		c.startNotifier()
 		c.startAutoVerify()
 	}
-	return []web.Route{
+	routes := []web.Route{
 		{Pattern: "PUT /api/webapi/tasks/{id}", Handler: http.HandlerFunc(c.handlePutTask)},
 		{Pattern: "DELETE /api/webapi/tasks/{id}", Handler: http.HandlerFunc(c.handleDeleteTask)},
 		{Pattern: "GET /api/webapi/tasks", Handler: http.HandlerFunc(c.handleGetTaskBySession)},
@@ -517,6 +521,11 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "POST /api/webapi/judge/test", Handler: http.HandlerFunc(c.handleJudgeTest)},
 		{Pattern: "GET /api/webapi/gate-decisions/{id}/rule-draft", Handler: http.HandlerFunc(c.handleGateRuleDraft)},
 	}
+	// 全部租户视图下按路由分类处理（TENANCY §4.2、§7.2，见 route_tenancy.go）。
+	for index := range routes {
+		routes[index].Handler = c.withTenancy(routes[index].Pattern, routes[index].Handler)
+	}
+	return routes
 }
 
 func (c *Capability) RegisterNamespaces(_ *aop.NamespaceMux) error { return nil }

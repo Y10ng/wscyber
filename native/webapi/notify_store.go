@@ -42,6 +42,8 @@ type notifySettingsModel struct {
 	RequireConfirm bool   `bun:"require_confirm,notnull"`
 	BaseURL        string `bun:"base_url,type:text,notnull"`
 	UpdatedAt      string `bun:"updated_at,notnull"`
+	// TenantID 只读（scanonly）：密文 AAD 绑定租户（TENANCY §2.4）；写入由 GUC 默认值填。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 // notificationModel 是一条待推送/已推送通知；(dedupe_key, kind, verification_id) 唯一。
@@ -68,7 +70,7 @@ func notifyTime(at time.Time) string { return at.UTC().Format(notifyTimeLayout) 
 func newNotificationID() string { return "wn_" + newSessionID() + newSessionID() }
 
 func (s *taskStore) notifySettings(ctx context.Context) (*notifySettingsModel, error) {
-	return readOptional[notifySettingsModel](ctx, s, "id = ?", notifyChannelWeCom)
+	return readSettingsRow[notifySettingsModel](ctx, s, notifyChannelWeCom)
 }
 
 func (s *taskStore) putNotifySettings(ctx context.Context, model *notifySettingsModel) error {

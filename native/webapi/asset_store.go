@@ -241,10 +241,18 @@ func (s *taskStore) putAsset(ctx context.Context, model assetModel) (created boo
 			created = true
 			return nil
 		}
-		_, err = tx.NewUpdate().Model(&model).
+		res, err = tx.NewUpdate().Model(&model).
 			Column("name", "owner", "environment", "known_info", "objective", "origins_json", "forbidden", "scope", "approval", "archived", "updated_at").
 			WherePK().Exec(ctx)
-		return err
+		if err != nil {
+			return err
+		}
+		if affected, err := res.RowsAffected(); err != nil {
+			return err
+		} else if affected == 0 {
+			return errIDTaken // 插不进又改不到：ID 被他租户占用（TENANCY §2.4）
+		}
+		return nil
 	})
 	return created, err
 }
@@ -282,6 +290,13 @@ func (s *taskStore) putCredential(ctx context.Context, assetID, credentialID, la
 		if affected, err := res.RowsAffected(); err != nil {
 			return err
 		} else if affected == 0 {
+			visible, err := tx.NewSelect().Model((*assetCredentialModel)(nil)).Where("id = ?", credentialID).Exists(ctx)
+			if err != nil {
+				return err
+			}
+			if !visible {
+				return errIDTaken // 凭据 id 被他租户占用
+			}
 			return errCredentialOtherAsset
 		}
 		return nil
@@ -364,6 +379,11 @@ func (s *taskStore) createAssetTask(ctx context.Context, assetID, taskID, knownI
 			return err
 		}
 		if affected == 0 {
+			if visible, err := tx.NewSelect().Model((*taskModel)(nil)).Where("id = ?", taskID).Exists(ctx); err != nil {
+				return err
+			} else if !visible {
+				return errIDTaken // 任务 id 被他租户占用
+			}
 			var link assetTaskModel
 			err := tx.NewSelect().Model(&link).Where("task_id = ?", taskID).Limit(1).Scan(ctx)
 			if errors.Is(err, sql.ErrNoRows) || err == nil && link.AssetID != assetID {

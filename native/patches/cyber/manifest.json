@@ -28,6 +28,26 @@
       "upstream": "core/tool/egress.go",
       "sha256": "9a5b9bd185ee5c2f42ffd60ad28d6a3d9a06c931faaabc890b4b6e4bca2d9c95",
       "replacement": "core/tool/egress.go"
+    },
+    {
+      "upstream": "pkg/web/service/auth.go",
+      "sha256": "8a5260a18d0ba30f2b3bc57cf0cc62dd17d4c3fbb3b5b4858ca02f14a4c2fc46",
+      "replacement": "pkg/web/service/auth.go"
+    },
+    {
+      "upstream": "pkg/web/service/auth_hook.go",
+      "sha256": null,
+      "replacement": "pkg/web/service/auth_hook.go"
+    },
+    {
+      "upstream": "pkg/web/service/application.go",
+      "sha256": "850f48a3b6dfd5a6145201b9103cd6f9352c729ba5ca1dee6e9345d9bbfe969f",
+      "replacement": "pkg/web/service/application.go"
+    },
+    {
+      "upstream": "pkg/web/service/application_dispatch.go",
+      "sha256": "bc3bf285aad1f4048c68a3d61bbcdf4546ff484b713ca6d147500312aa7f599f",
+      "replacement": "pkg/web/service/application_dispatch.go"
     }
   ]
 }

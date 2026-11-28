@@ -80,6 +80,28 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 
 无子命令（首参以 `-` 开头）时仍是上面 §3 的旧旗标形式，行为不变（不使用嵌入前端、只许 loopback）；演示栈与测试照旧。
 
+## 3.2 脚本访问与租户头（P5b，`native/TENANCY.md` §3.2）
+
+浏览器用访问密钥登录（cookie）＝占位管理员，固定在默认租户 `default`（P6 换成用户名口令登录）。脚本/自动化用访问密钥 bearer，并用请求头 `X-WSCyber-Tenant` 选租户：
+
+```bash
+KEY=$(cat var/demo/access.key)
+# 在租户 t-beta 里建任务（HTTP、Connect、AOP WebSocket 同一规则）
+curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
+  -H "Authorization: Bearer $KEY" -H 'X-WSCyber-Tenant: t-beta' -H 'Content-Type: application/json' \
+  -d '{"known_info":"演示","objective":"演示","authorization":{"confirmed":true,"origins":["http://127.0.0.1:18080"]}}'
+```
+
+| 请求头 | 身份 | 行为 |
+|---|---|---|
+| `X-WSCyber-Tenant: <id>` | system(该租户) | 只见/只写该租户；他租户对象 404（与不存在相同）；租户不存在或已归档 → 400 |
+| 不带 | system("")＝全部租户视图 | 列表/汇总跨租户只读；对既有记录的操作按记录租户执行；新建任务/资产/会话与租户设置 → 409 `{"error":"tenant_required"}` |
+
+- 已鉴权的 `/api/` 响应回显 `X-WSCyber-Tenant`（全部租户视图为 `*`）；写请求可带 `X-WSCyber-Expect-Tenant`，与当前租户不符 → 409 `tenant_changed`。
+- WebSocket（`/api/aop/application/ws`）在升级请求上带同一请求头，整条连接都按该租户；`/api/aop/node/ws` 一律跨租户 system。
+- 客户端指定 ID（任务、资产、凭据、验证/复测/报告、资产发起的任务 ID）被他租户占用 → 409 `{"error":"id_taken"}`；原生 OpenSession 的 `session_id` 撞库表现为 `OPEN_SESSION_FAILED`。
+- `/api/` 与 `/cyber.rpc.` 下无凭据一律 401（Connect 路由 P5b 起也经同一门禁）。
+
 ## 4. 演示环境（全部测试数据）
 
 `python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。登录 key 在 `var/demo/access.key`（0600）。在页面新建任务时 origin 填 `http://127.0.0.1:18080`。
@@ -90,6 +112,8 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 - `approval-demo`：经 Hub API 跑“审批演示”剧本（模拟模型并行发一条测试 DELETE 与一条命中高危规则的无害命令），一轮全部批准、一轮全部拒绝，输出审批与请求状态。页面上首条目标文本含“审批演示”即触发同一剧本。
 - 模拟模型按首条消息识别会话类型（研究/独立验证/报告/复测，复测首行须含“复测”），在原生 3 回合上限内推进：同一阶段的工具调用并行发出。不读写 `var/preview`，不连接真实模型。
 - **演示出口代理（PX2）**：`up` 同时启动两个本机代理——SOCKS5 `127.0.0.1:18082`（RFC 1929 口令认证，支持域名型 CONNECT）与 HTTP CONNECT `127.0.0.1:18083`（`Proxy-Authorization: Basic`，错凭据 407），账号 `demo` / `demo-proxy-pass`（脚本常量，演示用，非秘密）。两者只认虚构域名 `inventory.lab.example`（443 映射到自签 HTTPS 演示目标 `127.0.0.1:18443`——与 18080 同内容，证书由 `up` 首次运行时用 `openssl` 生成到 `var/demo/tls-target.{crt,key}`，CN/SAN=inventory.lab.example，不注入任何信任根；其它端口映射到模拟目标 18080），其它目标拒绝（SOCKS5 应答 0x02、HTTP 403）；只做 CONNECT 隧道。该域名本机无法解析，**只有经演示代理才能到达**——页面上新建任务 origin 填 `http://inventory.lab.example`、出口选演示代理即可演示。每个连接在 `var/demo/proxy.log` 记一行（时间、类型、目标、认证结果、放行/拒绝，不记口令），进程输出在 `var/demo/proxy-{socks5,http}.log`；`status` 显示两者 pid/端口，`down` 一起停止。
+- **租户（P5b）**：`up` 以 system 身份直接插入第二个演示租户 `t-beta`（演示租户 B；P7 才有管理接口），与默认租户 `default` 并存。脚本的 bearer 请求默认带 `X-WSCyber-Tenant: default`，`with as_tenant('t-beta'):` 块内改带 B，`as_tenant('')` 不带（全部租户视图）。
+- `tenant-idem`：两租户各建一个任务并跑一次研究，交叉读对方任务/证据/候选/按会话查任务一律 404、对方会话事件订阅 `WATCH_EVENTS_FAILED`、Connect `GetSession` NotFound、用对方任务 ID 新建 409 `id_taken`；漏洞编号租户内连号；不带租户头时任务列表含两条、新建 409 `tenant_required`；不存在的租户头 400。打印逐项核对表，有失败非 0 退出。可重复运行。
 - `proxy off|on`：只停止 / 重新启动两个演示代理（pid 写回 `pids.json`），演示“代理宕机”：此时经代理的请求记 `proxy_failed`、`sent=false`、`proxy_connect_failed`，回合照常结束。
 - `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；g) 剧本“代理演示·工具”：终端里不读代理变量的原始 TCP（`python3 -I` socket 到 `inventory.lab.example:80`，经 proxychains）与 `curl -sk https://inventory.lab.example/api/health`，出口记录含 `CONNECT tcp://inventory.lab.example:80` 且标注代理（PX1b）；h) 剧本“代理演示·HTTPS”：`webapi_http` 访问 `https://inventory.lab.example/api/health` 照常完成、证据 `tls_warning=tls_unknown_authority`、工具结果首行固定提示；任务 origins 为 `http://inventory.lab.example` 与 `https://inventory.lab.example`；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”“代理演示·工具”“代理演示·HTTPS”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
 

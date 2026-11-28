@@ -122,7 +122,7 @@ func (c *Capability) recordCompactionUsage(ctx context.Context, request *provide
 	var sessionID, taskID string
 	if session, ok := c.compactions.only(); ok {
 		sessionID = session
-		lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+		lookup, cancel := context.WithTimeout(c.usageCtx(ctx, session), 5*time.Second)
 		task, err := c.store.egressTaskForSession(lookup, session) // 研究/验证/复测/子 Agent/报告会话 → 所属任务
 		cancel()
 		if err == nil && task != nil {
@@ -141,7 +141,7 @@ func (c *Capability) recordCompactionUsage(ctx context.Context, request *provide
 		InputTokens: int64(usage.GetInputTokens()), OutputTokens: int64(usage.GetOutputTokens()), TotalTokens: int64(total),
 		CacheReadTokens: int64(usage.GetDetail()["cache_read"]), CacheWriteTokens: int64(usage.GetDetail()["cache_write"]),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := context.WithTimeout(c.usageCtx(ctx, sessionID), 5*time.Second)
 	defer cancel()
 	if err := c.store.write(writeCtx, nil, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewInsert().Model(row).Exec(ctx)

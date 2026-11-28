@@ -88,7 +88,7 @@ func (c *Capability) ToolExtension() extension.Extension {
 			if err != nil {
 				return err
 			}
-			subscriptions = append(subscriptions, agenthooks.ModelRequestPolicy.On(registry, "wscyber-webapi-unresolved", func(ctx context.Context, event agenthooks.ModelRequestEvent) (agenthooks.ModelPolicy, error) {
+			subscriptions = append(subscriptions, agenthooks.ModelRequestPolicy.On(registry, "wscyber-webapi-unresolved", sessionScoped(c.store, modelRequestSession, func(ctx context.Context, event agenthooks.ModelRequestEvent) (agenthooks.ModelPolicy, error) {
 				blocked, err := c.store.unresolvedTurn(ctx, event.SessionID, event.TurnID)
 				if err != nil {
 					return agenthooks.ModelPolicy{Deny: errors.New("无法核对当前turn未决HTTP，停止下一次模型调用")}, nil
@@ -97,9 +97,9 @@ func (c *Capability) ToolExtension() extension.Extension {
 					return agenthooks.ModelPolicy{Deny: errors.New("当前turn已有claimed/unknown/capture_failed/review_required HTTP；先核对，不继续模型调用")}, nil
 				}
 				return agenthooks.ModelPolicy{}, nil
-			}))
+			})))
 			// 研究会话按任务场景注入身份/边界/黑板纪律/证据标准/方法/完成标准（M1，见 native/SCENARIO.md）。
-			subscriptions = append(subscriptions, agenthooks.BeforeRun.On(registry, "wscyber-webapi-scenario", c.scenarioBeforeRun))
+			subscriptions = append(subscriptions, agenthooks.BeforeRun.On(registry, "wscyber-webapi-scenario", sessionScoped(c.store, runStartSession, c.scenarioBeforeRun)))
 			// 持续探索：研究会话的 Goal 评估追加平台黑板段（M3，见 explore.go）。
 			explore, err := c.registerExplore(scope, registry)
 			if err != nil {
@@ -473,7 +473,7 @@ func (r requestRecorder) send(ctx context.Context, req *http.Request, body []byt
 	// 补链随本次发送截止/取消而停止。补链审计在 Do 返回后写库，不在握手路径上等待数据库。
 	sendCtx, cancel := sendContext(ctx)
 	defer cancel()
-	sink := &aiaAuditSink{store: r.store, taskID: r.taskID}
+	sink := &aiaAuditSink{store: r.store, taskID: r.taskID, base: context.WithoutCancel(ctx)}
 	trace := &tlsSendTrace{taskID: r.taskID, sessionID: r.inv.SessionID, parent: sendCtx, record: sink.add}
 	egress := &egressSendState{decision: decision}
 	resp, sendErr := directClient.Do(req.WithContext(withEgressSend(withTLSTrace(sendCtx, trace), egress)))
@@ -961,6 +961,14 @@ func (c *Capability) handleEvidenceList(w http.ResponseWriter, r *http.Request) 
 			return
 		}
 		afterCreatedAt, afterID = parts[0], parts[1]
+	}
+	// 按路径 ID 读：任务不存在或属他租户（RLS 不可见）一律 404（TENANCY §4.2）。
+	if task, err := c.store.Get(r.Context(), taskID); err != nil {
+		writeJSON(w, 500, map[string]string{"error": "读取任务失败"})
+		return
+	} else if task == nil {
+		writeJSON(w, 404, map[string]string{"error": "任务不存在"})
+		return
 	}
 	models, err := c.store.evidenceList(r.Context(), taskID, limit, afterCreatedAt, afterID)
 	if err != nil {

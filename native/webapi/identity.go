@@ -1,0 +1,299 @@
+package webapi
+
+import (
+	"context"
+	"database/sql"
+	"errors"
+	"fmt"
+	"log"
+	"net/http"
+	"path/filepath"
+	"runtime"
+	"strings"
+
+	agenthooks "github.com/chainreactors/cyber/agent/hooks"
+	"github.com/chainreactors/cyber/core/operation"
+	"github.com/jackc/pgx/v5/pgconn"
+	"github.com/uptrace/bun"
+
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
+)
+
+// webapi 存储身份（native/TENANCY.md §3.4、§3.6、§3.7）。身份来源，按序：
+//   - ctx 有显式身份（HTTP 中间件、后台显式 WithSystem）→ 照用（user 必须带租户）；
+//   - 否则 ctx 有节点调用上下文（operation.Invocation.SessionID）→ 按会话推断 system(会话租户)；
+//   - 否则报 errNoIdentity（编程错误，日志带调用点），不再回退 default。
+
+const (
+	identityRoleAdmin  = "admin"
+	identityRoleUser   = "user"
+	identityRoleSystem = "system"
+	// identityDefaultTenant 是基线种子里的默认租户 ID。
+	identityDefaultTenant = "default"
+	// legacyBackgroundTenant：P5b 过渡。webapi 后台 goroutine（计划、推送、自动验证、启动恢复、
+	// AIA 审计 sink 等）在本片仍只处理默认租户，入口显式 WithSystem(ctx, legacyBackgroundTenant)；
+	// P5c 改为 system("") 扫描 + system(记录租户) 逐条处理（TENANCY §5）。
+	legacyBackgroundTenant = identityDefaultTenant
+)
+
+// errNoIdentity：存储访问既无显式身份也无可推断的节点调用上下文。
+var errNoIdentity = errors.New("webapi 存储：无身份（入口未设置身份）")
+
+// testFallbackIdentity 只由测试设置（生产恒为 nil）：既有单租户测试大量直接以 t.Context()
+// 调存储/处理器，P5b 前等价于 system+default。租户测试用 strictIdentity(t) 临时清空它，
+// 生产路径漏设身份由真实 Hub（cmd/wscyber-hub 测试、演示环境）暴露。
+var testFallbackIdentity *webservice.Identity
+
+// backgroundCtx 是 P5b 过渡期 webapi 后台入口的身份（见 legacyBackgroundTenant）。
+func backgroundCtx(ctx context.Context) context.Context {
+	if _, ok := webservice.IdentityFrom(ctx); ok {
+		return ctx
+	}
+	return webservice.WithSystem(ctx, legacyBackgroundTenant)
+}
+
+// validIdentity 校验并规范化显式身份。
+func validIdentity(identity webservice.Identity) (webservice.Identity, error) {
+	identity.TenantID = strings.TrimSpace(identity.TenantID)
+	identity.UserID = strings.TrimSpace(identity.UserID)
+	identity.OwnerID = strings.TrimSpace(identity.OwnerID)
+	switch identity.Role {
+	case identityRoleAdmin, identityRoleSystem:
+	case identityRoleUser:
+		if identity.TenantID == "" {
+			return webservice.Identity{}, fmt.Errorf("webapi 存储身份：角色 %q 必须带租户", identity.Role)
+		}
+	default:
+		return webservice.Identity{}, fmt.Errorf("webapi 存储身份：未知角色 %q", identity.Role)
+	}
+	return identity, nil
+}
+
+// identityFor 解析本次访问实际使用的身份（见文件头）。
+func (s *taskStore) identityFor(ctx context.Context) (webservice.Identity, error) {
+	if identity, ok := webservice.IdentityFrom(ctx); ok {
+		return validIdentity(identity)
+	}
+	if sessionID := operation.InvocationFromContext(ctx).SessionID; sessionID != "" {
+		tenant, err := s.sessionTenant(ctx, sessionID)
+		if err != nil {
+			return webservice.Identity{}, err
+		}
+		// 会话尚无记录（见 withSessionTenant）：system("")，按会话 ID 的精确查询查不到即非任务会话。
+		return webservice.Identity{Role: identityRoleSystem, TenantID: tenant}, nil
+	}
+	if fallback := testFallbackIdentity; fallback != nil {
+		if !calledFromTest() {
+			// 测试里由生产 goroutine（处理器/钩子/后台）触发的回退：生产会报 errNoIdentity，记下供核查。
+			log.Printf("webapi 测试回退身份（生产无身份）：%s", callerChain())
+		}
+		return *fallback, nil
+	}
+	log.Printf("webapi 存储无身份：%s", callerChain())
+	return webservice.Identity{}, errNoIdentity
+}
+
+// calledFromTest 判断当前调用栈是否经过 _test.go 文件（只用于测试回退身份的诊断日志）。
+func calledFromTest() bool {
+	pcs := make([]uintptr, 64)
+	frames := runtime.CallersFrames(pcs[:runtime.Callers(3, pcs)])
+	for {
+		frame, more := frames.Next()
+		if strings.HasSuffix(frame.File, "_test.go") {
+			return true
+		}
+		if !more {
+			return false
+		}
+	}
+}
+
+// callerChain 返回 webapi 包内最近几层调用点（无身份日志用）。
+func callerChain() string {
+	var parts []string
+	for skip := 3; skip < 12 && len(parts) < 4; skip++ {
+		_, file, line, ok := runtime.Caller(skip)
+		if !ok {
+			break
+		}
+		if name := filepath.Base(file); !strings.HasPrefix(name, "store_tx.go") && !strings.HasPrefix(name, "identity.go") {
+			parts = append(parts, fmt.Sprintf("%s:%d", name, line))
+		}
+	}
+	return strings.Join(parts, " ← ")
+}
+
+// sessionTenantCap 是会话→租户缓存容量；租户不可改（WT004），缓存永不过期，只按容量淘汰。
+const sessionTenantCap = 4096
+
+// sessionTenant 在 system("") 下解析会话所属租户（TENANCY §3.6）：Hub 会话行，或 webapi
+// 记录里的会话（任务首个会话、验证/复测/报告会话、子 Agent 会话——后者 Hub 无会话行）。
+// 找不到返回 ""（不缓存：会话可能稍后才建）。
+func (s *taskStore) sessionTenant(ctx context.Context, sessionID string) (string, error) {
+	sessionID = strings.TrimSpace(sessionID)
+	if sessionID == "" {
+		return "", nil
+	}
+	if value, ok := s.sessionTenants.Load(sessionID); ok {
+		return value.(string), nil
+	}
+	var tenants []string
+	err := s.inTx(webservice.WithSystem(ctx, ""), &sql.TxOptions{ReadOnly: true}, nil, func(ctx context.Context, tx bun.Tx) error {
+		return tx.NewRaw(`SELECT tenant_id FROM (
+  SELECT tenant_id, 1 AS rank FROM chat_sessions WHERE id = ?0
+  UNION ALL SELECT tenant_id, 2 FROM webapi_tasks WHERE initial_session_id = ?0
+  UNION ALL SELECT tenant_id, 3 FROM webapi_verifications WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, 4 FROM webapi_retests WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, 5 FROM webapi_reports WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, 6 FROM webapi_task_subsessions WHERE session_id = ?0
+) found ORDER BY rank LIMIT 1`, sessionID).Scan(ctx, &tenants)
+	})
+	if err != nil || len(tenants) == 0 {
+		return "", err
+	}
+	if s.sessionTenantCount.Add(1) > sessionTenantCap {
+		s.sessionTenants.Range(func(key, _ any) bool {
+			s.sessionTenants.Delete(key)
+			return s.sessionTenantCount.Add(-1) > sessionTenantCap/2
+		})
+	}
+	s.sessionTenants.Store(sessionID, tenants[0])
+	return tenants[0], nil
+}
+
+// withSessionTenant 给没有 Hub 身份、但知道会话的节点侧入口（钩子、出口代理、事件观察者等）
+// 挂上 system(会话租户)；ctx 已有显式身份时不变。会话还没有任何记录（普通对话尚未落库、
+// 测试/本机直连会话）时挂 system("")：这些入口都按会话 ID 精确查询，查不到即“非任务会话”，
+// 与 P5b 前语义一致；需要新建根表行的写入在 system("") 下仍会 WT001 失败，不会落错租户。
+// 查询失败时原样返回（随后存储按规则报错）。
+func (s *taskStore) withSessionTenant(ctx context.Context, sessionID string) context.Context {
+	if _, ok := webservice.IdentityFrom(ctx); ok {
+		return ctx
+	}
+	tenant, err := s.sessionTenant(ctx, sessionID)
+	if err != nil {
+		return ctx
+	}
+	return webservice.WithSystem(ctx, tenant)
+}
+
+// identityTenant 返回 ctx 身份的租户（"" = 全部租户视图 / system("")）。
+func (s *taskStore) identityTenant(ctx context.Context) (string, error) {
+	identity, err := s.identityFor(ctx)
+	return identity.TenantID, err
+}
+
+// asRecordTenant（TENANCY §3.4）：全部租户视图（admin 未选租户）下对既有记录操作时，
+// 身份换成 admin(记录租户)，后续写（启动会话、推送入队、审计）落记录租户。P5b 起访问密钥不带
+// X-WSCyber-Tenant 的 system("") 经 HTTP 入口时同样处理（否则按记录启动会话会 tenant_required）；
+// user 必带租户，不受影响。只由 HTTP 路由包装调用，后台 system("") 扫描不经过这里。
+func asRecordTenant(ctx context.Context, tenantID string) context.Context {
+	identity, ok := webservice.IdentityFrom(ctx)
+	if !ok || tenantID == "" || identity.TenantID != "" || (identity.Role != identityRoleAdmin && identity.Role != identityRoleSystem) {
+		return ctx
+	}
+	identity.TenantID = tenantID
+	return webservice.WithIdentity(ctx, identity)
+}
+
+// isTenantRequired：未选租户却要新建根表行（WT001 或上游 ErrTenantRequired）。
+func isTenantRequired(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.Is(err, webservice.ErrTenantRequired) || errors.As(err, &pgErr) && pgErr.Code == "WT001"
+}
+
+// isForeignTenantRef：引用了他租户（或不可见）的对象（WT005）。
+func isForeignTenantRef(err error) bool {
+	var pgErr *pgconn.PgError
+	return errors.As(err, &pgErr) && pgErr.Code == "WT005"
+}
+
+// errIDTaken：客户端指定 ID 已被占用且对当前身份不可见（他租户，TENANCY §2.4）。
+var errIDTaken = errors.New("id_taken")
+
+// writeTenantError 把租户相关错误映射为 HTTP 响应（TENANCY §3.4）；不是这类错误返回 false。
+func writeTenantError(w http.ResponseWriter, err error) bool {
+	switch {
+	case err == nil:
+		return false
+	case isTenantRequired(err):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "tenant_required"})
+	case errors.Is(err, errIDTaken):
+		writeJSON(w, http.StatusConflict, map[string]string{"error": "id_taken"})
+	case isForeignTenantRef(err):
+		writeJSON(w, http.StatusBadRequest, map[string]string{"error": "引用的对象不存在"})
+	case errors.Is(err, errNoIdentity):
+		writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "缺少身份"})
+	default:
+		return false
+	}
+	return true
+}
+
+// requireTenant：新建顶层对象与租户设置前，全部租户视图（无租户）→ tenant_required。
+func (s *taskStore) requireTenant(ctx context.Context) (string, error) {
+	tenant, err := s.identityTenant(ctx)
+	if err != nil {
+		return "", err
+	}
+	if tenant == "" {
+		return "", webservice.ErrTenantRequired
+	}
+	return tenant, nil
+}
+
+// sessionScoped 包一个按会话事件触发的钩子：事件自带会话 ID、ctx 未必带调用上下文
+// （RunEnd/BeforeRun/ModelRequestPolicy/SessionStart/SessionEnd 等），这里按会话推断租户
+// 挂 system(t)（TENANCY §3.6）。
+func sessionScoped[E, R any](store *taskStore, sessionOf func(E) string, fn func(context.Context, E) (R, error)) func(context.Context, E) (R, error) {
+	return func(ctx context.Context, event E) (R, error) {
+		return fn(store.withSessionTenant(ctx, sessionOf(event)), event)
+	}
+}
+
+func modelRequestSession(event agenthooks.ModelRequestEvent) string { return event.SessionID }
+func runStartSession(event agenthooks.RunStartEvent) string         { return event.SessionID }
+func runEndSession(event agenthooks.RunEndEvent) string             { return event.SessionID }
+
+// sessionParent：子会话事件按父会话推断（父会话 ID 为空时用自身）。
+func sessionParent(event agenthooks.SessionEvent) string {
+	if event.ParentID != "" {
+		return event.ParentID
+	}
+	return event.SessionID
+}
+
+// usageCtx 是评估/压缩用量登记的身份（TENANCY §2.2、§3.6）：认领到会话 → system(会话租户)；
+// 认领不到（并发无法确定）→ system("")，用量行 tenant_id 为 NULL（平台级，仅管理员全部租户视图可见）。
+func (c *Capability) usageCtx(ctx context.Context, sessionID string) context.Context {
+	ctx = context.WithoutCancel(ctx)
+	if _, ok := webservice.IdentityFrom(ctx); ok {
+		return ctx
+	}
+	if sessionID != "" {
+		if tenant, err := c.store.sessionTenant(ctx, sessionID); err == nil && tenant != "" {
+			return webservice.WithSystem(ctx, tenant)
+		}
+	}
+	return webservice.WithSystem(ctx, "")
+}
+
+// currentTenantClause 把单行设置读取收窄到当前身份的租户（TENANCY §3.4）：RLS 下 system("")/
+// admin("") 能看到全部租户的行，单行设置必须显式按租户取；全部租户视图（无租户）读到“无行”
+// ＝默认值，写入由入口先 requireTenant 拒绝。
+const currentTenantClause = "tenant_id = wscyber_current_tenant()"
+
+// readSettingsRow 读当前租户的单行设置并带出 tenant_id（scanonly 列默认不在 SELECT 里）。
+func readSettingsRow[M any](ctx context.Context, s *taskStore, id string) (*M, error) {
+	return readValue(ctx, s, func(ctx context.Context, db bun.IDB) (*M, error) {
+		model := new(M)
+		err := db.NewSelect().Model(model).ColumnExpr("?TableAlias.*").Where("id = ? AND "+currentTenantClause, id).Limit(1).Scan(ctx)
+		if errors.Is(err, sql.ErrNoRows) {
+			return nil, nil
+		}
+		if err != nil {
+			return nil, err
+		}
+		return model, nil
+	})
+}

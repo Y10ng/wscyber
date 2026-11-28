@@ -145,8 +145,11 @@ func aiaAuditEntry(trace *tlsSendTrace, aiaHost, targetHost, result string, size
 // 统一写库（at 为实际获取时刻）；flush 之后才到达的条目（拨号 goroutine 收尾）各自异步写入。
 // 写库用脱离请求取消的 5s 上下文，失败只记日志，不影响握手与发送结果。
 type aiaAuditSink struct {
-	store   *taskStore
-	taskID  string
+	store  *taskStore
+	taskID string
+	// base 是创建时捕获的身份上下文（TENANCY §4.3）：flush 之后的迟到补链审计在独立 goroutine 里
+	// 写库，需要沿用发送时的租户（只取身份与调用上下文，不继承取消）。
+	base    context.Context
 	mu      sync.Mutex
 	pending []aiaAuditItem
 	flushed bool
@@ -165,7 +168,11 @@ func (s *aiaAuditSink) add(entry auditEntry, at time.Time) {
 		return
 	}
 	s.mu.Unlock()
-	go s.write(context.Background(), []aiaAuditItem{{entry, at}})
+	base := s.base
+	if base == nil {
+		base = context.Background()
+	}
+	go s.write(base, []aiaAuditItem{{entry, at}})
 }
 
 func (s *aiaAuditSink) flush(ctx context.Context) {

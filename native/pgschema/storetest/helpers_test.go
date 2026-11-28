@@ -67,6 +67,9 @@ func storeORM(t *testing.T, store *service.SQLiteStore) *bun.DB {
 	return reflect.NewAt(field.Type(), unsafe.Pointer(field.UnsafeAddr())).Elem().Interface().(*bun.DB)
 }
 
+// defaultCtx 是常规用例的请求身份：P5b 起中间件给每个请求挂身份，新建会话必须带租户。
+func defaultCtx() context.Context { return service.WithSystem(context.Background(), "default") }
+
 func createSession(t *testing.T, ctx context.Context, store *service.SQLiteStore, id string) {
 	t.Helper()
 	if err := store.CreateSession(ctx, &types.SessionRecord{

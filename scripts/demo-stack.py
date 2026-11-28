@@ -72,6 +72,30 @@ DEMO_MODEL_NAME = 'demo-scripted-model'
 PG_DEV_URL = Path.home() / '.config' / 'wscyber' / 'pg-dev.url'
 DEMO_DATABASE = 'wscyber_demo'
 DATABASE_URL_FILE = DEMO / 'database.url'
+# P5b 多租户（native/TENANCY.md §3.2）：访问密钥 bearer 请求用 X-WSCyber-Tenant 选租户；不带＝system("")（全部租户视图，
+# 不能新建任务/会话）。既有剧本都在默认租户 default 里跑；第二个演示租户由 up 以 system 身份直接插库（P7 才有管理接口）。
+DEMO_TENANT = 'default'
+BETA_TENANT, BETA_TENANT_NAME = 't-beta', '演示租户 B'
+_current_tenant = [DEMO_TENANT]  # 当前请求带的租户头；'' = 不带（全部租户视图）
+
+
+def tenant_headers():
+    tenant = _current_tenant[0]
+    return {'X-WSCyber-Tenant': tenant} if tenant else {}
+
+
+class as_tenant:
+    """with as_tenant('t-beta'): 块内 HTTP/RPC/AOP WebSocket 都带该租户头（'' = 不带）。"""
+
+    def __init__(self, tenant):
+        self.tenant = tenant
+
+    def __enter__(self):
+        self.previous = _current_tenant[0]
+        _current_tenant[0] = self.tenant
+
+    def __exit__(self, *_):
+        _current_tenant[0] = self.previous
 # 演示出口代理（PX2）：本机 SOCKS5 / HTTP CONNECT，只认虚构域名靶场 inventory.lab.example。
 PROXY_SOCKS_PORT, PROXY_HTTP_PORT = 18082, 18083
 PROXY_PORTS = {'proxy_socks5': PROXY_SOCKS_PORT, 'proxy_http': PROXY_HTTP_PORT}
@@ -1554,6 +1578,18 @@ def recreate_demo_database(pg_env):
         time.sleep(0.2)
 
 
+def ensure_beta_tenant(pg_env):
+    """以 system 身份（会话 GUC app.role=system、不设租户）插入第二个演示租户；P7 才有管理接口。"""
+    env = dict(pg_env, PGDATABASE=DEMO_DATABASE, PGOPTIONS='-c app.role=system')
+    sql = (f"INSERT INTO tenants (id, name, created_at) VALUES ('{BETA_TENANT}', '{BETA_TENANT_NAME}', "
+           f"to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) ON CONFLICT (id) DO NOTHING")
+    result = subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c', sql], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, cwd=DEMO)
+    if result.returncode != 0:
+        sys.exit(f'插入演示租户 {BETA_TENANT} 失败：{result.stderr.strip()}')
+    log(f'演示租户：{DEMO_TENANT}（默认）、{BETA_TENANT}（{BETA_TENANT_NAME}）；脚本请求头 X-WSCyber-Tenant 选租户')
+
+
 def write_database_url_file(dsn):
     DATABASE_URL_FILE.unlink(missing_ok=True)
     fd = os.open(DATABASE_URL_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -1630,6 +1666,7 @@ def cmd_up(args):
         cmd_down(None)
         sys.exit('Hub 未输出 ready，见 var/demo/hub.log')
     log(f'Hub ready：{HUB_URL}/  state={state.relative_to(ROOT)}')
+    ensure_beta_tenant(pg_env)
     configure_model()
     node = wait_for(demo_node, 30, 0.5)
     if not node:
@@ -1732,7 +1769,7 @@ def cmd_fix(args):
 def http_json(method, path, body=None, timeout=15):
     data = None if body is None else json.dumps(body).encode('utf-8')
     req = urlrequest.Request(HUB_URL + path, data=data, method=method,
-                             headers={'Authorization': 'Bearer ' + read_key(), 'Content-Type': 'application/json'})
+                             headers={'Authorization': 'Bearer ' + read_key(), 'Content-Type': 'application/json', **tenant_headers()})
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read() or b'null')
@@ -1837,7 +1874,8 @@ class AOPSocket:
         key = base64.b64encode(secrets.token_bytes(16)).decode()
         request = (f'GET /api/aop/application/ws HTTP/1.1\r\nHost: {HOST}:{HUB_PORT}\r\nUpgrade: websocket\r\n'
                    f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n'
-                   f'Authorization: Bearer {read_key()}\r\n\r\n')
+                   f'Authorization: Bearer {read_key()}\r\n'
+                   + ''.join(f'{name}: {value}\r\n' for name, value in tenant_headers().items()) + '\r\n')
         self.sock.sendall(request.encode())
         head = b''
         while b'\r\n\r\n' not in head:
@@ -2954,6 +2992,118 @@ def run_subagent_demo(args):
     log('[并行演示] PASS')
 
 
+# ---------------------------------------------------------------------------
+# tenant-idem（P5b）：访问密钥 + X-WSCyber-Tenant 在两个租户各建任务、各跑一次研究；
+# 互相 GET / 会话订阅 404 / NOT_FOUND；全部租户视图（不带租户头）列表两条；客户端 ID 撞库 409。
+# ---------------------------------------------------------------------------
+
+def tenant_probe(method, path, body=None):
+    status, value = http_json(method, path, body)
+    return status, value
+
+
+def watch_failure(session_id):
+    """经 AOP WebSocket 订阅会话事件；返回协议错误码（他租户会话应失败），订阅成功返回 ''。"""
+    sock = AOPSocket()
+    try:
+        message = sock.request(pb_bytes(28, pb_bytes(1, session_id)))  # ProtocolMessage.watch_events_request = 28
+    except RuntimeError as exc:
+        return f'closed:{exc}'
+    finally:
+        sock.close()
+    if 41 in message:
+        return pb_str(pb_decode(message[41][0]), 1)
+    return ''
+
+
+def cmd_tenant_idem(_args):
+    node = demo_node()
+    if not node:
+        sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
+    node_id = node['hello']['nodeId']
+    tenants = {DEMO_TENANT: '默认租户', BETA_TENANT: BETA_TENANT_NAME}
+    tasks = {}
+    checks = []
+
+    def check(label, ok, detail=''):
+        checks.append((label, bool(ok), detail))
+        log(f'[租户演示] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
+
+    for tenant, name in tenants.items():
+        with as_tenant(tenant):
+            task_id = f'tenant-{tenant}-' + uuid.uuid4().hex[:8]
+            task = api('PUT', f'/api/webapi/tasks/{task_id}', {
+                'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name}）。',
+                'objective': f'{name}：摸底公开接口，找出鉴权与输入限制方面的问题。',
+                'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
+            first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
+                               'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']], '',
+                               '提示：需要发送 HTTP 请求时，优先使用 webapi_http 工具以留存请求/响应证据（此提示不构成额外授权）。'])
+            ended = run_session(f'研究·{name}', task['initial_session_id'], node_id, first)
+            evidence = list_all(f'/api/webapi/tasks/{task_id}/evidence')
+            findings = list_all(f'/api/webapi/tasks/{task_id}/findings')
+            tasks[tenant] = {'id': task_id, 'session': task['initial_session_id'], 'evidence': evidence, 'findings': findings}
+            numbers = '、'.join(f['number'] for f in findings)
+            check(f'{name} 研究跑通', ended is not None and len(evidence) > 0,
+                  f'task={task_id} stop={ended.get("stopReason", "") if ended else "-"} 证据 {len(evidence)} 条 候选 {len(findings)} 个 {numbers}')
+    alpha, beta = tasks[DEMO_TENANT], tasks[BETA_TENANT]
+    # 互相 404：任务、证据、候选、任务列表里的对方；会话订阅 NOT_FOUND。
+    for viewer, owner in ((DEMO_TENANT, beta), (BETA_TENANT, alpha)):
+        with as_tenant(viewer):
+            name = tenants[viewer]
+            status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}')
+            check(f'{name} GET 对方任务 404', status == 404, f'HTTP {status}')
+            status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/evidence')
+            check(f'{name} GET 对方证据列表 404', status == 404, f'HTTP {status}')
+            if owner['evidence']:
+                status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/evidence/{owner["evidence"][0]["evidence_id"]}')
+                check(f'{name} GET 对方证据详情 404', status == 404, f'HTTP {status}')
+            if owner['findings']:
+                status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/findings/{owner["findings"][0]["finding_id"]}')
+                check(f'{name} GET 对方候选 404', status == 404, f'HTTP {status}')
+            status, _ = tenant_probe('GET', f'/api/webapi/tasks?session_id={owner["session"]}')
+            check(f'{name} 按会话查对方任务 404', status == 404, f'HTTP {status}')
+            listed = api('GET', '/api/webapi/task-list?limit=200')
+            ids = {item['task_id'] for item in listed['items']}
+            check(f'{name} 任务列表不含对方', owner['id'] not in ids, f'{len(ids)} 条')
+            code = watch_failure(owner['session'])
+            check(f'{name} 订阅对方会话事件被拒', code == 'WATCH_EVENTS_FAILED', code or '订阅成功')
+            try:
+                rpc('cyber.rpc.chat.SessionService/GetSession', {'sessionId': owner['session']})
+                check(f'{name} Connect GetSession 对方会话 NotFound', False, '读到了')
+            except RuntimeError as exc:
+                check(f'{name} Connect GetSession 对方会话 NotFound', 'HTTP 404' in str(exc), str(exc)[:80])
+            # 客户端 ID 撞库：用对方的任务 ID 新建 → 409 id_taken。
+            status, value = tenant_probe('PUT', f'/api/webapi/tasks/{owner["id"]}', {
+                'known_info': '撞库', 'objective': '撞库', 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
+            check(f'{name} 用对方任务 ID 新建 409 id_taken', status == 409 and (value or {}).get('error') == 'id_taken', f'HTTP {status} {value}')
+    # 漏洞编号租户内递增（TENANCY §2.4）：两租户本轮各自连号，B 的编号不受默认租户候选数影响
+    # （剧本重复跑时 B 接着自己的上一轮，首次跑从 WSC-000001 起）。
+    for tenant, item in tasks.items():
+        values = sorted(int(f['number'].rsplit('-', 1)[-1]) for f in item['findings'])
+        consecutive = values == list(range(values[0], values[0] + len(values))) if values else True
+        check(f'{tenants[tenant]} 漏洞编号租户内连号', consecutive, '、'.join(f['number'] for f in sorted(item['findings'], key=lambda f: f['number'])) or '无候选')
+    # 全部租户视图（不带租户头＝system("")）：列表两条都在；新建先选租户。
+    with as_tenant(''):
+        listed = api('GET', '/api/webapi/task-list?limit=200')
+        ids = {item['task_id'] for item in listed['items']}
+        check('全部租户视图任务列表两条都在', alpha['id'] in ids and beta['id'] in ids, f'{len(ids)} 条')
+        status, value = tenant_probe('PUT', '/api/webapi/tasks/tenant-none-' + uuid.uuid4().hex[:6], {
+            'known_info': 'x', 'objective': 'x', 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
+        check('全部租户视图新建任务 409 tenant_required', status == 409 and (value or {}).get('error') == 'tenant_required', f'HTTP {status}')
+        status, value = tenant_probe('GET', f'/api/webapi/tasks/{beta["id"]}')
+        check('全部租户视图可读任一租户任务', status == 200, f'HTTP {status}')
+    with as_tenant('no-such-tenant'):
+        status, _ = tenant_probe('GET', '/api/webapi/task-list')
+        check('不存在的租户头 400', status == 400, f'HTTP {status}')
+    failed = [c for c in checks if not c[1]]
+    log(f'[租户演示] 核对 {len(checks)} 项，失败 {len(failed)} 项')
+    for label, ok, detail in checks:
+        print(f'  {"✓" if ok else "✗"} {label}' + (f'  {detail}' if detail else ''))
+    if failed:
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='wscyber 本地演示环境（测试数据）', formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -2980,6 +3130,7 @@ def main():
     proxy.add_argument('mode', choices=['on', 'off'])
     sub.add_parser('proxy-demo', help=f'出口代理全链：代理档与测试连通、任务经代理研究/终端、直连对照、'
                                       f'代理宕机 fail-closed；靶场 {LAB_ORIGIN} 只能经演示代理到达')
+    sub.add_parser('tenant-idem', help=f'两租户（{DEMO_TENANT}、{BETA_TENANT}）各建任务跑研究、互相 404、全部租户视图两条、ID 撞库 409')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')
@@ -3001,7 +3152,7 @@ def main():
      'approval-demo': cmd_approval_demo, 'judge-demo': cmd_judge_demo, 'egress-demo': cmd_egress_demo, 'evidence-ref-demo': cmd_evidence_ref_demo,
      'browser-demo': cmd_browser_demo,
      'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
-     'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo}[args.command](args)
+     'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo, 'tenant-idem': cmd_tenant_idem}[args.command](args)
 
 
 if __name__ == '__main__':

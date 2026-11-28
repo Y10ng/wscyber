@@ -91,7 +91,8 @@ func (c *Capability) scheduleLocation() *time.Location {
 // startScheduler 只启动一次；首次检查在一个周期后（让本机模型节点先连上 Hub）。
 func (c *Capability) startScheduler() {
 	c.sched.once.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		// P5b 过渡：计划调度仍只处理默认租户（P5c 改为跨租户扫描 + 按记录租户处理）。
+		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
 		c.sched.cancel, c.sched.done = cancel, make(chan struct{})
 		go func() {
 			defer close(c.sched.done)

@@ -174,6 +174,10 @@ func (c *Capability) handleJudgePut(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	ctx := r.Context()
+	tenant, err := c.store.requireTenant(ctx) // 租户设置：全部租户视图须先选租户（TENANCY §7.2）
+	if writeTenantError(w, err) {
+		return
+	}
 	before, err := c.store.judgeSettings(ctx)
 	if err != nil {
 		writeError(w, http.StatusInternalServerError, "读取审批判断模型配置失败")
@@ -211,7 +215,7 @@ func (c *Capability) handleJudgePut(w http.ResponseWriter, r *http.Request) {
 			writeError(w, http.StatusInternalServerError, err.Error())
 			return
 		}
-		if next.APIKeyCipher, err = sealWithAAD(aead, judgeKeyAAD(), *key); err != nil {
+		if next.APIKeyCipher, err = sealWithAAD(aead, judgeKeyAAD(tenant), *key); err != nil {
 			writeError(w, http.StatusInternalServerError, "加密密钥失败")
 			return
 		}

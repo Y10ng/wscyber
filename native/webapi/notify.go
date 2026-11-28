@@ -109,7 +109,8 @@ func (r *notifyRuntime) reserve(now time.Time, n int) bool {
 
 func (c *Capability) startNotifier() {
 	c.notify.once.Do(func() {
-		ctx, cancel := context.WithCancel(context.Background())
+		// P5b 过渡：推送投递/运营登记/周报仍只处理默认租户（P5c 按租户）；审批终态补写按条目租户。
+		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
 		c.notify.cancel, c.notify.done = cancel, make(chan struct{})
 		interval := c.notify.interval
 		if interval <= 0 {
@@ -153,16 +154,20 @@ func (c *Capability) stopNotifier() {
 
 // ---- webhook 加密 ----
 
-func sealWebhook(aead cipher.AEAD, plain string) (string, error) {
+// webhookAAD 绑定租户（TENANCY §2.4）：同一密文挪到他租户行无法解密。
+func webhookAAD(tenantID string) []byte { return []byte(notifyWebhookAAD + ":" + tenantID) }
+
+func sealWebhook(aead cipher.AEAD, tenantID, plain string) (string, error) {
 	nonce := make([]byte, aead.NonceSize())
 	if _, err := rand.Read(nonce); err != nil {
 		return "", err
 	}
-	sealed := aead.Seal(nonce, nonce, []byte(plain), []byte(notifyWebhookAAD))
+	sealed := aead.Seal(nonce, nonce, []byte(plain), webhookAAD(tenantID))
 	return secretCipherV1 + base64.StdEncoding.EncodeToString(sealed), nil
 }
 
-func openWebhook(aead cipher.AEAD, stored string) (string, error) {
+// openWebhook 先试按租户的 AAD；default 租户再试 P5b 前的常量 AAD（已有预览数据免重填）。
+func openWebhook(aead cipher.AEAD, tenantID, stored string) (string, error) {
 	errOpen := errors.New("webhook 密文无法用当前密钥解密（密钥文件可能被替换）")
 	if !strings.HasPrefix(stored, secretCipherV1) {
 		return "", errOpen
@@ -171,19 +176,23 @@ func openWebhook(aead cipher.AEAD, stored string) (string, error) {
 	if err != nil || len(raw) < aead.NonceSize() {
 		return "", errOpen
 	}
-	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(notifyWebhookAAD))
+	plain, err := aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], webhookAAD(tenantID))
+	if err != nil && tenantID == identityDefaultTenant {
+		plain, err = aead.Open(nil, raw[:aead.NonceSize()], raw[aead.NonceSize():], []byte(notifyWebhookAAD))
+	}
 	if err != nil {
 		return "", errOpen
 	}
 	return string(plain), nil
 }
 
-func (c *Capability) decryptWebhook(stored string) (string, error) {
+// decryptWebhook 解密某租户行的 webhook（tenantID 取自该行）。
+func (c *Capability) decryptWebhook(tenantID, stored string) (string, error) {
 	aead, err := c.secrets.load(false)
 	if err != nil {
 		return "", err
 	}
-	return openWebhook(aead, stored)
+	return openWebhook(aead, tenantID, stored)
 }
 
 // validateWebhook：https URL（测试可放开 http），有 host、无 userinfo/fragment。
@@ -419,7 +428,7 @@ func (c *Capability) deliverNotifications(ctx context.Context) error {
 	if err != nil || len(items) == 0 {
 		return err
 	}
-	webhook, err := c.decryptWebhook(settings.WebhookCipher)
+	webhook, err := c.decryptWebhook(settings.TenantID, settings.WebhookCipher)
 	if err != nil {
 		return err
 	}

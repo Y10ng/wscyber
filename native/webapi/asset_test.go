@@ -581,7 +581,7 @@ func TestWebAPIAssetLaunchRealSessionsResume(t *testing.T) {
 		t.Fatalf("no agents = %d %s", status, raw)
 	}
 	sessionID := value["session_id"].(string)
-	if err := store.CreateSession(t.Context(), &types.SessionRecord{Session: &aop.Session{Id: sessionID, NodeId: "node-x", State: "open"}}); err != nil {
+	if err := store.CreateSession(webservice.WithSystem(t.Context(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: sessionID, NodeId: "node-x", State: "open"}}); err != nil {
 		t.Fatal(err)
 	}
 	status, value, raw = f.do("PUT", "/api/webapi/assets/a1/tasks/t1", "")

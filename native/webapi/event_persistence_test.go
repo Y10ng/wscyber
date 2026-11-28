@@ -21,7 +21,7 @@ func TestAOPEventNotBlockedByWebAPIWriteLock(t *testing.T) {
 		t.Fatal(err)
 	}
 	defer native.Close()
-	if err := native.CreateSession(context.Background(), &types.SessionRecord{Session: &aop.Session{Id: "synthetic-session"}}); err != nil {
+	if err := native.CreateSession(webservice.WithSystem(context.Background(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: "synthetic-session"}}); err != nil {
 		t.Fatal(err)
 	}
 	business, err := openTaskStore(database.URL)

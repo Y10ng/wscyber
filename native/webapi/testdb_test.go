@@ -7,12 +7,19 @@ import (
 
 	"github.com/uptrace/bun"
 
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
+
 	"wscyber/native/internal/testdb"
 )
 
 // 本包测试都用 PostgreSQL（native/POSTGRES.md §7.1）：TestMain 建已迁移的模板库，
 // 每个测试 newTestHub 克隆一个独立库，另配专属 state-dir（凭据密钥、出口 CA）。
-func TestMain(m *testing.M) { testdb.Main(m) }
+func TestMain(m *testing.M) {
+	// P5b 前的单租户测试直接以 t.Context() 调存储：测试 goroutine 内按 system+default 处理
+	// （生产无此回退，见 identity.go testFallbackIdentity）。
+	testFallbackIdentity = &webservice.Identity{Role: identityRoleSystem, TenantID: identityDefaultTenant}
+	testdb.Main(m)
+}
 
 // testHub 是一个测试用的 Hub 数据位置：独立 PG 库 + state-dir。
 type testHub struct {

@@ -361,6 +361,9 @@ func (c *Capability) LaunchAssetTask(ctx context.Context, assetID, taskID string
 	if errors.Is(err, errAssetTaskOther) {
 		return nil, launchFail(http.StatusConflict, "task", errAssetTaskOther.Error(), nil)
 	}
+	if errors.Is(err, errIDTaken) {
+		return nil, launchFail(http.StatusConflict, "task", errIDTaken.Error(), nil)
+	}
 	if errors.Is(err, errEgressProxyMissing) {
 		return nil, launchFail(http.StatusBadRequest, "validate", err.Error(), nil)
 	}

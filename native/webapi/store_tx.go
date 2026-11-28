@@ -5,21 +5,19 @@ import (
 	"database/sql"
 	"errors"
 	"fmt"
+	"log"
 	"slices"
-	"strings"
+	"time"
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
-
-	webservice "github.com/chainreactors/cyber/pkg/web/service"
 )
 
-// webapi 存储的事务与身份助手（native/POSTGRES.md §4.4、§5.3）。
+// webapi 存储的事务助手（native/POSTGRES.md §4.4、§5.3）。
 //
-// 每次访问都在自己的事务里执行，事务首句按 ctx 身份
+// 每次访问都在自己的事务里执行，事务首句按身份（identity.go identityFor）
 // set_config('app.role'/'app.tenant_id'/'app.user_id', …, true)：is_local=true 只在本
-// 事务有效，连接归还池后不残留。ctx 无身份时与上游 overlay 存储一致，视为
-// system + 默认租户 "default"（P5 收紧）。
+// 事务有效，连接归还池后不残留。
 //
 // 并发语义：业务代码（claim 的同指纹未决检查等；漏洞编号 P5a 起改用 webapi_counters 行锁）
 // 以所有 webapi 写事务全局串行为正确性前提。PG READ COMMITTED 下并发事务互不阻塞，
@@ -31,41 +29,16 @@ import (
 // 未提交的写；写会等本事务持有的全局锁直到 lock_timeout）。需要复用的查询写成
 // 接收 bun.IDB / bun.Tx 的函数。
 
-// webapiWriteLock 是 P3 的全局写锁键；P5 收窄为每租户键（§5.3 第 3 条）。
+// webapiWriteLock 是全局写锁键；本期不收窄（TENANCY §9），等锁超过 writeLockSlow 打日志。
 // 与上游 overlay 的 wscyber:aop:<session>、wscyber:raw_artifacts 同一命名空间、互不重叠。
 const webapiWriteLock = "wscyber:webapi:write"
 
-const (
-	identityRoleAdmin  = "admin"
-	identityRoleUser   = "user"
-	identityRoleSystem = "system"
-	// identityDefaultTenant 是基线种子里的默认租户 ID。
-	identityDefaultTenant = "default"
-)
-
-// storeIdentity 解析本次访问实际使用的身份并校验取值（规则与上游 overlay 一致）。
-func storeIdentity(ctx context.Context) (webservice.Identity, error) {
-	identity, ok := webservice.IdentityFrom(ctx)
-	if !ok {
-		return webservice.Identity{TenantID: identityDefaultTenant, Role: identityRoleSystem}, nil
-	}
-	identity.TenantID = strings.TrimSpace(identity.TenantID)
-	identity.UserID = strings.TrimSpace(identity.UserID)
-	switch identity.Role {
-	case identityRoleAdmin, identityRoleSystem:
-	case identityRoleUser:
-		if identity.TenantID == "" {
-			return webservice.Identity{}, fmt.Errorf("webapi 存储身份：角色 %q 必须带租户", identity.Role)
-		}
-	default:
-		return webservice.Identity{}, fmt.Errorf("webapi 存储身份：未知角色 %q", identity.Role)
-	}
-	return identity, nil
-}
+// writeLockSlow 是全局写锁等待的日志阈值（TENANCY §9：作为以后是否收窄的依据）。
+const writeLockSlow = time.Second
 
 // inTx 开事务、设置身份、按序取 advisory lock，再执行 fn；fn 出错或 panic 时回滚。
 func (s *taskStore) inTx(ctx context.Context, opts *sql.TxOptions, locks []string, fn func(context.Context, bun.Tx) error) error {
-	identity, err := storeIdentity(ctx)
+	identity, err := s.identityFor(ctx)
 	if err != nil {
 		return err
 	}
@@ -76,8 +49,12 @@ func (s *taskStore) inTx(ctx context.Context, opts *sql.TxOptions, locks []strin
 			return fmt.Errorf("设置 webapi 存储身份: %w", err)
 		}
 		for _, key := range locks {
+			started := time.Now()
 			if _, err := tx.ExecContext(ctx, `SELECT pg_advisory_xact_lock(hashtextextended(?, 0))`, key); err != nil {
 				return fmt.Errorf("获取 webapi 写锁: %w", err)
+			}
+			if waited := time.Since(started); waited > writeLockSlow {
+				log.Printf("webapi 写锁 %s 等待 %s：%s", key, waited.Round(time.Millisecond), callerChain())
 			}
 		}
 		return fn(ctx, tx)

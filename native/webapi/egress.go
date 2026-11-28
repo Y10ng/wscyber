@@ -352,9 +352,12 @@ func (e *egressEndpoint) authorize(req *http.Request) error {
 }
 
 func (e *egressEndpoint) authorizeRoute(req *http.Request, target egressTarget, route egressRoute, ok bool) error {
-	ctx := context.WithoutCancel(req.Context())
+	// 代理请求不带 Hub 身份：按路由令牌的会话推断租户（TENANCY §3.6）。
+	ctx := e.store.withSessionTenant(context.WithoutCancel(req.Context()), route.sessionID)
 	if !ok {
-		return e.deny(ctx, "", route, req, target, "无出口令牌或令牌已失效（未经终端出口登记的请求）")
+		// 无令牌：没有会话可推断租户；拒绝记录（task/session 都为空，不出现在任何任务视图）
+		// P5b 过渡记在默认租户（同其它后台路径，P5c 复核）。
+		return e.deny(backgroundCtx(context.WithoutCancel(req.Context())), "", route, req, target, "无出口令牌或令牌已失效（未经终端出口登记的请求）")
 	}
 	task, err := e.store.egressTaskForSession(ctx, route.sessionID)
 	if err != nil {
@@ -386,7 +389,7 @@ func (e *egressEndpoint) dialUpstream(ctx context.Context, network, address stri
 	}
 	tunnel := route.usage.takeConnect(address) // CONNECT 隧道的上游拨号（见 authorize）
 	startedAt := e.now().UTC()
-	lookup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	lookup, cancel := context.WithTimeout(e.store.withSessionTenant(context.WithoutCancel(ctx), route.sessionID), 5*time.Second)
 	defer cancel()
 	taskID := ""
 	task, err := e.store.egressTaskForSession(lookup, route.sessionID)
@@ -439,7 +442,7 @@ var errEgressNoRoute = errors.New("出口令牌已失效，不连接上游")
 
 // denyUnrouted 记录一条未带令牌、由本地中继直接拒绝的请求（浏览器在两次调用之间的后台请求）。
 func (e *egressEndpoint) denyUnrouted(sessionID, tool string, req *http.Request, reason string) {
-	ctx := context.WithoutCancel(req.Context())
+	ctx := e.store.withSessionTenant(context.WithoutCancel(req.Context()), sessionID)
 	taskID := ""
 	if task, err := e.store.egressTaskForSession(ctx, sessionID); err == nil && task != nil {
 		taskID = task.ID
@@ -517,7 +520,7 @@ func (e *egressEndpoint) flowCompleted(ctx context.Context, event toolhooks.Flow
 		}
 		e.mu.RUnlock()
 	}
-	ctx = context.WithoutCancel(ctx)
+	ctx = e.store.withSessionTenant(context.WithoutCancel(ctx), route.sessionID)
 	taskID := ""
 	if route.sessionID != "" {
 		task, err := e.store.egressTaskForSession(ctx, route.sessionID)

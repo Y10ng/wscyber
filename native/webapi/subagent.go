@@ -477,7 +477,8 @@ func (c *Capability) observeSubsessionUsage(event *aop.Event) {
 	row := &subsessionUsageModel{ID: id, SessionID: event.SessionId, TaskID: taskID, Model: usage.GetModel(),
 		InputTokens: int64(usage.GetInputTokens()), OutputTokens: int64(usage.GetOutputTokens()), TotalTokens: int64(total),
 		CacheReadTokens: int64(usage.GetDetail()["cache_read"]), CacheWriteTokens: int64(usage.GetDetail()["cache_write"]), CreatedAt: at.Format(time.RFC3339Nano)}
-	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
+	// 事件观察者无调用上下文：按子会话（webapi_task_subsessions）推断租户（TENANCY §3.6）。
+	ctx, cancel := context.WithTimeout(c.store.withSessionTenant(context.Background(), event.SessionId), 5*time.Second)
 	defer cancel()
 	if err := c.store.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewInsert().Model(row).On("CONFLICT (id) DO NOTHING").Exec(ctx)
@@ -512,8 +513,9 @@ func (c *Capability) subagentSubscriptions(registry *corehooks.Registry) []*core
 			}
 			return struct{}{}, nil
 		}),
-		agenthooks.SessionStart.On(registry, "wscyber-webapi-subsession-start", c.subagentSessionStart),
-		agenthooks.SessionEnd.On(registry, "wscyber-webapi-subsession-end", c.subagentSessionEnd),
+		// 子会话钩子按父会话推断租户（子会话此时可能还没有 Hub/任务行）。
+		agenthooks.SessionStart.On(registry, "wscyber-webapi-subsession-start", sessionScoped(c.store, sessionParent, c.subagentSessionStart)),
+		agenthooks.SessionEnd.On(registry, "wscyber-webapi-subsession-end", sessionScoped(c.store, sessionParent, c.subagentSessionEnd)),
 	}
 }
 

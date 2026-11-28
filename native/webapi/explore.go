@@ -187,7 +187,7 @@ func (c *Capability) registerExplore(scope *extension.Scope, registry *corehooks
 	if err := extension.Add(scope, contribution); err != nil && !errors.Is(err, resource.ErrTypeUnknown) {
 		return nil, err
 	}
-	return agenthooks.RunEnd.On(registry, "wscyber-webapi-explore", tracker.runEnd), nil
+	return agenthooks.RunEnd.On(registry, "wscyber-webapi-explore", sessionScoped(c.store, runEndSession, tracker.runEnd)), nil
 }
 
 func (x *exploreTracker) runEnd(ctx context.Context, event agenthooks.RunEndEvent) (struct{}, error) {

@@ -153,6 +153,9 @@ func (s *taskStore) saveReport(ctx context.Context, id, taskID string, items []R
 		}
 		var saved reportModel
 		if err := tx.NewSelect().Model(&saved).Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
+			if errors.Is(err, sql.ErrNoRows) && inserted == 0 {
+				return errIDTaken // 插不进又读不到：ID 被他租户占用（TENANCY §2.4）
+			}
 			return err
 		}
 		if saved.TaskID != taskID {

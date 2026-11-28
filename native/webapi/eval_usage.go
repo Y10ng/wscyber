@@ -167,7 +167,7 @@ func (c *Capability) recordEvaluatorUsage(ctx context.Context, request *provider
 		InputTokens: int64(usage.GetInputTokens()), OutputTokens: int64(usage.GetOutputTokens()), TotalTokens: int64(total),
 		CacheReadTokens: int64(usage.GetDetail()["cache_read"]), CacheWriteTokens: int64(usage.GetDetail()["cache_write"]),
 		CreatedAt: time.Now().UTC().Format(time.RFC3339Nano)}
-	writeCtx, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	writeCtx, cancel := context.WithTimeout(c.usageCtx(ctx, sessionID), 5*time.Second)
 	defer cancel()
 	if err := c.store.write(writeCtx, nil, func(ctx context.Context, tx bun.Tx) error {
 		_, err := tx.NewInsert().Model(row).Exec(ctx)

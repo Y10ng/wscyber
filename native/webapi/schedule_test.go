@@ -365,7 +365,7 @@ func TestWebAPIScheduleSessionRunningRealSessions(t *testing.T) {
 	if running, err := launcher.SessionRunning(t.Context(), "missing"); err != nil || running {
 		t.Fatalf("missing session = %v %v", running, err)
 	}
-	if err := store.CreateSession(t.Context(), &types.SessionRecord{Session: &aop.Session{Id: "s1", NodeId: "node-x", State: "open"}}); err != nil {
+	if err := store.CreateSession(webservice.WithSystem(t.Context(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: "s1", NodeId: "node-x", State: "open"}}); err != nil {
 		t.Fatal(err)
 	}
 	user := &aop.Event{SessionId: "s1", TurnId: "turn-1", Id: "ev-1", Emitter: "cyber.web", Payload: &aop.Event_Message{Message: &aop.Message{Id: "m1", Role: "user", Content: []*aop.Content{{Value: &aop.Content_Text{Text: &aop.TextContent{Text: "开始探索任务。"}}}}}}}

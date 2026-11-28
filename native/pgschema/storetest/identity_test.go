@@ -48,29 +48,62 @@ func TestIdentityHelpers(t *testing.T) {
 	}
 }
 
-// 无身份 ctx（上游后台路径全是 context.Background()）落默认租户。
-func TestWritesWithoutIdentityLandInDefaultTenant(t *testing.T) {
+// P5b（TENANCY §3.5）：无身份 ctx（上游后台路径全是 context.Background()）＝ system("")：
+// 跨租户读写子表（租户从父行继承），不能新建根表行（CreateSession → ErrTenantRequired）。
+func TestWritesWithoutIdentityAreCrossTenantSystem(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
-	createSession(t, ctx, f.store, "s1")
-	if err := f.store.AddAOPEvent(ctx, "s1", messageEvent("e1", "s1", "x")); err != nil {
-		t.Fatal(err)
+	addTenant(t, f.raw, "t2")
+	createSession(t, service.WithSystem(context.Background(), "t2"), f.store, "s2")
+	createSession(t, defaultCtx(), f.store, "s1")
+	bg := context.Background()
+	if err := f.store.CreateSession(bg, nobodyRecord()); !errors.Is(err, service.ErrTenantRequired) {
+		t.Fatalf("background CreateSession = %v, want ErrTenantRequired", err)
 	}
-	if err := f.store.SaveAOPRequest(ctx, "req-1", "CancelTurn", []byte{1}, &aop.CancelTurnResponse{}); err != nil {
-		t.Fatal(err)
-	}
-	if _, err := f.store.SyncArtifactEvents(ctx, []*aop.Event{artifactEvent(t, "a1")}, 0); err != nil {
-		t.Fatal(err)
-	}
-	for _, query := range []string{
-		`SELECT tenant_id FROM chat_sessions WHERE id = 's1'`,
-		`SELECT tenant_id FROM chat_aop_events WHERE event_id = 'e1'`,
-		`SELECT tenant_id FROM aop_request_ledger WHERE request_id = 'req-1'`,
-		`SELECT tenant_id FROM raw_artifacts WHERE event_id = 'a1'`,
-	} {
-		if tenant := tenantOf(t, f.raw, query); tenant != "default" {
-			t.Errorf("%s = %q, want default", query, tenant)
+	for _, session := range []string{"s1", "s2"} {
+		if _, err := f.store.GetSession(bg, session); err != nil {
+			t.Fatalf("background GetSession(%s): %v", session, err)
 		}
+		if err := f.store.AddAOPEvent(bg, session, messageEvent("e-"+session, session, "x")); err != nil {
+			t.Fatalf("background append %s: %v", session, err)
+		}
+	}
+	if tenant := tenantOf(t, f.raw, `SELECT tenant_id FROM chat_aop_events WHERE event_id = 'e-s2'`); tenant != "t2" {
+		t.Fatalf("inherited tenant = %q", tenant)
+	}
+	// 无租户的请求账本行是平台级（NULL）。
+	if err := f.store.SaveAOPRequest(bg, "req-bg", "CancelTurn", []byte{1}, &aop.CancelTurnResponse{}); err != nil {
+		t.Fatal(err)
+	}
+	var ledgerTenant *string
+	if err := f.raw.QueryRowContext(bg, `SELECT tenant_id FROM aop_request_ledger WHERE request_id = 'req-bg'`).Scan(&ledgerTenant); err != nil || ledgerTenant != nil {
+		t.Fatalf("background ledger tenant = %v %v", ledgerTenant, err)
+	}
+}
+
+// 节点制品（上游以 Background 调 archiveArtifactEvents，经 SyncArtifactEvents 同路径）：无租户身份时
+// 按事件 session_id 查会话租户分组写；会话不存在的制品丢弃。
+func TestArtifactArchiveFollowsSessionTenant(t *testing.T) {
+	f := newFixture(t)
+	addTenant(t, f.raw, "t2")
+	createSession(t, service.WithSystem(context.Background(), "t2"), f.store, "s2")
+	createSession(t, defaultCtx(), f.store, "s1")
+	in1, in2, orphan := artifactEvent(t, "a-s1"), artifactEvent(t, "a-s2"), artifactEvent(t, "a-orphan")
+	in1.SessionId, in2.SessionId, orphan.SessionId = "s1", "s2", "missing"
+	if err := service.ArchiveArtifactEventsForTest(f.store, context.Background(), []*aop.Event{in1, in2, orphan}); err != nil {
+		t.Fatal(err)
+	}
+	for event, want := range map[string]string{"a-s1": "default", "a-s2": "t2"} {
+		if tenant := tenantOf(t, f.raw, `SELECT tenant_id FROM raw_artifacts WHERE event_id = ?`, event); tenant != want {
+			t.Errorf("%s tenant = %q, want %q", event, tenant, want)
+		}
+	}
+	if n := countRows(t, f.raw, `SELECT count(*) FROM raw_artifacts WHERE event_id = 'a-orphan'`); n != 0 {
+		t.Fatalf("orphan artifact archived: %d", n)
+	}
+	// 浏览器 SyncArtifacts 带请求身份：只见本租户的制品。
+	page, err := f.store.SyncArtifactEvents(service.WithSystem(context.Background(), "t2"), nil, 0)
+	if err != nil || len(page) != 1 || page[0].GetEvent().GetId() != "a-s2" {
+		t.Fatalf("t2 artifact page = %v %v", page, err)
 	}
 }
 
@@ -104,20 +137,19 @@ func TestWithSystemTenantIsApplied(t *testing.T) {
 	if tenant := tenantOf(t, f.raw, `SELECT tenant_id FROM chat_sessions WHERE id = 's-user'`); tenant != "t2" {
 		t.Fatalf("user session tenant = %q", tenant)
 	}
-	// 跨租户 system（无租户）不能新建根表行：WT001。
-	err := f.store.CreateSession(service.WithSystem(context.Background(), ""), nobodyRecord())
-	if pgCode(err) != "WT001" {
-		t.Fatalf("system without tenant create = %v (code %q), want WT001", err, pgCode(err))
+	// 跨租户 system / admin（无租户）不能新建会话：ErrTenantRequired（不等 WT001）。
+	for _, identity := range []service.Identity{{Role: "system"}, {Role: "admin"}} {
+		err := f.store.CreateSession(service.WithIdentity(context.Background(), identity), nobodyRecord())
+		if !errors.Is(err, service.ErrTenantRequired) {
+			t.Fatalf("%s without tenant create = %v, want ErrTenantRequired", identity.Role, err)
+		}
 	}
-	// 当前已知限制（P5b 改为无身份＝system("")）：无身份 ctx 视为 system(default)，0010 起 t2 的会话对它不可见，
-	// 追加事件时继承触发器找不到父行（WT003）。
-	err = f.store.AddAOPEvent(context.Background(), "s2", messageEvent("e-bg", "s2", "x"))
-	if pgCode(err) != "WT003" {
-		t.Fatalf("background append to t2 session = %v (code %q), want WT003", err, pgCode(err))
-	}
-	// 同理 system(default) 读不到 t2 的会话；system(t2) 与 system("") 可以。
-	if _, err := f.store.GetSession(context.Background(), "s2"); err == nil {
+	// system(default) 读不到 t2 的会话，追加事件时继承触发器找不到父行（WT003）；system(t2)、system("") 可以。
+	if _, err := f.store.GetSession(defaultCtx(), "s2"); err == nil {
 		t.Fatal("system(default) 不应读到 t2 的会话")
+	}
+	if err := f.store.AddAOPEvent(defaultCtx(), "s2", messageEvent("e-def", "s2", "x")); pgCode(err) != "WT003" {
+		t.Fatalf("default append to t2 session = %v (code %q), want WT003", err, pgCode(err))
 	}
 	for _, ctx := range []context.Context{service.WithSystem(context.Background(), "t2"), service.WithSystem(context.Background(), "")} {
 		if _, err := f.store.GetSession(ctx, "s2"); err != nil {

@@ -6,6 +6,9 @@ import (
 	"crypto/x509"
 	"encoding/json"
 	"fmt"
+	aop "github.com/chainreactors/cyber/aop"
+	types "github.com/chainreactors/cyber/core/types"
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
 	"io"
 	"net"
 	"net/http"
@@ -297,7 +300,16 @@ func TestEgressSessionAttributionAndNoToken(t *testing.T) {
 			t.Fatalf("%s rows = %+v", session, rows)
 		}
 	}
-	// 普通对话：放行并记录，task_id 空。
+	// 普通对话：放行并记录，task_id 空。生产中普通对话总有 Hub 会话行（OpenSession 建），
+	// P5b 起出口记录按会话行推断租户（TENANCY §3.6）。
+	native, err := webservice.NewSQLiteStore(f.database.DSN(), SchemaModule())
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer native.Close()
+	if err := native.CreateSession(webservice.WithSystem(t.Context(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: "plain-chat", NodeId: "node-x", State: "open"}}); err != nil {
+		t.Fatal(err)
+	}
 	plain := f.call(t, operation.Invocation{SessionID: "plain-chat", TurnID: "t", CallID: "c"})
 	if status, body := plain.get(t, f.outside.url("/free")); status != 200 || body != "outside reached" {
 		t.Fatalf("plain session = %d %q", status, body)

@@ -6,6 +6,7 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	service "github.com/chainreactors/cyber/pkg/web/service"
 	"testing"
 	"time"
 
@@ -16,7 +17,7 @@ import (
 
 func TestSessionCRUD(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	now := time.Date(2026, 11, 22, 10, 0, 0, 0, time.UTC)
 	record := sessionRecord("s1", "node-a", "第一个会话", now)
 	record.AgentName = "cyber"
@@ -69,7 +70,7 @@ func TestSessionCRUD(t *testing.T) {
 
 func TestListSessionPagePaginationAndFilters(t *testing.T) {
 	f := newFixture(t)
-	ctx := t.Context()
+	ctx := service.WithSystem(t.Context(), "default")
 	base := time.Date(2026, 11, 22, 0, 0, 0, 0, time.UTC)
 	for i := range 125 {
 		record := sessionRecord(fmt.Sprintf("s-%03d", i), "offline", fmt.Sprintf("Task %03d", i), base.Add(time.Duration(i)*time.Second))
@@ -155,7 +156,7 @@ func TestListSessionPagePaginationAndFilters(t *testing.T) {
 // 中文标题与 Unicode 大小写；同一 updated_at 时按 id 字节序倒序。
 func TestListSessionPageSearchUnicodeAndTieOrder(t *testing.T) {
 	f := newFixture(t)
-	ctx := t.Context()
+	ctx := service.WithSystem(t.Context(), "default")
 	at := time.Date(2026, 11, 22, 8, 0, 0, 0, time.UTC)
 	for _, rec := range []*types.SessionRecord{
 		sessionRecord("s-a", "n", "登录接口越权测试", at),
@@ -189,7 +190,7 @@ func TestListSessionPageSearchUnicodeAndTieOrder(t *testing.T) {
 
 func TestSessionJSONDropsRetiredScanKeysAndDerivedExtensions(t *testing.T) {
 	f := newFixture(t)
-	ctx := context.Background()
+	ctx := defaultCtx()
 	createSession(t, ctx, f.store, "s1")
 	session, err := f.store.GetSession(ctx, "s1")
 	if err != nil {

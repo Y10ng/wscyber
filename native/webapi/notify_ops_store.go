@@ -52,7 +52,7 @@ type notificationOpsModel struct {
 }
 
 func (s *taskStore) notifyOpsSettings(ctx context.Context) (*notifyOpsSettingsModel, error) {
-	return readOptional[notifyOpsSettingsModel](ctx, s, "id = ?", notifyChannelWeCom)
+	return readOptional[notifyOpsSettingsModel](ctx, s, "id = ? AND "+currentTenantClause, notifyChannelWeCom)
 }
 
 // putNotifySettingsAll 单事务写推送配置与运营通知开关。

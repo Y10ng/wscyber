@@ -463,7 +463,7 @@ func TestTaskDeleteRealNativeSession(t *testing.T) {
 	defer store.Close()
 	launcher := apiLauncher{api: webservice.NewService(webservice.ServiceConfig{Store: store}).API()}
 	for _, id := range []string{"s-del", "s-keep"} {
-		if err := store.CreateSession(t.Context(), &types.SessionRecord{Session: &aop.Session{Id: id, NodeId: "node-x", State: "open"}}); err != nil {
+		if err := store.CreateSession(webservice.WithSystem(t.Context(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: id, NodeId: "node-x", State: "open"}}); err != nil {
 			t.Fatal(err)
 		}
 		event := &aop.Event{SessionId: id, TurnId: "turn-1", Id: "ev-" + id, Emitter: "cyber.web", Payload: &aop.Event_Message{Message: &aop.Message{Id: "m-" + id, Role: "user", Content: []*aop.Content{{Value: &aop.Content_Text{Text: &aop.TextContent{Text: "合成消息"}}}}}}}

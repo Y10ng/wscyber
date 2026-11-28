@@ -231,7 +231,7 @@ func TestJudgeSettingsAPI(t *testing.T) {
 		t.Fatalf("custom jev = %v", view)
 	}
 	var row judgeSettingsModel
-	if err := c.store.sysORM(t).NewSelect().Model(&row).Where("id = ?", judgeSettingsID).Scan(t.Context()); err != nil || row.APIKeyCipher == "" || strings.Contains(row.APIKeyCipher, secret) {
+	if err := c.store.sysORM(t).NewSelect().Model(&row).ColumnExpr("?TableAlias.*").Where("id = ?", judgeSettingsID).Scan(t.Context()); err != nil || row.APIKeyCipher == "" || strings.Contains(row.APIKeyCipher, secret) {
 		t.Fatalf("cipher row = %+v %v", row, err)
 	}
 	if key, err := c.judgeAPIKey(row); err != nil || key != secret {

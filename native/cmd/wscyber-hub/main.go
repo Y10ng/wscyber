@@ -319,7 +319,8 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	// 覆盖初始化后、host 接管前的失败路径；Capability.Close 可重复调用。
 	defer func() { _ = webapiCapability.Close(context.Background()) }()
 	config.Management.Capabilities = append(config.Management.Capabilities, webapiCapability)
-	config.Extensions = append(config.Extensions, versionExtension(currentBuildInfo(manifestSHA)))
+	config.Extensions = append(config.Extensions, versionExtension(currentBuildInfo(manifestSHA)),
+		authenticatorExtension(webapiCapability.AccessKeyAuthenticator(key)))
 	if assets != nil {
 		config.Static = assets
 		config.Extensions = append(config.Extensions, uiFallbackExtension(assets))

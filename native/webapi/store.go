@@ -6,6 +6,8 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"sync"
+	"sync/atomic"
 	"time"
 
 	"github.com/uptrace/bun"
@@ -195,6 +197,9 @@ type taskStore struct {
 	// database 是打开 orm 用的连接串（不回显）；只供测试另开 system("") 核对池（P5a 起强制 RLS，
 	// 不带身份的直接查询读不到任何行）。
 	database pgschema.DatabaseURL
+	// sessionTenants 缓存会话→租户（TENANCY §3.6，见 identity.go sessionTenant）。
+	sessionTenants     sync.Map
+	sessionTenantCount atomic.Int64
 }
 
 // openTaskStore 用 pgschema 的统一连接参数打开 webapi 池，并要求库已迁移到
@@ -329,6 +334,9 @@ func (s *taskStore) SaveWithScenario(ctx context.Context, id, knownInfo, objecti
 		}
 		var existing taskModel
 		if err := tx.NewSelect().Model(&existing).Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
+			if errors.Is(err, sql.ErrNoRows) {
+				return errIDTaken // 插不进又读不到：ID 被他租户占用（TENANCY §2.4）
+			}
 			return err
 		}
 		existingOrigins, err := decodeOrigins(existing.OriginsJSON)

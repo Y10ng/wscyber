@@ -84,7 +84,7 @@ func (f *globalFixture) getJSON(path string, out any) {
 
 func (f *globalFixture) session(id string) {
 	f.t.Helper()
-	if err := f.native.CreateSession(context.Background(), &types.SessionRecord{Session: &aop.Session{Id: id}}); err != nil {
+	if err := f.native.CreateSession(webservice.WithSystem(context.Background(), identityDefaultTenant), &types.SessionRecord{Session: &aop.Session{Id: id}}); err != nil {
 		f.t.Fatal(err)
 	}
 }

@@ -49,7 +49,7 @@ func startTestHub(t *testing.T) (srv *httptest.Server, database testHub, closeFn
 	if err != nil {
 		t.Fatalf("NewHandler: %v", err)
 	}
-	srv = httptest.NewServer(handler)
+	srv = httptest.NewServer(defaultTenantHeader(handler))
 	closeFn = func() {
 		srv.Close()
 		_ = set.Close(context.Background())
@@ -57,6 +57,22 @@ func startTestHub(t *testing.T) (srv *httptest.Server, database testHub, closeFn
 		_ = capability.Close(context.Background())
 	}
 	return srv, database, closeFn
+}
+
+// testNoTenantHeader 让 defaultTenantHeader 不补租户头（测全部租户视图 / system("")）。
+const testNoTenantHeader = "X-Test-No-Tenant"
+
+// defaultTenantHeader：P5b 起访问密钥 bearer 不带 X-WSCyber-Tenant＝system("")（未选租户，
+// 不能新建任务）。既有单租户测试按 default 租户运行：bearer 请求缺省补头（节点 WS 除外）。
+func defaultTenantHeader(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Header.Get(testNoTenantHeader) != "" {
+			r.Header.Del(testNoTenantHeader)
+		} else if r.Header.Get(webservice.TenantHeader) == "" && strings.HasPrefix(r.Header.Get("Authorization"), "Bearer ") && r.URL.Path != webpkg.NodeWebSocketPath {
+			r.Header.Set(webservice.TenantHeader, identityDefaultTenant)
+		}
+		next.ServeHTTP(w, r)
+	})
 }
 
 func putTask(t *testing.T, client *http.Client, baseURL, id, body, token string) (int, []byte) {

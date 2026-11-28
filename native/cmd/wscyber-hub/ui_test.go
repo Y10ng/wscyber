@@ -208,7 +208,9 @@ func TestUIStaticNativeRoutes(t *testing.T) {
 		{"POST", "/cyber.rpc.chat.SessionService/ListSessions", key, "application/json", 200},
 		{"POST", "/cyber.rpc.scan.ScanService/ListScans", key, "text/plain", 404},
 		{"POST", "/cyber.rpc.unknown.Service/Unknown", key, "text/plain", 404},
-		{"GET", "/cyber.rpc.unknown.Service", "", "text/plain", 404},
+		// P5b（TENANCY §3.3）：/cyber.rpc. 前缀无凭据一律 401（门禁先于路由）；带凭据未知服务仍 404。
+		{"GET", "/cyber.rpc.unknown.Service", "", "application/json", 401},
+		{"GET", "/cyber.rpc.unknown.Service", key, "text/plain", 404},
 		{"GET", "/ioa/data", key, "text/plain", 404},
 		{"GET", "/ioa", "", "text/plain", 404},
 		{"GET", "/readyz", "", "text/plain", 404},
