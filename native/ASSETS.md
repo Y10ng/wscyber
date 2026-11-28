@@ -6,7 +6,7 @@
 - 列表每项额外返回 `overdue_vulns`（int，始终输出，无则 0；详情接口不新增此字段）：该资产的漏洞条目按总览同一 `vulnTodo`、`triage.view` 与 Hub 本地日期判定的逾期数，归档资产也照常计算。只计 new/present 且处置 open/fixing、有效期限早于今天的条目；期限当天、已修复、误报、接受风险不计。使用最早存在事件与 SLA 派生期限；多个候选归并为一个条目只计一次。
   - 总览范围不变：**未归档资产逾期之和 + 无资产任务漏洞逾期数 = 总览 `vulns.overdue`**（同一数据与本地日期）；归档资产自身有计数，但不计入总览。全部漏洞均属于未归档资产时，资产逾期之和才等于总览。
   - 批量计算：共享 triage 上下文 3 次查询 + 候选/归并关系 1 次 + 验证/复测结果 UNION ALL 1 次，不按资产逐个查询。未同步候选在内存按 C3 端点键归组，已有人工归并优先，不为列表计数写入漏洞库。
-- `PUT /assets/{id}`（id 由客户端生成，规则同任务 id）`{name, owner, environment, known_info, objective, origins[], forbidden, scope?, approval?, archived?}`：整份覆盖、保存即生效，新建 201、更新 200（保留 `created_at`）。校验：name 去首尾空白后必填、≤128 字；origins ≥1，规范化/去重/排序同任务；scope/approval 枚举同 `POLICY.md`，空＝`origins`/`high_risk`。未知字段忽略。
+- `PUT /assets/{id}`（id 由客户端生成，规则同任务 id）`{name, owner, environment, known_info, objective, origins[], forbidden, scope?, approval?, archived?}`：整份覆盖、保存即生效，新建 201、更新 200（保留 `created_at`）。校验：name 去首尾空白后必填、≤128 字；origins ≥1，规范化/去重/排序同任务；scope/approval 枚举同 `POLICY.md`，空＝`origins`/`off`（审批默认不开）。未知字段忽略。
 - Asset = 以上字段 + `id, created_at, updated_at, credentials:[{id,label,username,has_secret,note,updated_at}]`；**任何响应都不含 secret**。
 - `PUT /assets/{id}/credentials/{cid}` `{label, username, secret?, note}`（未知字段 400）：secret 省略或 `""` 保留原值；`cid` 已属其他资产 409。`DELETE` 同路径，不存在 404。两者返回资产视图。
 - 密文：AES-256-GCM（AAD 绑定 asset_id+credential_id），列存 `v1:base64(nonce‖密文)`。密钥 `<state-dir>/webapi-secrets.key`（独立于 PostgreSQL 数据库，64 位 hex，0600 普通文件，首次写 secret 时 `O_EXCL` 生成）。库中已有密文而密钥缺失：写新 secret 与发起任务均报“密钥文件缺失…不会生成新密钥覆盖”，原密文保留；权限非 0600 拒用。
@@ -38,7 +38,7 @@
   - 全局并发上限 2：统计各资产最近一次 `launched` 计划任务中仍在运行的数量（无法核对按运行中计）；达到上限本轮不发起、保持到期、不记 run，下轮再试。只计计划任务，不含手动发起的任务。
   - 归档资产记 skipped；`enabled=false` 不会到期（`next_run_at` 为空），不发起不记录。期间人为重新保存计划时，按新的 `next_run_at` 处理，不覆盖。
   - Hub 关闭打断进行中的发起：不记 failed，`next_run_at` 不推进，重启后同一 `scheduled_for`（若期间未跨过下一次触发）用同 task_id 续完。
-- 计划任务的审批沿用任务策略（资产默认）；无人值守时待审批 10 分钟超时拒绝（B1 现状）。
+- 计划任务的审批沿用任务策略（资产默认，缺省 off）；计划任务是无人值守任务：需人工审批的操作直接拒绝、记录并按“审批通知”开关推送，不挂起等待（AP1，见 `APPROVAL_RULES.md` §3）。
 
 ## 计划后续（C2b 后端）
 

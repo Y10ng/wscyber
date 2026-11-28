@@ -40,6 +40,9 @@ const (
 	httpTimeout     = 30 * time.Second
 )
 
+// reviewRecheckDenied 是发送前复核需人工但本调用未获批时的未发送原因（纠正 3：不记 review_required，以免锁住本轮）。
+const reviewRecheckDenied = "发送前复核：该请求按当前规则需人工审批，但本调用未经审批（规则可能刚变更或读取失败）；未发送，可重新发起以进入审批"
+
 type httpToolArguments struct {
 	Method  string            `json:"method" jsonschema:"required,description=HTTP method"`
 	URL     string            `json:"url" jsonschema:"required,description=Absolute HTTP(S) URL within the saved task authorization"`
@@ -310,31 +313,46 @@ func (t *httpTool) Execute(ctx context.Context, arguments string) (*aop.ToolResu
 	if err != nil {
 		return finish(inputError("请求构造失败：" + err.Error() + "；0发送；请修正 method/url/headers/body 后重试"))
 	}
-	switch decision, reason := httpPolicyDecision(policy, task.Origins, req, args.Headers, body); decision {
+	switch decision, reason := t.store.httpPolicyDecision(ctx, task, policy, req, args.Headers, body); decision {
 	case "denied":
 		// 超出授权 origins 是模型可自行修正的输入错误：留 denied 证据、不终止本轮。
 		result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, decision, reason+"；请改用任务授权 origins 内的 URL")
 		return finish(result)
+	case "rule_denied":
+		// 审批规则拒绝（通常已在原生 tool.before 拦下；此处兜底）：记 denied，不触发未决保护。
+		result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, "denied", "审批规则拒绝："+reason)
+		return finish(result)
 	case "review_required":
-		// 审批由原生 tool.before 挂起处理；这里只拒绝未经人工批准却需审批的调用（如无审批扩展的装配）。
+		// 审批由原生 tool.before 挂起处理；已获批的照常发送。发送前复核得“需人工”而本调用未获批（规则刚变更、
+		// 读规则失败、或装配里没有审批扩展）时记不阻断的 denied（sent=false）：不进未决集合、不锁住本轮，模型可重新发起以进入审批。
 		if !t.approvals.isApproved(inv) {
-			result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, decision, reason+"；未经人工审批")
+			result, _ := t.recordUnsent(ctx, inv, task.ID, req, body, "denied", reviewRecheckDenied+"（"+reason+"）")
 			return finish(result)
 		}
 	}
 	return finish(httpSendResult(requestRecorder{store: t.store, secrets: t.secrets, inv: inv, taskID: task.ID}.send(ctx, req, body)))
 }
 
-// httpPolicyDecision 是 webapi_http 与一键重放共用的发送前判定（策略由调用方每次现读）：
-// scope=origins 且 origin 不在任务授权内 → "denied"；httpReviewReason 非空 → "review_required"；否则放行（""）。
-func httpPolicyDecision(policy TaskPolicy, origins []string, req *http.Request, headers map[string]string, body []byte) (string, string) {
-	if decision, reason := httpScopeDecision(policy, origins, req); decision != "" {
-		return decision, reason
+// httpPolicyDecision 是 webapi_http、一键重放与越权对比变体共用的发送前判定（策略与审批规则由调用方每次现读）：
+// scope=origins 且 origin 不在任务授权内 → "denied"（规则不能推翻）；规则层拒绝 → "rule_denied"；
+// 需人工 → "review_required"；否则放行（""）。规则层见 approval_rules.go。
+func (s *taskStore) httpPolicyDecision(ctx context.Context, task *Task, policy TaskPolicy, req *http.Request, headers map[string]string, body []byte) (string, string) {
+	decision, reason, _ := s.httpGateDecision(ctx, task, policy, req, headers, body)
+	return decision, reason
+}
+
+func (s *taskStore) httpGateDecision(ctx context.Context, task *Task, policy TaskPolicy, req *http.Request, headers map[string]string, body []byte) (string, string, gateDecision) {
+	if decision, reason := httpScopeDecision(policy, task.Origins, req); decision != "" {
+		return decision, reason, gateDecision{Outcome: gateDeny}
 	}
-	if reason := httpReviewReason(policy.Approval, req.Method, req.URL.String(), headers, body); reason != "" {
-		return "review_required", reason
+	gate := s.gateDecide(ctx, task.ID, policy.Approval, gateInput{Tool: ruleToolHTTP, HTTP: newGateHTTP(req, headers, body)})
+	switch gate.Outcome {
+	case gateDeny:
+		return "rule_denied", gate.Reason, gate
+	case gateReview, gateJudge:
+		return "review_required", gate.Reason, gate
 	}
-	return "", ""
+	return "", "", gate
 }
 
 // httpScopeDecision 是 httpPolicyDecision 的范围部分（人工 Repeater 只取这一部分，见 repeater.go）：

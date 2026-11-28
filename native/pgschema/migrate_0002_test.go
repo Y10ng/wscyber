@@ -34,7 +34,7 @@ func TestMigrate0002OnBaselineWithData(t *testing.T) {
 		t.Fatalf("应用 0001: %v %v", result.Applied, err)
 	}
 	status, err := pgschema.Status(ctx, db)
-	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007"}) || status.Current() {
+	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008"}) || status.Current() {
 		t.Fatalf("停在 0001 的状态 %+v %v", status, err)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); !errors.Is(err, pgschema.ErrSchemaNotCurrent) {
@@ -66,7 +66,7 @@ VALUES ('n-old', 'approval:op-old', 'approval_pending', 'task-old', '', '', '', 
 		}
 		want := []string(nil)
 		if i == 0 {
-			want = []string{"0002", "0003", "0004", "0005", "0006", "0007"}
+			want = []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008"}
 		}
 		if !slices.Equal(result.Applied, want) {
 			t.Fatalf("第 %d 次迁移应用 %v，期望 %v", i+1, result.Applied, want)
@@ -76,7 +76,7 @@ VALUES ('n-old', 'approval:op-old', 'approval_pending', 'task-old', '', '', '', 
 		t.Fatal(err)
 	}
 	status, err = pgschema.Status(ctx, db)
-	if err != nil || len(status.Applied) != 7 || status.Applied[1].Name != "0002" || status.Applied[1].GroupID != 2 {
+	if err != nil || len(status.Applied) != 8 || status.Applied[1].Name != "0002" || status.Applied[1].GroupID != 2 {
 		t.Fatalf("迁移后状态 %+v %v", status, err)
 	}
 	var objective, notifyStatus string
@@ -157,7 +157,7 @@ VALUES ('approval:op-ap-1', 'approval_pending', 'ap-1', '{}', 0, '2026-11-23T00:
 		}
 	}
 	var migrations int
-	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 7 {
+	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 8 {
 		t.Fatalf("迁移表行数 %d %v", migrations, err)
 	}
 }

@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"fmt"
+	"log"
 	"net/http"
 	"sort"
 	"strings"
@@ -37,24 +38,24 @@ const (
 // readOnlyMethods 在 approval=all 时免审批（仍受高危信号约束）。
 var readOnlyMethods = map[string]bool{"GET": true, "HEAD": true, "OPTIONS": true}
 
-// httpReviewReason 是 webapi_http 的审批判定；空串表示无需审批。
+// httpReviewReason 是无自定义规则、内置规则全部启用时 webapi_http 的判定（与统一判定同一函数）；空串表示无需审批。
 func httpReviewReason(approval, method, rawURL string, headers map[string]string, body []byte) string {
-	if approval == ApprovalOff {
+	req, err := http.NewRequest(method, rawURL, nil)
+	if err != nil {
 		return ""
 	}
-	if signal := requestReview(method, rawURL, headers, body); signal != "" {
-		return requestPolicyVersion + "：" + signal
+	decision := (&gateRules{approval: approval, disabled: map[string]bool{}}).decide(gateInput{Tool: ruleToolHTTP, HTTP: newGateHTTP(req, headers, body)})
+	if decision.Outcome == gateAllow {
+		return ""
 	}
-	if approval == ApprovalAll && !readOnlyMethods[strings.ToUpper(method)] {
-		return "全部人工审批：非只读方法 " + strings.ToUpper(method)
-	}
-	return ""
+	return decision.Reason
 }
 
 type pendingReview struct {
 	review *guardrail.Review
 	ctx    context.Context
 	done   chan struct{}
+	note   string // 人工决定时填写的说明（拒绝说明回传给 Agent）
 }
 
 // approvalRuntime 持有待审批调用与已批准调用；按 session 精确隔离。
@@ -94,11 +95,12 @@ func (r *approvalRuntime) forget(inv operation.Invocation) {
 // review 发 PENDING 事件并阻塞到批准/拒绝/超时/取消，再发终态事件。
 // persist（可为 nil）在 PENDING 事件发出后同步调用以落审批记录（等待 webapi 全局写锁不阻塞 PENDING 事件）；
 // 失败时在等待决定期间每秒重试。尝试上下文脱离调用的 deadline、随调用取消而取消，单次最长 approvalPersistWait。
-func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.Stream, call *aop.ToolCall, ref *operationpb.Ref, reason string, persist func(context.Context, *guardrail.Review) error) guardrail.ReviewState {
+// 返回终态与人工决定时填写的说明。
+func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.Stream, call *aop.ToolCall, ref *operationpb.Ref, reason string, persist func(context.Context, *guardrail.Review) error) (guardrail.ReviewState, string) {
 	inv := operation.InvocationFromContext(ctx)
 	id := ref.GetOperationId()
 	if id == "" || call == nil || inv.SessionID == "" {
-		return guardrail.ReviewState_REVIEW_STATE_CANCELED
+		return guardrail.ReviewState_REVIEW_STATE_CANCELED, ""
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -112,7 +114,7 @@ func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.S
 	r.mu.Lock()
 	if ctx.Err() != nil || r.pending[id] != nil {
 		r.mu.Unlock()
-		return guardrail.ReviewState_REVIEW_STATE_CANCELED
+		return guardrail.ReviewState_REVIEW_STATE_CANCELED, ""
 	}
 	r.pending[id] = p
 	snapshot := proto.Clone(p.review).(*guardrail.Review)
@@ -159,9 +161,10 @@ wait:
 		r.approved[callKey(inv)] = struct{}{}
 	}
 	snapshot = proto.Clone(p.review).(*guardrail.Review)
+	note := p.note
 	r.mu.Unlock()
 	emitReview(stream, inv, snapshot)
-	return state
+	return state, note
 }
 
 // finishLocked 是唯一状态迁移；解决时同样核对取消与过期，迟到的批准不能放行。
@@ -212,6 +215,11 @@ func (r *approvalRuntime) sessionOf(operationID string) string {
 
 // Resolve 只按 session+operation 精确匹配；source 记入终态事件。
 func (r *approvalRuntime) Resolve(sessionID, operationID string, approve bool, source string) error {
+	return r.ResolveNote(sessionID, operationID, approve, source, "")
+}
+
+// ResolveNote 同 Resolve，另带人工说明（≤500 字，由调用方校验）。
+func (r *approvalRuntime) ResolveNote(sessionID, operationID string, approve bool, source, note string) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pending[operationID]
@@ -227,6 +235,7 @@ func (r *approvalRuntime) Resolve(sessionID, operationID string, approve bool, s
 		return errors.New("review is no longer pending")
 	}
 	p.review.ResolutionSource = source
+	p.note = note
 	return nil
 }
 
@@ -247,7 +256,10 @@ func emitReview(stream *events.Stream, inv operation.Invocation, review *guardra
 	stream.Publish(event)
 }
 
-func reviewDenied(state guardrail.ReviewState, reason string) toolhooks.Admission {
+func reviewDenied(state guardrail.ReviewState, reason, note string) toolhooks.Admission {
+	if note != "" {
+		reason += "\n审批说明：" + note
+	}
 	return toolhooks.Admission{Deny: fmt.Errorf("%w: 人工审批结果 %s，未执行。%s", operation.ErrDenied, reviewStateText(state), reason)}
 }
 
@@ -327,8 +339,9 @@ func (c *Capability) ApprovalExtension() extension.Extension {
 	}
 }
 
-// admitTool 判定 webapi_http / bash / write 是否需人工审批并在需要时挂起等待；
-// webapi_http 被拒/超时/取消时按现有 recordUnsent 记为未发送。
+// admitTool 按统一判定（范围 → 规则层 → 人工，见 native/APPROVAL_RULES.md §1）处理 webapi_http / bash / write：
+// 放行直接执行；规则拒绝不执行；需人工时有人值守挂起等待、无人值守任务直接拒绝并记录。
+// webapi_http 不执行时按 recordUnsent 记未发送（规则拒绝 denied；人工被拒/超时/取消与无人值守 review_*）。
 func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Stream, event toolhooks.CallEvent) (toolhooks.Admission, error) {
 	inv := operation.InvocationFromContext(ctx)
 	name := event.Call.GetName()
@@ -339,19 +352,16 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 	if err != nil {
 		return toolhooks.Admission{Deny: errors.New("无法读取任务测试策略，未执行")}, nil
 	}
-	if policy.Approval == ApprovalOff {
-		return toolhooks.Admission{}, nil
-	}
 	arguments := string(event.Call.GetArguments().GetData())
-	reason := ""
+	var input gateInput
 	var pendingHTTP *httpPlan
 	switch name {
 	case "webapi_http":
 		plan := planHTTP(ctx, c.store, c.secrets, inv, arguments)
 		if plan == nil || plan.task == nil || plan.outOfScope {
-			return toolhooks.Admission{}, nil // 工具自身按现有规则拒绝并如实记录。
+			return toolhooks.Admission{}, nil // 工具自身按现有规则拒绝并如实记录（范围越界不经规则层，规则不能推翻）。
 		}
-		reason = httpReviewReason(policy.Approval, plan.req.Method, plan.req.URL.String(), plan.headers, plan.body)
+		input = gateInput{Tool: ruleToolHTTP, HTTP: newGateHTTP(plan.req, plan.headers, plan.body)}
 		pendingHTTP = plan
 	case "bash":
 		args, parseErr := coretool.ParseArgs[struct {
@@ -360,61 +370,116 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 		if parseErr != nil {
 			return toolhooks.Admission{}, nil // 原生工具自身报参数错误。
 		}
-		if policy.Approval == ApprovalAll {
-			reason = "全部人工审批：终端命令"
-		} else if rule := commandReviewReason(args.Command); rule != "" {
-			reason = "高危终端命令：" + rule
-		}
+		input = gateInput{Tool: ruleToolCommand, Command: args.Command}
 	case "write":
-		if policy.Approval == ApprovalAll {
-			reason = "全部人工审批：文件写入"
+		// 参数错误由原生工具自身报告；路径解析不出时只按档位与无路径条件的规则判。
+		args, _ := coretool.ParseArgs[struct {
+			Path string `json:"path"`
+		}](arguments)
+		input = gateInput{Tool: ruleToolWrite, Path: args.Path}
+	}
+	taskID := ""
+	if task != nil {
+		taskID = task.ID
+	}
+	decision := c.store.gateDecide(ctx, taskID, policy.Approval, input)
+	var sub *taskSubsessionModel
+	parent := ""
+	if task != nil {
+		if sub, _ = c.store.subsessionFor(ctx, inv.SessionID); sub != nil {
+			parent = sub.ParentSessionID
 		}
 	}
-	if reason == "" {
+	switch decision.Outcome {
+	case gateAllow:
+		if decision.WouldBe != nil { // 自定义放行覆盖了内置/档位：记下本来会怎样
+			c.recordGate(ctx, c.newGateRecord(ctx, inv, task, parent, name, arguments, decision, gateAllow, gateDecidedUserRule))
+		}
 		return toolhooks.Admission{}, nil
+	case gateDeny:
+		c.recordGate(ctx, c.newGateRecord(ctx, inv, task, parent, name, arguments, decision, gateDeny, gateDecidedBy(decision.Source)))
+		if pendingHTTP != nil {
+			text := c.recordUnsentHTTP(ctx, inv, pendingHTTP, "denied", "审批规则拒绝："+decision.Reason)
+			return toolhooks.Admission{Deny: fmt.Errorf("%w: 按审批规则拒绝，未执行。%s", operation.ErrDenied, text)}, nil
+		}
+		return toolhooks.Admission{Deny: fmt.Errorf("%w: 按审批规则拒绝，未执行。%s", operation.ErrDenied, decision.Reason)}, nil
 	}
-	var sub *taskSubsessionModel
+	// 需人工（AP2 前 judge 同人工）。
+	reason := decision.Reason
 	if task != nil {
 		reason += fmt.Sprintf("（任务 %s 测试策略 approval=%s）", task.ID, policy.Approval)
-		if sub, _ = c.store.subsessionFor(ctx, inv.SessionID); sub != nil {
+		if sub != nil {
 			reason += "（子 Agent oracle_explorer 会话 " + inv.SessionID + "）"
 		}
 	}
-	// 审批记录（R2）：挂起落 pending 行（同事务登记待发的 approval_pending 通知），终态同事务写审计并撤销未发出的通知。
+	unattended, err := c.store.taskUnattended(ctx, taskID)
+	if err != nil {
+		// 读不到时按有人值守挂起（不执行、等人决定），不静默放行。
+		log.Printf("webapi 审批：核对任务 %s 是否无人值守失败，按有人值守挂起：%v", taskID, err)
+	}
+	if unattended {
+		rejected := decision
+		rejected.Reason = reason
+		c.recordAutoReject(ctx, c.newGateRecord(ctx, inv, task, parent, name, arguments, rejected, gateDeny, gateDecidedUnattended))
+		text := unattendedDenyText + "原因：" + reason
+		if pendingHTTP != nil {
+			text = c.recordUnsentHTTP(ctx, inv, pendingHTTP, requestReviewDenied, "无人值守自动拒绝（需人工审批）："+reason) + "\n" + unattendedDenyText
+		}
+		return toolhooks.Admission{Deny: fmt.Errorf("%w: %s", operation.ErrDenied, text)}, nil
+	}
+	// 审批记录（R2）：挂起落 pending 行（同事务登记待发的 approval_pending 通知与拦截记录），终态同事务写审计、说明并撤销未发出的通知。
 	draft := c.prepareApproval(ctx, inv, task, sub, name, arguments, reason)
-	state := c.approvals.review(ctx, lifetime, stream, event.Call, event.Operation, reason, func(attempt context.Context, review *guardrail.Review) error {
+	draft.gate = &gateDecisionModel{ID: newGateDecisionID(), TaskID: draft.record.TaskID, SessionID: inv.SessionID, ParentSessionID: parent, TurnID: inv.TurnID, CallID: inv.CallID,
+		Tool: name, Summary: draft.record.Summary, Outcome: gateReview, DecidedBy: gateDecidedBy(decision.Source), RuleID: decision.RuleID, RuleName: decision.RuleName,
+		Reason: draft.record.Reason, ApprovalID: draft.record.ID, CreatedAt: notifyTime(time.Now())}
+	state, note := c.approvals.review(ctx, lifetime, stream, event.Call, event.Operation, reason, func(attempt context.Context, review *guardrail.Review) error {
 		return c.persistApproval(attempt, draft, review)
 	})
+	draft.note = note
 	c.finishApprovalRecord(ctx, draft, state)
 	if state == guardrail.ReviewState_REVIEW_STATE_APPROVED {
 		return toolhooks.Admission{}, nil
 	}
 	if pendingHTTP != nil {
-		cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
-		defer cancel()
-		result, _ := (&httpTool{store: c.store}).recordUnsent(cleanup, inv, pendingHTTP.task.ID, pendingHTTP.req, pendingHTTP.body, unsentStatus(state), "人工审批"+reviewStateText(state)+"："+reason)
-		return reviewDenied(state, coretool.ResultText(result)), nil
+		text := c.recordUnsentHTTP(ctx, inv, pendingHTTP, unsentStatus(state), "人工审批"+reviewStateText(state)+"："+reason)
+		return reviewDenied(state, text, note), nil
 	}
-	return reviewDenied(state, reason), nil
+	return reviewDenied(state, reason, note), nil
 }
 
-// admitCommand 是 shell 展开后 command.before 的兜底：命中高危规则但本调用未经人工批准时直接拒绝，
-// 不在此等待（此处已在终端超时计时内）。本固定上游版本只有注册命令（如 tmux）经过 command.before，
-// 外部程序不经过，所以动态展开由执行前的静态判定（commandReviewReason）保守要求审批。
+// recordUnsentHTTP 记一条未发送的 webapi_http 证据并返回工具结果文案（不随调用取消丢失，最长 5s）。
+func (c *Capability) recordUnsentHTTP(ctx context.Context, inv operation.Invocation, plan *httpPlan, status, reason string) string {
+	cleanup, cancel := context.WithTimeout(context.WithoutCancel(ctx), 5*time.Second)
+	defer cancel()
+	result, _ := (&httpTool{store: c.store}).recordUnsent(cleanup, inv, plan.task.ID, plan.req, plan.body, status, reason)
+	return coretool.ResultText(result)
+}
+
+// admitCommand 是 shell 展开后 command.before 的兜底（同样走规则层，不在此等待——此处已在终端超时计时内）：
+// 自定义规则拒绝直接拒绝（即使本调用已获批）；自定义放行放行；命中内置规则且本调用未经人工批准时拒绝。
+// 档位默认不在此再判（整条命令已在 tool.before 按档位判过）。本固定上游版本只有注册命令（如 tmux）经过 command.before，
+// 外部程序不经过，所以动态展开由执行前的静态判定（内置规则 cmd.dynamic）保守要求审批。
 func (c *Capability) admitCommand(ctx context.Context, event toolhooks.CommandEvent) (toolhooks.Admission, error) {
 	inv := operation.InvocationFromContext(ctx)
-	policy, _, err := c.store.policyForSession(ctx, inv.SessionID)
+	policy, task, err := c.store.policyForSession(ctx, inv.SessionID)
 	if err != nil {
 		return toolhooks.Admission{Deny: errors.New("无法读取任务测试策略，未执行")}, nil
 	}
-	if policy.Approval == ApprovalOff || c.approvals.isApproved(inv) {
+	words := append([]string{event.Name}, event.Args...)
+	var invocations []cmdInvocation
+	wordInvocations(words, "", 0, nil, &invocations)
+	taskID := ""
+	if task != nil {
+		taskID = task.ID
+	}
+	decision := c.store.gateDecide(ctx, taskID, policy.Approval, gateInput{Tool: ruleToolCommand, Command: strings.Join(words, " "), Invocations: invocations, NoLevel: true})
+	switch {
+	case decision.Outcome == gateDeny:
+		return toolhooks.Admission{Deny: fmt.Errorf("按审批规则拒绝，未执行：%s", decision.Reason)}, nil
+	case decision.Outcome == gateAllow || c.approvals.isApproved(inv):
 		return toolhooks.Admission{}, nil
 	}
-	words := append([]string{event.Name}, event.Args...)
-	if rule := invocationReason(words, 0); rule != "" {
-		return toolhooks.Admission{Deny: fmt.Errorf("高危终端命令（%s）未经人工审批，未执行；请把命令写成字面形式以便发起审批", rule)}, nil
-	}
-	return toolhooks.Admission{}, nil
+	return toolhooks.Admission{Deny: fmt.Errorf("%s，未经人工审批，未执行；请把命令写成字面形式以便发起审批", decision.Reason)}, nil
 }
 
 // ApprovalBinding 是本节点 guardrail 命名空间（Pending/Resolve）的处理；

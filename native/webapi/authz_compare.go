@@ -308,7 +308,10 @@ func (t *authzCompareTool) executeVariant(ctx context.Context, inv operation.Inv
 	variantInv := inv
 	variantInv.CallID = fmt.Sprintf("%s%s:%d", authzCompareCallPrefix, inv.CallID, index+1)
 	recorder := requestRecorder{store: t.store, secrets: t.secrets, inv: variantInv, taskID: taskID}
-	decision, reason := httpPolicyDecision(policy, origins, variant.req, variant.review, variant.body)
+	decision, reason := t.store.httpPolicyDecision(ctx, &Task{ID: taskID, Origins: origins}, policy, variant.req, variant.review, variant.body)
+	if decision == "rule_denied" {
+		decision, reason = "denied", "审批规则拒绝："+reason
+	}
 	if decision == "review_required" {
 		result.Status = "review_required"
 		result.detail = "需人工审批，未发送；改用 webapi_http 走人工审批：" + reason

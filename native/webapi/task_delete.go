@@ -15,7 +15,7 @@ import (
 )
 
 // 任务删除（契约 native/TASK_DELETE.md）：不可恢复地删除任务本体及其流量、候选、验证、报告、复测、黑板、
-// 子 Agent、计划后续、无资产候选的处置与全部任务会话；审计、推送记录、计划运行、审批记录保留但解除 task_id 关联；资产与漏洞条目保留，
+// 子 Agent、计划后续、本任务范围的审批规则、无资产候选的处置与全部任务会话；审计、推送记录、计划运行、审批记录与拦截记录保留但解除 task_id 关联；资产与漏洞条目保留，
 // 只删本任务的漏洞成员，成员被移空的人工条目按 deleteEmptyManualVuln 删除。
 
 // taskDeleteCountKeys 是响应 deleted 的固定键（缺省为 0）。
@@ -61,6 +61,7 @@ var taskDeleteTables = []struct{ table, key, where string }{
 	{"webapi_asset_tasks", "", ""},
 	{"webapi_schedule_followups", "", ""},
 	{"webapi_schedule_run_followups", "", ""},
+	{"webapi_approval_rules", "", "scope = 'task' AND scope_id = ?"},
 	{"webapi_tasks", "", "id = ?"},
 }
 
@@ -70,6 +71,7 @@ var taskDeleteDetach = []struct{ table, set, where string }{
 	{"webapi_audit_events", "task_id = ''", "task_id = ?"},
 	{"webapi_schedule_runs", "task_id = ''", "task_id = ?"},
 	{"webapi_approvals", "task_id = ''", "task_id = ?"},
+	{"webapi_gate_decisions", "task_id = ''", "task_id = ?"},
 }
 
 // TaskDeleteResult 是 DELETE /api/webapi/tasks/{id} 的 200 响应。

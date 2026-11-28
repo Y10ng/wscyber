@@ -412,6 +412,57 @@ func reviewAuditEntry(record *approvalModel, assetID string) *auditEntry {
 		Detail:  map[string]any{"tool": record.Tool, "operation": record.Summary, "session_id": record.SessionID, "approval_id": record.ID}}
 }
 
+// ---- 审批规则（AP1） ----
+
+// ruleAuditValue 是规则内容（审计 detail 的 before/after，也用于判断整份覆盖是否有变化）。
+func ruleAuditValue(model approvalRuleModel) map[string]any {
+	return map[string]any{"name": model.Name, "enabled": model.Enabled, "scope": model.Scope, "scope_id": model.ScopeID, "tool": model.Tool, "action": model.Action,
+		"match": matchView(model.Tool, ruleMatchOf(model)), "note": model.Note, "source": model.Source, "source_approval_id": model.SourceApprovalID}
+}
+
+// auditRule 登记 approval_rule.create|update|delete（detail 含规则内容前后）；任务/资产规则关联对应 task_id/asset_id。
+func (c *Capability) auditRule(ctx context.Context, action string, before, after *approvalRuleModel) {
+	subject := after
+	if subject == nil {
+		subject = before
+	}
+	if subject == nil {
+		return
+	}
+	entry := auditEntry{Actor: auditActorOf(ctx), Action: action, TargetKind: "approval_rule", TargetID: subject.ID, Detail: map[string]any{"before": nil, "after": nil}}
+	switch subject.Scope {
+	case ruleScopeTask:
+		entry.TaskID = subject.ScopeID
+		entry.AssetID, _ = c.store.taskAssetID(ctx, subject.ScopeID)
+	case ruleScopeAsset:
+		entry.AssetID = subject.ScopeID
+	}
+	if before != nil {
+		entry.Detail["before"] = ruleAuditValue(*before)
+	}
+	if after != nil {
+		entry.Detail["after"] = ruleAuditValue(*after)
+	}
+	label := ruleActionText(subject.Action) + " · " + ruleScopeText(subject.Scope)
+	switch action {
+	case "approval_rule.create":
+		entry.Summary = "新建审批规则：" + subject.Name + "（" + label + "）"
+	case "approval_rule.update":
+		entry.Summary = "修改审批规则：" + subject.Name + "（" + label + "）"
+	default:
+		entry.Summary = "删除审批规则：" + subject.Name + "（" + label + "）"
+	}
+	c.audit(ctx, entry)
+}
+
+// autoRejectAuditEntry：无人值守任务中需人工审批的操作被直接拒绝（system，与拦截记录同事务）。
+func autoRejectAuditEntry(record *gateDecisionModel, assetID string) auditEntry {
+	return auditEntry{Actor: auditActorSystem, Action: "approval.auto_reject", TargetKind: "gate_decision", TargetID: record.ID, TaskID: record.TaskID, AssetID: assetID,
+		Summary: "无人值守自动拒绝：" + record.Tool + " " + record.Summary,
+		Detail: map[string]any{"tool": record.Tool, "operation": record.Summary, "session_id": record.SessionID, "gate_decision_id": record.ID,
+			"rule_id": record.RuleID, "rule_name": record.RuleName, "reason": record.Reason}}
+}
+
 // approvalCancelAudit：Hub 重启时遗留挂起被判为中断（system）。
 func approvalCancelAudit(record approvalModel, assetID string) auditEntry {
 	return auditEntry{Actor: auditActorSystem, Action: "approval.cancel", TargetKind: "operation", TargetID: record.OperationID, TaskID: record.TaskID, AssetID: assetID,

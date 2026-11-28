@@ -88,7 +88,7 @@ func TestWebAPIAssetCRUDAndValidation(t *testing.T) {
 		}
 	}
 	status, value, raw := f.do("PUT", "/api/webapi/assets/a1", assetBody)
-	if status != 201 || value["scope"] != "origins" || value["approval"] != "high_risk" || value["archived"] != false {
+	if status != 201 || value["scope"] != "origins" || value["approval"] != "off" || value["archived"] != false {
 		t.Fatalf("create = %d %s", status, raw)
 	}
 	origins, _ := value["origins"].([]any)
@@ -407,7 +407,7 @@ func TestWebAPIAssetLaunchTask(t *testing.T) {
 	_, value, _ = f.do("GET", "/api/webapi/tasks/t1", "")
 	asset, _ := value["asset"].(map[string]any)
 	policy := value["policy"].(map[string]any)
-	if asset["id"] != "a1" || asset["name"] != "演示库存系统" || policy["scope"] != "origins" || policy["approval"] != "high_risk" || policy["is_default"] != false {
+	if asset["id"] != "a1" || asset["name"] != "演示库存系统" || policy["scope"] != "origins" || policy["approval"] != "off" || policy["is_default"] != false {
 		t.Fatalf("task GET = %v", value)
 	}
 	_, value, _ = f.do("GET", "/api/webapi/tasks?session_id="+sessionID, "")

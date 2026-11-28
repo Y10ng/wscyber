@@ -100,6 +100,9 @@ func TestBrowserCommandRules(t *testing.T) {
 func TestBrowserApprovalPolicy(t *testing.T) {
 	capability, _, task, inv, _, _ := newHTTPToolFixture(t, http.NotFoundHandler())
 	h := newApprovalHarness(t, capability)
+	// 浏览器/爬虫两条是软规则（默认停用）：本测试显式选 high_risk 并启用它们。
+	useHighRisk(t, capability, task.ID)
+	enableBuiltins(t, capability, "cmd.playwright_destructive", "cmd.katana_active")
 	run := func(context.Context, string) (*aop.ToolResult, error) { return coretool.TextResult("ok"), nil }
 	exec := func(command, callID string) error {
 		inv.CallID = callID

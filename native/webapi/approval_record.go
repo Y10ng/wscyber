@@ -31,13 +31,16 @@ const (
 // approvalDraft 是 admitTool 在挂起前准备的记录（不含原始参数）；persist 回调补 operation 与时间后落库。
 type approvalDraft struct {
 	record approvalModel
-	notify bool // 读到资产测试账号、能安全遮盖时才登记待审批运营通知
+	notify bool               // 读到资产测试账号、能安全遮盖时才登记待审批运营通知
+	gate   *gateDecisionModel // 拦截记录（AP1，人工那行，approval_id 关联本记录）；与 pending 行同事务写入
+	note   string             // 人工决定时填写的说明（终态同事务存 webapi_approval_notes）
 }
 
 // approvalFinish 是一次写库失败、待重试的终态（进程内；见 retryApprovalBacklog）。
 type approvalFinish struct {
-	final approvalModel
-	audit *auditEventModel
+	final  approvalModel
+	audit  *auditEventModel
+	extras approvalFinishExtras
 }
 
 type approvalBacklog struct {
@@ -109,7 +112,7 @@ func (c *Capability) persistApproval(ctx context.Context, draft *approvalDraft, 
 		job = &notifyRegistrationModel{Key: notifyKeyApproval + record.OperationID, Kind: NotifyKindApprovalPending, ApprovalID: record.ID, ArgsJSON: "{}",
 			NextAttemptAt: record.CreatedAt, CreatedAt: record.CreatedAt}
 	}
-	if err := c.store.insertApproval(ctx, record, job); err != nil {
+	if err := c.store.insertApprovalWith(ctx, record, job, draft.gate); err != nil {
 		log.Printf("webapi 审批：记录 %s 落库失败，稍后重试：%v", record.OperationID, err)
 		return err
 	}
@@ -146,18 +149,22 @@ func (c *Capability) finishApprovalRecord(ctx context.Context, draft *approvalDr
 	var audit *auditEventModel
 	assetID, _ := c.store.taskAssetID(ctx, final.TaskID)
 	if entry := reviewAuditEntry(&final, assetID); entry != nil {
+		if draft.note != "" {
+			entry.Detail["note"] = draft.note
+		}
 		var err error
 		if audit, err = newAuditModel(*entry, c.scheduleClock()); err != nil {
 			log.Printf("webapi 审计：生成 %s 失败：%v", entry.Action, err)
 		}
 	}
-	if _, err := c.store.finishApproval(ctx, final, audit); err != nil {
+	extras := approvalFinishExtras{gate: draft.gate, note: draft.note}
+	if _, err := c.store.finishApprovalWith(ctx, final, audit, extras); err != nil {
 		log.Printf("webapi 审批：记录 %s 终态 %s 落库失败，转入补写：%v", final.OperationID, final.Status, err)
 		c.backlog.mu.Lock()
 		if c.backlog.items == nil {
 			c.backlog.items = map[string]approvalFinish{}
 		}
-		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit}
+		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit, extras: extras}
 		c.backlog.mu.Unlock()
 		c.wakeOps()
 	}
@@ -176,7 +183,7 @@ func (c *Capability) retryApprovalBacklog(ctx context.Context) {
 			return
 		}
 		attempt, cancel := context.WithTimeout(ctx, opsRegisterWait)
-		_, err := c.store.finishApproval(attempt, item.final, item.audit)
+		_, err := c.store.finishApprovalWith(attempt, item.final, item.audit, item.extras)
 		cancel()
 		if err != nil {
 			if ctx.Err() == nil {
@@ -227,6 +234,10 @@ type ApprovalView struct {
 	ExpiresAt       string  `json:"expires_at"`
 	DecidedAt       *string `json:"decided_at"`
 	Actionable      bool    `json:"actionable"`
+	// AP1：关联的拦截记录、命中依据（规则名）与人工说明。
+	GateDecisionID string `json:"gate_decision_id"`
+	RuleName       string `json:"rule_name"`
+	Note           string `json:"note"`
 }
 
 func (c *Capability) approvalView(row approvalModel) ApprovalView {
@@ -308,9 +319,10 @@ func (c *Capability) serveApprovals(w http.ResponseWriter, r *http.Request, task
 		last := rows[len(rows)-1]
 		next = encodeKeyCursor(last.CreatedAt, last.ID)
 	}
-	items := make([]ApprovalView, 0, len(rows))
-	for _, row := range rows {
-		items = append(items, c.approvalView(row))
+	items, err := c.approvalViews(r.Context(), rows)
+	if err != nil {
+		writeError(w, http.StatusInternalServerError, "读取审批记录失败")
+		return
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"items": items, "pending_count": pending, "has_more": hasMore, "next_cursor": next})
 }

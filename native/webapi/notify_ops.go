@@ -173,6 +173,12 @@ func (c *Capability) runRegistration(ctx context.Context, job notifyRegistration
 			return fmt.Errorf("待登记参数无法解析：%w", err)
 		}
 		return c.registerScheduleFailed(ctx, args.AssetID, args.ScheduledFor, args.Cron)
+	case NotifyKindApprovalAutoRejected:
+		args, err := parseAutoRejectArgs(job.ArgsJSON)
+		if err != nil {
+			return err
+		}
+		return c.registerAutoRejected(ctx, args.GateDecisionID)
 	default:
 		return fmt.Errorf("未知待登记类型 %q", job.Kind)
 	}
@@ -476,6 +482,17 @@ func (c *Capability) buildOpsMessage(ctx context.Context, item notificationModel
 		}
 		markdown = composeOpsMarkdown("**【计划运行失败】"+capRunes(oneLine(payload.AssetName), opsTitleRunes)+"**",
 			[]opsField{{"> 计划：", payload.Cron + "（Hub 本地时区）"}, {"> 应运行时间：", scheduled}, {"> 失败阶段：", payload.Stage}, {"> 原因：", payload.Error}}, tail)
+	case NotifyKindApprovalAutoRejected:
+		label := map[string]string{"bash": "命令：", "write": "文件："}[payload.Tool]
+		if label == "" {
+			label = "请求："
+		}
+		tail := []string{}
+		if href := link("/?page=approvals&tab=log"); href != "" {
+			tail = append(tail, "[查看审批记录]("+href+")")
+		}
+		markdown = composeOpsMarkdown("**【无人值守自动拒绝】"+capRunes(oneLine(payload.TaskTitle), opsTitleRunes)+"**",
+			[]opsField{{"> 工具：", payload.Tool}, {"> " + label, payload.Request}, {"> 原因：", payload.Reason}, {"> ", "无人值守任务中需人工审批的操作已直接拒绝、未执行"}}, tail)
 	case NotifyKindWeeklyDigest:
 		markdown = composeDigestMarkdown(payload, link("/?page=overview"))
 	default:

@@ -36,7 +36,7 @@ func TestWebAPITaskPolicyPutGetDefaults(t *testing.T) {
 	capability, _, task, _, _, _ := newHTTPToolFixture(t, http.NotFoundHandler())
 	status, value := policyRequest(t, capability, "GET", task.ID, "", capability.handleGetTask)
 	policy, _ := value["policy"].(map[string]any)
-	if status != 200 || policy["scope"] != "origins" || policy["approval"] != "high_risk" || policy["is_default"] != true || policy["updated_at"] != nil {
+	if status != 200 || policy["scope"] != "origins" || policy["approval"] != "off" || policy["is_default"] != true || policy["updated_at"] != nil {
 		t.Fatalf("default policy = %d %v", status, value)
 	}
 	for _, body := range []string{`{"scope":"any","approval":"off"}`, `{"scope":"origins","approval":"maybe"}`, `{"scope":"origins"}`, `{"scope":"origins","approval":"off","extra":1}`, `not json`} {
@@ -72,7 +72,7 @@ func TestWebAPITaskPolicyPutGetDefaults(t *testing.T) {
 		t.Fatalf("policy events = %+v %v", events, err)
 	}
 	// 映射不到任务的会话按默认值。
-	if policy, task, err := capability.store.policyForSession(t.Context(), "unmapped"); err != nil || task != nil || !policy.IsDefault || policy.Approval != ApprovalHighRisk {
+	if policy, task, err := capability.store.policyForSession(t.Context(), "unmapped"); err != nil || task != nil || !policy.IsDefault || policy.Approval != ApprovalOff {
 		t.Fatalf("unmapped session policy = %+v %v", policy, err)
 	}
 }
@@ -98,7 +98,7 @@ func TestWebAPIHTTPReviewDecisionMatrix(t *testing.T) {
 	}
 }
 
-// 三档审批 × 两种 scope 经真实工具执行（无审批扩展＝无人批准）。
+// 三档审批 × 两种 scope 经真实工具执行（无审批扩展＝无人批准：需人工的记不阻断的 denied）。
 func TestWebAPIHTTPPolicyScopeAndApprovalExecution(t *testing.T) {
 	capability, tool, task, inv, count, _ := newHTTPToolFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte("ok")) }))
 	var outside int
@@ -122,11 +122,11 @@ func TestWebAPIHTTPPolicyScopeAndApprovalExecution(t *testing.T) {
 				t.Fatalf("scope=%s approval=%s outside GET = %+v", scope, approval, got)
 			}
 			got := run("DELETE", task.Origins[0]+"/api/items/1")
-			if approval == ApprovalOff && got.Status != requestCompleted || approval != ApprovalOff && (got.Status != "review_required" || got.Sent == nil || *got.Sent) {
+			if approval == ApprovalOff && got.Status != requestCompleted || approval != ApprovalOff && (got.Status != "denied" || got.Sent == nil || *got.Sent || !strings.Contains(got.Note, "发送前复核")) {
 				t.Fatalf("scope=%s approval=%s DELETE = %+v", scope, approval, got)
 			}
 			got = run("POST", task.Origins[0]+"/api/items")
-			if approval == ApprovalAll && got.Status != "review_required" || approval != ApprovalAll && got.Status != requestCompleted {
+			if approval == ApprovalAll && got.Status != "denied" || approval != ApprovalAll && got.Status != requestCompleted {
 				t.Fatalf("scope=%s approval=%s POST = %+v", scope, approval, got)
 			}
 			_ = before
@@ -265,6 +265,7 @@ func TestWebAPIApprovalHTTPApproveRejectExpireCancel(t *testing.T) {
 	capability, tool, task, inv, count, _ := newHTTPToolFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{"deleted":true}`)) }))
 	tool.approvals = capability.approvals
 	h := newApprovalHarness(t, capability)
+	useHighRisk(t, capability, task.ID)
 	args := `{"method":"DELETE","url":"` + task.Origins[0] + `/api/items/7"}`
 	type outcome struct {
 		result *aop.ToolResult
@@ -380,7 +381,8 @@ func TestWebAPIApprovalPolicyGatesBashAndWrite(t *testing.T) {
 		_, err := h.execute(t.Context(), inv, name, args, run)
 		return err
 	}
-	// 默认 high_risk：普通命令、写文件、只读工具直接放行。
+	// high_risk（显式选择；默认为 off）：普通命令、写文件、只读工具直接放行。
+	useHighRisk(t, capability, task.ID)
 	for i, call := range [][2]string{{"bash", `{"command":"ls -la"}`}, {"write", `{"path":"a.txt","content":"x"}`}, {"read", `{"path":"a.txt"}`}, {"webapi_finding", `{}`}} {
 		if err := exec(call[0], call[1], "free-"+string(rune('a'+i))); err != nil {
 			t.Fatalf("%s gated under high_risk: %v", call[0], err)

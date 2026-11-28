@@ -263,7 +263,7 @@ func TestTaskListFieldsFiltersAndPaging(t *testing.T) {
 	if t1.FindingCount != 4 || t1.VerificationCount != 2 || t1.SupportedCount != 2 || t1.RetestCount != 2 || t1.ReportCount != 1 {
 		t.Fatalf("T1 counts = %+v", t1)
 	}
-	if t1.TotalTokens != 150 || t1.LastActivityAt != "2026-11-18T16:01:00Z" || t1.Policy.Scope != "origins" || t1.Policy.Approval != "high_risk" {
+	if t1.TotalTokens != 150 || t1.LastActivityAt != "2026-11-18T16:01:00Z" || t1.Policy.Scope != "origins" || t1.Policy.Approval != "off" {
 		t.Fatalf("T1 tokens/activity/policy = %+v", t1)
 	}
 	if t2.Status != "idle" || t2.Scheduled || t2.Asset == nil || t2.Asset.ID != "A2" || t2.TotalTokens != 7 || t2.SupportedCount != 1 {

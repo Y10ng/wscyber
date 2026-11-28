@@ -91,7 +91,7 @@ func TestAuditTaskPolicyAndSessionStarts(t *testing.T) {
 	f.do("PUT", "/api/webapi/tasks/t1/policy", `{"scope":"unrestricted","approval":"high_risk"}`)
 	row = requireAudit(t, f.capability, "task.policy", 1)
 	detail = auditDetail(t, row)
-	if row.Summary != "修改任务测试策略：仅授权 origins/仅高危 → 不限制/仅高危" || detail["from"].(map[string]any)["scope"] != ScopeOrigins || detail["to"].(map[string]any)["scope"] != ScopeUnrestricted {
+	if row.Summary != "修改任务测试策略：仅授权 origins/不审批 → 不限制/仅高危" || detail["from"].(map[string]any)["scope"] != ScopeOrigins || detail["to"].(map[string]any)["scope"] != ScopeUnrestricted {
 		t.Fatalf("task.policy = %+v", row)
 	}
 
@@ -329,6 +329,7 @@ func TestAuditApprovalDecisions(t *testing.T) {
 	capability, tool, task, inv, _, _ := newHTTPToolFixture(t, http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { _, _ = w.Write([]byte(`{}`)) }))
 	tool.approvals = capability.approvals
 	h := newApprovalHarness(t, capability)
+	useHighRisk(t, capability, task.ID)
 	target := task.Origins[0] + "/api/items/7?token=fixture-token-77aa"
 	args := `{"method":"DELETE","url":"` + target + `","headers":{"Authorization":"Bearer fixture-bearer-55cc"}}`
 	run := func(ctx context.Context, callID string, decide func(operationID string)) {

@@ -340,7 +340,7 @@ func TestSubagentSubsessionAttribution(t *testing.T) {
 		t.Fatalf("egress denied rows = %d", n)
 	}
 	// 审批策略：子会话按任务。
-	if policy, task, err := f.cap.store.policyForSession(t.Context(), "child-a"); err != nil || task == nil || task.ID != f.task.ID || policy.Approval != ApprovalHighRisk {
+	if policy, task, err := f.cap.store.policyForSession(t.Context(), "child-a"); err != nil || task == nil || task.ID != f.task.ID || policy.Approval != ApprovalOff {
 		t.Fatalf("policyForSession(child) = %+v %+v %v", policy, task, err)
 	}
 	// 候选：来源会话记子会话。

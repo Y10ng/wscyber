@@ -44,6 +44,19 @@ func TestModelNodeApprovalThroughNativeBash(t *testing.T) {
 		t.Fatalf("save task: %s", recorder.Body.String())
 	}
 	session := saved.Task.InitialSessionID
+	// 审批默认关闭（AP 定调）：本测试显式选 high_risk，并启用默认停用的软规则 cmd.dynamic（变量拼出的命令）。
+	for _, call := range []struct{ pattern, path, key, value, body string }{
+		{"PUT /api/webapi/tasks/{id}/policy", "/api/webapi/tasks/approval-task/policy", "id", "approval-task", `{"scope":"origins","approval":"high_risk"}`},
+		{"PUT /api/webapi/approval-builtins/{rule_id}", "/api/webapi/approval-builtins/cmd.dynamic", "rule_id", "cmd.dynamic", `{"enabled":true}`},
+	} {
+		request := httptest.NewRequest("PUT", call.path, strings.NewReader(call.body))
+		request.SetPathValue(call.key, call.value)
+		recorder := httptest.NewRecorder()
+		handlers[call.pattern].ServeHTTP(recorder, request)
+		if recorder.Code != http.StatusOK {
+			t.Fatalf("%s = %d %s", call.path, recorder.Code, recorder.Body.String())
+		}
+	}
 
 	p, err := newModelNodeProfile(profile.Request{ProviderMode: provider.StartupDisabled, Session: &agentsession.Config{}}, t.TempDir(), "http://127.0.0.1:18765/v1", capability)
 	if err != nil {

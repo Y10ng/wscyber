@@ -32,7 +32,10 @@
 | `task.autoverify` | `PUT /tasks/{id}/auto-verify` 值有变化（`auto_verify.go`） | user | `from`/`to`（布尔）；summary 如“修改研究结束后自动验证候选：开 → 关” |
 | `verification.start` / `retest.start` | 新建验证/复测（HTTP PUT 201；计划后续新建为 system） | user / system | `finding_id`、`finding_number`、`session_id` |
 | `report.start` | 新建报告（PUT 201） | user | `finding_numbers`、`session_id` |
-| `approval.approve` / `approval.deny` | 审批经 Hub 控制通道批准/拒绝后，工具边界拿到终态（`approval.go admitTool`；R2 起与审批记录 `webapi_approvals` 终态同一事务写入，见 `POLICY.md`「审批记录」） | user | `tool`、`operation`、`session_id`、`approval_id`；target_id = operation_id |
+| `approval.approve` / `approval.deny` | 审批经 Hub 控制通道或 `POST /approvals/{id}/resolve`（AP1）批准/拒绝后，工具边界拿到终态（`approval.go admitTool`；R2 起与审批记录 `webapi_approvals` 终态同一事务写入，见 `POLICY.md`「审批记录」） | user | `tool`、`operation`、`session_id`、`approval_id`，填写了说明时另有 `note`；target_id = operation_id |
+| `approval.auto_reject` | 无人值守（计划任务及其验证/复测会话）中需人工审批的操作被直接拒绝（AP1，`gate_decisions.go recordAutoReject`，与拦截记录同一事务） | system | `tool`、`operation`（已遮盖摘要）、`session_id`、`gate_decision_id`、`rule_id`、`rule_name`、`reason`；target_kind = `gate_decision`，target_id = 拦截记录 id；summary 如“无人值守自动拒绝：bash rm -rf /tmp/x” |
+| `approval_rule.create` / `.update` / `.delete` | 自定义审批规则新建 / 整份覆盖且有变化 / 删除成功（`approval_rules_http.go`；400/404 与未变化的覆盖不登记） | user | `before`/`after`（规则内容 `{name, enabled, scope, scope_id, tool, action, match, note, source, source_approval_id}`，新建 before 为 null、删除 after 为 null）；target_kind = `approval_rule`，target_id = 规则 id；任务规则关联 task_id（与其资产），资产规则关联 asset_id；summary 如“新建审批规则：禁止删除（拒绝 · 全局）” |
+| `approval_rule.builtin` | 内置审批规则开关有变化（`PUT /approval-builtins/{rule_id}`） | user | `rule_id`、`name`、`from`/`to`（布尔）；target_kind = `approval_builtin`；summary 如“停用内置审批规则：递归/强制删除（rm -r / -f）” |
 | `approval.expire` | 审批超时（视为拒绝） | system | 同上 |
 | `approval.cancel` | Hub 启动时把上次进程遗留的待审批判为中断（R2，`approval_record.go recoverInterruptedApprovals`；运行中会话/轮次取消不登记） | system | 同上 + `reason`（“Hub 重启，调用已中断”）；summary 如“审批中断（Hub 重启，调用已中断）：write /tmp/x” |
 | `asset.create` / `asset.update` / `asset.archive` / `asset.unarchive` | `PUT /assets/{id}` 有变化（归档位翻转优先记 archive/unarchive） | user | `changed`（字段名列表）、`values`（仅非敏感字段新值：name、owner、environment、origins、scope、approval、archived；不含已知信息/目标/禁止行为正文） |

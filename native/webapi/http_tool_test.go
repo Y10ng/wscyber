@@ -38,6 +38,7 @@ type toolEvidenceResult struct {
 	Preview          string `json:"preview"`
 	PreviewTruncated bool   `json:"preview_truncated"`
 	CaptureTruncated bool   `json:"capture_truncated"`
+	Note             string `json:"note"`
 }
 
 func newHTTPToolFixture(t *testing.T, handler http.Handler) (*Capability, *httpTool, *Task, operation.Invocation, *atomic.Int32, testHub) {
@@ -158,8 +159,10 @@ func TestWebAPIHTTPDenyReviewForgedAuthorizationAndCrossTask(t *testing.T) {
 		t.Fatalf("denied synthesized target response: %+v", denied)
 	}
 	inv.CallID = "call-review"
+	useHighRisk(t, capability, task.ID)
+	enableBuiltins(t, capability, builtinHTTPSignal)
 	_, review := executeHTTP(t, tool, inv, "POST", task.Origins[0]+"/delete", `{"operation":"remove"}`, "")
-	if review.Status != "review_required" || review.Sent != nil && *review.Sent || review.HTTPStatus != 0 || count.Load() != 0 {
+	if review.Status != "denied" || review.Sent != nil && *review.Sent || review.HTTPStatus != 0 || count.Load() != 0 || !strings.Contains(review.Note, reviewRecheckDenied) {
 		t.Fatalf("review sent: %+v count=%d", review, count.Load())
 	}
 	inv.SessionID = "forged-session"

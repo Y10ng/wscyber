@@ -171,7 +171,7 @@ func TestWebAPIScheduleLaunchDeterministicNoDuplicate(t *testing.T) {
 	}
 	// 任务带资产关联与资产默认策略。
 	_, value, _ := f.do("GET", "/api/webapi/tasks/"+wantTask, "")
-	if value["asset"].(map[string]any)["id"] != "a1" || value["policy"].(map[string]any)["approval"] != "high_risk" {
+	if value["asset"].(map[string]any)["id"] != "a1" || value["policy"].(map[string]any)["approval"] != "off" {
 		t.Fatalf("scheduled task = %v", value)
 	}
 	f.setNow("2026-11-18T11:00:05Z")

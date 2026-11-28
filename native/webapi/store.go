@@ -56,7 +56,7 @@ type requestModel struct {
 func SchemaModule() webservice.SchemaModule {
 	return webservice.SchemaModule{
 		Name:   "webapi",
-		Models: []any{(*taskModel)(nil), (*requestModel)(nil), (*findingModel)(nil), (*findingRevisionModel)(nil), (*verificationModel)(nil), (*verificationResultModel)(nil), (*reportModel)(nil), (*reportDraftModel)(nil), (*retestModel)(nil), (*retestResultModel)(nil), (*taskPolicyModel)(nil), (*taskPolicyEventModel)(nil), (*assetModel)(nil), (*assetCredentialModel)(nil), (*assetTaskModel)(nil), (*assetScheduleModel)(nil), (*scheduleRunModel)(nil), (*scheduleOptionsModel)(nil), (*scheduleRunFollowupModel)(nil), (*scheduleFollowupModel)(nil), (*assetVulnModel)(nil), (*assetVulnMemberModel)(nil), (*egressFlowModel)(nil), (*notifySettingsModel)(nil), (*notificationModel)(nil), (*auditEventModel)(nil), (*vulnTriageModel)(nil), (*vulnSLAModel)(nil), (*boardEndpointModel)(nil), (*boardIngestModel)(nil), (*boardFactModel)(nil), (*boardOracleModel)(nil), (*boardOracleEventModel)(nil), (*taskScenarioModel)(nil), (*assetScenarioModel)(nil), (*taskExploreModel)(nil), (*assetExploreModel)(nil), (*replayModel)(nil), (*subagentReservationModel)(nil), (*taskSubsessionModel)(nil), (*subsessionUsageModel)(nil), (*authzCompareModel)(nil), (*notifyOpsSettingsModel)(nil), (*notificationOpsModel)(nil), (*approvalModel)(nil), (*notifyRegistrationModel)(nil), (*evalUsageModel)(nil), (*proxyModel)(nil), (*egressSettingsModel)(nil), (*assetEgressModel)(nil), (*taskEgressModel)(nil), (*recordEgressProxyModel)(nil), (*recordTLSWarningModel)(nil), (*compactUsageModel)(nil), (*taskAutoVerifyModel)(nil), (*autoVerifyRunModel)(nil)},
+		Models: []any{(*taskModel)(nil), (*requestModel)(nil), (*findingModel)(nil), (*findingRevisionModel)(nil), (*verificationModel)(nil), (*verificationResultModel)(nil), (*reportModel)(nil), (*reportDraftModel)(nil), (*retestModel)(nil), (*retestResultModel)(nil), (*taskPolicyModel)(nil), (*taskPolicyEventModel)(nil), (*assetModel)(nil), (*assetCredentialModel)(nil), (*assetTaskModel)(nil), (*assetScheduleModel)(nil), (*scheduleRunModel)(nil), (*scheduleOptionsModel)(nil), (*scheduleRunFollowupModel)(nil), (*scheduleFollowupModel)(nil), (*assetVulnModel)(nil), (*assetVulnMemberModel)(nil), (*egressFlowModel)(nil), (*notifySettingsModel)(nil), (*notificationModel)(nil), (*auditEventModel)(nil), (*vulnTriageModel)(nil), (*vulnSLAModel)(nil), (*boardEndpointModel)(nil), (*boardIngestModel)(nil), (*boardFactModel)(nil), (*boardOracleModel)(nil), (*boardOracleEventModel)(nil), (*taskScenarioModel)(nil), (*assetScenarioModel)(nil), (*taskExploreModel)(nil), (*assetExploreModel)(nil), (*replayModel)(nil), (*subagentReservationModel)(nil), (*taskSubsessionModel)(nil), (*subsessionUsageModel)(nil), (*authzCompareModel)(nil), (*notifyOpsSettingsModel)(nil), (*notificationOpsModel)(nil), (*approvalModel)(nil), (*notifyRegistrationModel)(nil), (*evalUsageModel)(nil), (*proxyModel)(nil), (*egressSettingsModel)(nil), (*assetEgressModel)(nil), (*taskEgressModel)(nil), (*recordEgressProxyModel)(nil), (*recordTLSWarningModel)(nil), (*compactUsageModel)(nil), (*taskAutoVerifyModel)(nil), (*autoVerifyRunModel)(nil), (*approvalRuleModel)(nil), (*approvalBuiltinStateModel)(nil), (*gateDecisionModel)(nil), (*approvalNoteModel)(nil)},
 		Tables: map[string][]string{
 			"webapi_tasks":                  {"id", "known_info", "objective", "origins_json", "initial_session_id", "created_at"},
 			"webapi_requests":               {"id", "task_id", "session_id", "turn_id", "call_id", "fingerprint", "method", "url", "status", "reason", "sent", "status_code", "preview", "preview_truncated", "capture_truncated", "flow_pb", "created_at", "completed_at"},
@@ -114,6 +114,10 @@ func SchemaModule() webservice.SchemaModule {
 			"webapi_compact_usage":          {"id", "session_id", "task_id", "model", "input_tokens", "output_tokens", "total_tokens", "cache_read_tokens", "cache_write_tokens", "created_at"},
 			"webapi_task_auto_verify":       {"task_id", "enabled", "updated_at"},
 			"webapi_auto_verify_runs":       {"id", "task_id", "finding_id", "finding_revision_id", "status", "verification_id", "error_kind", "started_at", "ended_at"},
+			"webapi_approval_rules":         {"id", "name", "enabled", "scope", "scope_id", "tool", "action", "match_json", "note", "source", "source_approval_id", "created_at", "updated_at"},
+			"webapi_approval_builtin_state": {"rule_id", "enabled", "updated_at"},
+			"webapi_gate_decisions":         {"id", "task_id", "session_id", "parent_session_id", "turn_id", "call_id", "tool", "summary", "outcome", "decided_by", "rule_id", "rule_name", "would_be", "reason", "approval_id", "model_json", "created_at"},
+			"webapi_approval_notes":         {"approval_id", "note", "created_at"},
 		},
 		Indexes: []webservice.SchemaIndex{
 			{Model: (*requestModel)(nil), Name: "webapi_requests_call", Columns: []string{"task_id", "turn_id", "call_id"}, Unique: true},
@@ -171,6 +175,11 @@ func SchemaModule() webservice.SchemaModule {
 			{Model: (*compactUsageModel)(nil), Name: "webapi_compact_usage_task_created", Columns: []string{"task_id", "created_at"}},
 			{Model: (*autoVerifyRunModel)(nil), Name: "webapi_auto_verify_runs_task_started", Expr: "task_id, started_at DESC"},
 			{Model: (*autoVerifyRunModel)(nil), Name: "webapi_auto_verify_runs_finding_revision", Columns: []string{"finding_revision_id"}},
+			{Model: (*approvalRuleModel)(nil), Name: "webapi_approval_rules_scope", Columns: []string{"scope", "scope_id"}},
+			{Model: (*gateDecisionModel)(nil), Name: "webapi_gate_decisions_task_created", Expr: "task_id, created_at DESC"},
+			{Model: (*gateDecisionModel)(nil), Name: "webapi_gate_decisions_rule_created", Expr: "rule_id, created_at DESC"},
+			{Model: (*gateDecisionModel)(nil), Name: "webapi_gate_decisions_created", Expr: "created_at DESC"},
+			{Model: (*gateDecisionModel)(nil), Name: "webapi_gate_decisions_approval", Columns: []string{"approval_id"}},
 		},
 	}
 }

@@ -88,6 +88,7 @@
 | kind | 触发 | 去重键 |
 |---|---|---|
 | `approval_pending` | 审批挂起时（`approval.go` review 发出 PENDING 事件后，与审批记录 `webapi_approvals` pending 行同一事务插入待登记，见下；每个 operation 一条） | `approval:<operation_id>` |
+| `approval_auto_rejected` | 无人值守（计划任务）中需人工审批的操作被直接拒绝时（AP1，`approval.go admitTool` → `gate_decisions.go recordAutoReject`：与拦截记录 `webapi_gate_decisions`、审计 `approval.auto_reject` 同一事务插入待登记，`args_json={gate_decision_id}`；摘要读不到资产密钥未保存时不登记）。**复用“审批通知”开关 `notify_approval`**（登记时核对；开关关闭时待登记被放弃） | `auto_reject:<gate_decision_id>` |
 | `schedule_failed` | 计划运行记为 `failed` 时（`recordRun`：发起失败 `阶段：文案`、cron 非法、next_run_at 损坏，全部来源） | `schedule_run:<run_id>`（`(asset, scheduled_for)` 冲突未插入时取已有那条的 id） |
 | `weekly_digest` | 推送 goroutine 每轮（10s）检查：Hub 本地时区最近一次“周一 09:00”尚未登记即登记；停机错过多周只补最近一次 | `digest:<ISO 年>-W<周>`，如 `digest:2026-W48` |
 
@@ -124,6 +125,17 @@
 - 前端目前没有资产深链参数，链接用 `?page=assets`。
 
 ```
+**【无人值守自动拒绝】<任务标题>**
+> 工具：webapi_http | bash | write
+> 请求：<METHOD URL>            （bash 为“> 命令：<命令首 120 字>”，write 为“> 文件：<路径>”）
+> 原因：<拦截记录原因（“无人值守自动拒绝：”+ 命中依据）>
+> 无人值守任务中需人工审批的操作已直接拒绝、未执行
+[查看审批记录](<base_url>/?page=approvals&tab=log)
+```
+
+- 遮盖同 `approval_pending`（拦截记录的摘要/原因已按资产口令回替 + RedactText；标题登记时再遮盖）。
+
+```
 **【每周摘要】2026-W48**
 > 统计区间：2026-11-17 ~ 2026-11-23（Hub 本地日期；逾期/待定级为当前值）
 > 合计：新增 N · 已修复 N · 当前逾期 N · 待定级 N
@@ -137,7 +149,7 @@
 
 ### 记录（`GET /notifications` View）
 
-- `kind` 取值增加 `approval_pending`/`schedule_failed`/`weekly_digest`；View 新增 `session_id`（仅 `approval_pending` 有值，其余 `""`）。
+- `kind` 取值增加 `approval_pending`/`schedule_failed`/`weekly_digest`/`approval_auto_rejected`（AP1）；View 新增 `session_id`（仅 `approval_pending` 有值，其余 `""`）。`approval_auto_rejected` 的 `title` 为任务标题、`asset` 为任务关联资产、`task_id` 为所属任务，其余同 `approval_pending`（`session_id` 为 `""`）。
 
 | 字段 | approval_pending | schedule_failed | weekly_digest |
 |---|---|---|---|

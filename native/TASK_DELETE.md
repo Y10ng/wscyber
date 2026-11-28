@@ -38,7 +38,10 @@
 - `webapi_audit_events`：审计链保留，“谁删了什么”可追查；删除动作本身另登记一条 `task.delete`。
 - `webapi_notifications`：推送记录保留（含已发送内容与状态）；`task_id`、`finding_id` 置空。
 - `webapi_schedule_runs`：计划运行历史保留（属资产）；`task_id` 置空。
-- `webapi_approvals`：审批记录（迁移 0002）保留（状态、决定人、摘要不变，审批决定另有 `approval.*` 审计）；`task_id` 置空。按 `task_id` 过滤的审批查询不再返回这些行，同 id 重建的新任务也不会串到旧审批。
+- `webapi_approvals`：审批记录（迁移 0002）保留（状态、决定人、摘要不变，审批决定另有 `approval.*` 审计）；`task_id` 置空。按 `task_id` 过滤的审批查询不再返回这些行，同 id 重建的新任务也不会串到旧审批。审批说明 `webapi_approval_notes`（迁移 0008，按审批 id）随审批记录保留。
+- `webapi_gate_decisions`：拦截记录（迁移 0008，AP1）保留（规则 id/名称为当时快照）；`task_id` 置空。
+
+**删除本任务范围的审批规则**：`webapi_approval_rules` 中 `scope = 'task' AND scope_id = <任务 id>` 的行（AP1）；全局与资产规则不动。资产只有归档、没有删除接口，资产规则随资产保留。
 
 **漏洞**：只删该任务在 `webapi_asset_vuln_members` 的成员行；成员被移空的人工条目（`endpoint_key = ''`）按现有 `deleteEmptyManualVuln` 规则删除（连同其处置），`auto` 条目保留（连同处置）。资产与漏洞本身不删。`orphan_vulns_removed` 只计被删除的资产漏洞条目行（`webapi_asset_vulns`）。
 

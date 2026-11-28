@@ -50,6 +50,8 @@ type Task struct {
 	EgressEffective *EgressEffective `json:"egress_effective,omitempty"`
 	// AutoVerify 是任务级自动验证开关（R-AV，无记录默认开），只在接口响应中附带。
 	AutoVerify bool `json:"auto_verify"`
+	// Unattended：计划任务（及其验证/复测会话）＝无人值守，需人工审批的操作直接拒绝（AP1），只在接口响应中附带。
+	Unattended bool `json:"unattended"`
 }
 
 // taskAuthorization 是规范保存的授权部分（已规范化 origins）。
@@ -499,6 +501,16 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/audit", Handler: http.HandlerFunc(c.handleAuditList)},
 		{Pattern: "GET /api/webapi/approvals", Handler: http.HandlerFunc(c.handleApprovalList)},
 		{Pattern: "GET /api/webapi/tasks/{id}/approvals", Handler: http.HandlerFunc(c.handleTaskApprovals)},
+		{Pattern: "POST /api/webapi/approvals/{id}/resolve", Handler: http.HandlerFunc(c.handleApprovalResolve)},
+		{Pattern: "GET /api/webapi/approvals/{id}/rule-draft", Handler: http.HandlerFunc(c.handleApprovalRuleDraft)},
+		{Pattern: "GET /api/webapi/approval-rules", Handler: http.HandlerFunc(c.handleRuleList)},
+		{Pattern: "POST /api/webapi/approval-rules", Handler: http.HandlerFunc(c.handleRuleCreate)},
+		{Pattern: "POST /api/webapi/approval-rules/test", Handler: http.HandlerFunc(c.handleRuleTest)},
+		{Pattern: "PUT /api/webapi/approval-rules/{id}", Handler: http.HandlerFunc(c.handleRuleUpdate)},
+		{Pattern: "DELETE /api/webapi/approval-rules/{id}", Handler: http.HandlerFunc(c.handleRuleDelete)},
+		{Pattern: "PUT /api/webapi/approval-builtins/{rule_id}", Handler: http.HandlerFunc(c.handleBuiltinPut)},
+		{Pattern: "GET /api/webapi/gate-decisions", Handler: http.HandlerFunc(c.handleGateDecisionList)},
+		{Pattern: "GET /api/webapi/gate-decisions/{id}/rule-draft", Handler: http.HandlerFunc(c.handleGateRuleDraft)},
 	}
 }
 

@@ -14,11 +14,29 @@ var (
 	destructive   = regexp.MustCompile(`(?i)(^|[^a-z])(delete|remove|destroy|drop|truncate|purge|erase|wipe|reset|revoke|shutdown|terminate)([^a-z]|$)|删除|清空|销毁|注销`)
 )
 
-// requestReview 仅移植G0明确破坏信号；不宣称覆盖全部业务副作用。
+// requestReview 仅移植G0明确破坏信号；不宣称覆盖全部业务副作用。人工 Repeater 用它标 destructive；
+// 审批判定按两条内置规则分别核对（http.delete_method、http.destructive_signal，见 httpBuiltinHits）。
 func requestReview(method, rawURL string, headers map[string]string, body []byte) string {
 	if strings.EqualFold(method, "DELETE") {
 		return "DELETE 方法"
 	}
+	return destructiveSignal(rawURL, headers, body)
+}
+
+// httpBuiltinHits 是一次 HTTP 请求命中的内置规则（全部列出，停用状态由判定时过滤）。
+func httpBuiltinHits(method, rawURL string, headers map[string]string, body []byte) []builtinHit {
+	var hits []builtinHit
+	if strings.EqualFold(method, "DELETE") {
+		hits = append(hits, builtinHit{ID: builtinHTTPDelete})
+	}
+	if signal := destructiveSignal(rawURL, headers, body); signal != "" {
+		hits = append(hits, builtinHit{ID: builtinHTTPSignal, Detail: signal})
+	}
+	return hits
+}
+
+// destructiveSignal：路径/查询/方法覆盖头/正文（含 JSON 键值）的破坏性关键词信号；空串为无。
+func destructiveSignal(rawURL string, headers map[string]string, body []byte) string {
 	u, err := url.Parse(rawURL)
 	if err != nil || dangerousText(u.EscapedPath()) || dangerousText(u.RawQuery) {
 		return "路径或查询包含破坏性操作信号"

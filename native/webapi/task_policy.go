@@ -19,8 +19,8 @@ const (
 	ScopeOrigins      = "origins"      // 默认：webapi_http 只发任务授权 origins
 	ScopeUnrestricted = "unrestricted" // 任意 http/https，仍完整记录证据
 
-	ApprovalOff      = "off"
-	ApprovalHighRisk = "high_risk" // 默认
+	ApprovalOff      = "off"       // 默认（AP 用户定调：审批拦截是可选能力，默认不开）
+	ApprovalHighRisk = "high_risk" // 仅硬规则（确定的破坏性操作）；软规则默认停用
 	ApprovalAll      = "all"
 )
 
@@ -30,10 +30,12 @@ type TaskPolicy struct {
 	Approval  string  `json:"approval"`
 	IsDefault bool    `json:"is_default"`
 	UpdatedAt *string `json:"updated_at"`
+	// RuleCounts 只在任务视图/策略保存响应中附带：作用于本任务的启用审批规则数（AP1）。
+	RuleCounts *RuleCounts `json:"rule_counts,omitempty"`
 }
 
 func defaultTaskPolicy() TaskPolicy {
-	return TaskPolicy{Scope: ScopeOrigins, Approval: ApprovalHighRisk, IsDefault: true}
+	return TaskPolicy{Scope: ScopeOrigins, Approval: ApprovalOff, IsDefault: true}
 }
 
 func validPolicy(scope, approval string) error {
@@ -151,7 +153,17 @@ func (s *taskStore) withPolicy(ctx context.Context, task *Task) (*Task, error) {
 	if err != nil {
 		return nil, err
 	}
+	counts, err := s.ruleCounts(ctx, task.ID)
+	if err != nil {
+		return nil, err
+	}
+	policy.RuleCounts = &counts
+	unattended, err := s.taskUnattended(ctx, task.ID)
+	if err != nil {
+		return nil, err
+	}
 	copied := *task
+	copied.Unattended = unattended
 	copied.Policy = &policy
 	copied.Asset = asset
 	copied.Scenario = &scenario
@@ -214,5 +226,8 @@ func (c *Capability) handlePutPolicy(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	c.auditTaskPolicy(r.Context(), id, before, policy)
+	if counts, err := c.store.ruleCounts(r.Context(), id); err == nil {
+		policy.RuleCounts = &counts
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"task_id": id, "policy": policy})
 }

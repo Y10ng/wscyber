@@ -2066,7 +2066,8 @@ def approval_round(node_id, approve):
     task = api('PUT', f'/api/webapi/tasks/{task_id}', {
         'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据。', 'objective': f'{APPROVAL_MARK}：验证危险操作挂起等待人工审批。',
         'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
-    policy = task.get('policy') or {}
+    # 审批默认关闭（off）：本剧本显式选 high_risk（硬规则 rm -rf、DELETE 方法挂起等待人工）。
+    policy = api('PUT', f'/api/webapi/tasks/{task_id}/policy', {'scope': 'origins', 'approval': 'high_risk'})['policy']
     log(f'[审批演示·{label}] task={task_id} 策略 scope={policy.get("scope")} approval={policy.get("approval")} is_default={policy.get("is_default")}')
     session_id = task['initial_session_id']
     first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',

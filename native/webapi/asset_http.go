@@ -118,7 +118,7 @@ func validateSaveAsset(id string, body *saveAsset) (*assetModel, error) {
 		scope = ScopeOrigins
 	}
 	if approval == "" {
-		approval = ApprovalHighRisk
+		approval = ApprovalOff // 默认不审批（可选能力）
 	}
 	if err := validPolicy(scope, approval); err != nil {
 		return nil, err

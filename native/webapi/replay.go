@@ -319,7 +319,17 @@ func (c *Capability) handleVulnCardReplay(w http.ResponseWriter, r *http.Request
 	replayID := "rp_" + newSessionID() + newSessionID()
 	recorder := requestRecorder{store: c.store, secrets: c.secrets, taskID: task.ID, trusted: true,
 		inv: operation.Invocation{SessionID: replaySessionID, TurnID: replayID, CallID: fmt.Sprintf("step-%d", step)}}
-	switch decision, reason := httpPolicyDecision(policy, task.Origins, req, reviewHeaders, body); decision {
+	switch decision, reason := c.store.httpPolicyDecision(ctx, task, policy, req, reviewHeaders, body); decision {
+	case "rule_denied":
+		extra := map[string]any{"status": "rule_denied", "reason": reason}
+		model, _, err := recorder.recordUnsent(ctx, req, body, "denied", "审批规则拒绝："+reason+"（一键重放）")
+		if model != nil {
+			extra["evidence_id"] = model.ID
+		} else if err != nil {
+			log.Printf("webapi 一键重放：保存未发送记录失败：%v", err)
+		}
+		writeReplayError(w, http.StatusForbidden, "按审批规则拒绝，未发送："+reason, extra)
+		return
 	case "denied":
 		extra := map[string]any{"status": "denied"}
 		model, _, err := recorder.recordUnsent(ctx, req, body, decision, reason+"（一键重放）")

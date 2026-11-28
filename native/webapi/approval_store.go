@@ -66,9 +66,19 @@ func newApprovalID() string { return "ap_" + newSessionID() + newSessionID() }
 
 // insertApproval 落 pending 行；job 非空时同一事务登记待发的 approval_pending 通知（同键已有则不重复）。
 func (s *taskStore) insertApproval(ctx context.Context, model *approvalModel, job *notifyRegistrationModel) error {
+	return s.insertApprovalWith(ctx, model, job, nil)
+}
+
+// insertApprovalWith 同 insertApproval，gate 非空时同一事务写关联的拦截记录（AP1）。
+func (s *taskStore) insertApprovalWith(ctx context.Context, model *approvalModel, job *notifyRegistrationModel, gate *gateDecisionModel) error {
 	return s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.NewInsert().Model(model).On("CONFLICT (id) DO NOTHING").Exec(ctx); err != nil {
 			return err
+		}
+		if gate != nil {
+			if err := insertGateDecisionTx(ctx, tx, gate); err != nil {
+				return err
+			}
 		}
 		if job == nil {
 			return nil
@@ -82,6 +92,17 @@ func (s *taskStore) insertApproval(ctx context.Context, model *approvalModel, jo
 // 实际发生迁移时在同一事务里追加审计（audit 可为 nil）、删除该审批的待登记并撤销未发出的待审批通知。
 // 行已是终态（如已被重启清理）时什么都不改，返回 false。
 func (s *taskStore) finishApproval(ctx context.Context, final approvalModel, audit *auditEventModel) (bool, error) {
+	return s.finishApprovalWith(ctx, final, audit, approvalFinishExtras{})
+}
+
+// approvalFinishExtras 是终态事务里随附的 AP1 写入：挂起时未落库则补写的拦截记录、人工说明。
+type approvalFinishExtras struct {
+	gate *gateDecisionModel
+	note string
+}
+
+// finishApprovalWith 同 finishApproval；实际迁移时同一事务补写拦截记录（不存在才写）与人工说明。
+func (s *taskStore) finishApprovalWith(ctx context.Context, final approvalModel, audit *auditEventModel, extras approvalFinishExtras) (bool, error) {
 	changed := false
 	err := s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		changed = false
@@ -103,6 +124,16 @@ func (s *taskStore) finishApproval(ctx context.Context, final approvalModel, aud
 			}
 		}
 		changed = true
+		if extras.gate != nil {
+			if err := insertGateDecisionTx(ctx, tx, extras.gate); err != nil {
+				return err
+			}
+		}
+		if extras.note != "" {
+			if _, err := tx.NewInsert().Model(&approvalNoteModel{ApprovalID: final.ID, Note: extras.note, CreatedAt: final.DecidedAt.String}).On("CONFLICT (approval_id) DO NOTHING").Exec(ctx); err != nil {
+				return err
+			}
+		}
 		if audit != nil {
 			if err := insertAuditTx(ctx, tx, audit); err != nil {
 				return err
