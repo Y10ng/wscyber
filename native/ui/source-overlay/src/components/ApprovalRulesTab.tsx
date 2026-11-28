@@ -3,7 +3,7 @@ import { useTranslation } from 'react-i18next'
 import { ChevronDown, ChevronRight, Pencil, Plus, Trash2, X } from 'lucide-react'
 import {
   Button, Callout, EmptyState, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
-  Spinner, Switch, useConfirm,
+  Spinner, Switch, ToggleGroup, ToggleGroupItem, useConfirm,
 } from '@cyber/ui'
 import { cn } from '@cyber/theme'
 import { FilterPills, TableCard, type FilterPillItem } from './PageFrame'
@@ -11,8 +11,8 @@ import ApprovalRuleSheet from './ApprovalRuleSheet'
 import ApprovalTestSheet from './ApprovalTestSheet'
 import { hitsText, RuleActionBadge, RULE_TOOL_KEYS, ruleMatchSummary } from './ApprovalsShared'
 import {
-  deleteApprovalRule, listApprovalRules, listWebApiAssets, setApprovalBuiltin, updateApprovalRule,
-  type ApprovalBuiltin, type ApprovalRule, type ApprovalRuleInput, type ApprovalRuleScope, type WebApiAsset,
+  deleteApprovalRule, getJudgeSettings, listApprovalRules, listWebApiAssets, putJudgeSettings, setApprovalBuiltin, updateApprovalRule,
+  type ApprovalBuiltin, type ApprovalRule, type ApprovalRuleInput, type ApprovalRuleScope, type JudgeSettings, type JudgeSettingsInput, type WebApiAsset,
 } from '../api'
 
 type ScopeFilter = '' | 'global' | 'asset' | 'task'
@@ -51,10 +51,12 @@ function replaceScopeParams(scope: ScopeFilter, scopeId: string) {
 interface Props {
   webapiEnabled: boolean
   onToast: (message: string) => void
+  /** “去配置 →”跳到模型页。 */
+  onOpenModels?: () => void
 }
 
 // 规则页：判定顺序说明、范围筛选、自定义规则表（启停/编辑/删除）与内置规则（启停）。
-export default function ApprovalRulesTab({ webapiEnabled, onToast }: Props) {
+export default function ApprovalRulesTab({ webapiEnabled, onToast, onOpenModels }: Props) {
   const { t } = useTranslation('chat')
   const confirm = useConfirm()
   const initial = useMemo(initialScope, [])
@@ -63,6 +65,10 @@ export default function ApprovalRulesTab({ webapiEnabled, onToast }: Props) {
   const [assets, setAssets] = useState<WebApiAsset[]>([])
   const [rules, setRules] = useState<ApprovalRule[]>([])
   const [builtins, setBuiltins] = useState<ApprovalBuiltin[]>([])
+  const [judge, setJudge] = useState<JudgeSettings | null>(null)
+  const [judgeLoading, setJudgeLoading] = useState(true)
+  const [judgeError, setJudgeError] = useState('')
+  const [judgeSaving, setJudgeSaving] = useState(false)
   const [loading, setLoading] = useState(true)
   const [error, setError] = useState('')
   const [rowError, setRowError] = useState<Record<string, string>>({})
@@ -100,6 +106,49 @@ export default function ApprovalRulesTab({ webapiEnabled, onToast }: Props) {
   }, [webapiEnabled, scope, scopeId])
 
   useEffect(() => { void load() }, [load])
+
+  useEffect(() => {
+    if (!webapiEnabled) { setJudgeLoading(false); return }
+    let cancelled = false
+    getJudgeSettings()
+      .then((value) => { if (!cancelled) { setJudge(value); setJudgeError('') } })
+      .catch((err) => { if (!cancelled) setJudgeError(err instanceof Error ? err.message : String(err)) })
+      .finally(() => { if (!cancelled) setJudgeLoading(false) })
+    return () => { cancelled = true }
+  }, [webapiEnabled])
+
+  const saveJudge = async (patch: Partial<JudgeSettingsInput>) => {
+    if (!judge || judgeSaving) return
+    const prev = judge
+    const input: JudgeSettingsInput = {
+      enabled: patch.enabled ?? judge.enabled,
+      source: patch.source ?? judge.source,
+      provider: patch.provider ?? judge.provider,
+      base_url: patch.base_url ?? judge.base_url,
+      model: patch.model ?? judge.model,
+      timeout_seconds: patch.timeout_seconds ?? judge.timeout_seconds,
+      strictness: patch.strictness ?? judge.strictness,
+      on_error: patch.on_error ?? judge.on_error,
+    }
+    setJudge({ ...judge, ...patch, active: input.enabled && judge.ready })
+    setJudgeSaving(true)
+    setJudgeError('')
+    try {
+      setJudge(await putJudgeSettings(input))
+    } catch (err) {
+      setJudge(prev)
+      setJudgeError(err instanceof Error ? err.message : String(err))
+    } finally {
+      setJudgeSaving(false)
+    }
+  }
+
+  const judgeSourceText = judge
+    ? (judge.source === 'research_model' ? t('shell.judgeSourceResearch') : t('shell.judgeSourceCustom'))
+    : ''
+  const judgeModelText = judge
+    ? (judge.research_model?.model || judge.model || (judge.source === 'custom' ? judge.provider : '—'))
+    : ''
 
   const selectScope = (next: ScopeFilter) => {
     setScope(next)
@@ -209,6 +258,78 @@ export default function ApprovalRulesTab({ webapiEnabled, onToast }: Props) {
             <Plus className="mr-1.5 h-3.5 w-3.5" />
             {t('shell.approvalsRulesNew')}
           </Button>
+        </div>
+      </div>
+
+      {/* AP2 模型判断：可选能力，关时不拦也不置灰。 */}
+      <div className="rounded-lg border border-border bg-card px-4 py-3">
+        <div className="flex flex-wrap items-center gap-x-4 gap-y-2 min-[1024px]:flex-nowrap">
+          <div className="flex shrink-0 items-center gap-2">
+            <span className="text-[13px] font-semibold text-foreground">{t('shell.judgeCardTitle')}</span>
+            <Switch
+              checked={!!judge?.enabled}
+              disabled={!judge || judgeLoading || judgeSaving || !judge.ready}
+              onCheckedChange={(value) => { void saveJudge({ enabled: value }) }}
+              aria-label={t('shell.judgeCardTitle')}
+            />
+          </div>
+
+          {judge && !judge.ready && (
+            <div className="flex min-w-0 items-center gap-1.5">
+              <span className="min-w-0 break-words text-[12px] text-warning">{judge.ready_reason || t('shell.judgeStatusNotReady')}</span>
+              {onOpenModels && (
+                <button
+                  type="button"
+                  onClick={onOpenModels}
+                  className="shrink-0 rounded text-[12px] text-primary transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                >
+                  {t('shell.judgeGoConfigure')}
+                </button>
+              )}
+            </div>
+          )}
+
+          {judge && (
+            <>
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="whitespace-nowrap text-[12px] text-muted-foreground">{t('shell.judgeStrictness')}</span>
+                <ToggleGroup
+                  value={judge.strictness}
+                  onValueChange={(value) => { void saveJudge({ strictness: value as JudgeSettings['strictness'] }) }}
+                  disabled={judgeSaving}
+                  ariaLabel={t('shell.judgeStrictness')}
+                >
+                  <ToggleGroupItem value="lenient" className="whitespace-nowrap">{t('shell.judgeStrictLenient')}</ToggleGroupItem>
+                  <ToggleGroupItem value="standard" className="whitespace-nowrap">{t('shell.judgeStrictStandard')}</ToggleGroupItem>
+                  <ToggleGroupItem value="strict" className="whitespace-nowrap">{t('shell.judgeStrictStrict')}</ToggleGroupItem>
+                </ToggleGroup>
+              </div>
+
+              <div className="flex shrink-0 items-center gap-2">
+                <span className="whitespace-nowrap text-[12px] text-muted-foreground">{t('shell.judgeOnError')}</span>
+                <Select
+                  value={judge.on_error}
+                  onValueChange={(value) => { void saveJudge({ on_error: value as JudgeSettings['on_error'] }) }}
+                  disabled={judgeSaving}
+                >
+                  <SelectTrigger aria-label={t('shell.judgeOnError')} className="h-8 w-[104px] bg-card">
+                    <SelectValue />
+                  </SelectTrigger>
+                  <SelectContent>
+                    <SelectItem value="review">{t('shell.judgeOnErrorReview')}</SelectItem>
+                    <SelectItem value="deny">{t('shell.judgeOnErrorDeny')}</SelectItem>
+                  </SelectContent>
+                </Select>
+              </div>
+
+              <p className="min-w-0 text-[12px] text-muted-foreground min-[1024px]:ml-auto min-[1024px]:flex-1 min-[1024px]:text-right">
+                {t('shell.judgeRulesHint', { source: judgeSourceText, model: judgeModelText })}
+              </p>
+            </>
+          )}
+
+          {judgeLoading && <span className="text-[12px] text-muted-foreground">{t('shell.loading')}</span>}
+          {judgeError && <p className="w-full break-all text-[11px] text-destructive">{t('shell.judgeSaveFailed', { error: judgeError })}</p>}
         </div>
       </div>
 
@@ -344,7 +465,10 @@ export default function ApprovalRulesTab({ webapiEnabled, onToast }: Props) {
         </button>
         {builtinsOpen && (
           <div>
-            <p className="border-b border-border/60 px-4 py-2 text-[11px] text-muted-foreground">{t('shell.approvalsBuiltinNote')}</p>
+            <p className="border-b border-border/60 px-4 py-2 text-[11px] text-muted-foreground">
+              {t('shell.approvalsBuiltinNote')}
+              {judge?.active && <> {t('shell.judgeBuiltinActive')}</>}
+            </p>
             {builtinGroups.map(([tool, group]) => (
               <div key={tool}>
                 <div className="border-b border-border/60 bg-muted/20 px-4 py-1.5 text-[11px] font-semibold uppercase tracking-wider text-muted-foreground">

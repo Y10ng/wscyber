@@ -3221,6 +3221,8 @@ export interface WebApiApproval {
   gate_decision_id?: string
   rule_name?: string
   note?: string
+  // AP2：审批判断模型的结论（非模型相关的审批为 null）。
+  model?: JudgeModelInfo | null
 }
 
 export interface WebApiApprovalList {
@@ -3275,7 +3277,7 @@ export async function listWebApiApprovals(params: {
 
 export type ApprovalRuleScope = 'global' | 'asset' | 'task'
 export type ApprovalRuleTool = 'http' | 'command' | 'write'
-export type ApprovalRuleAction = 'allow' | 'review' | 'deny'
+export type ApprovalRuleAction = 'allow' | 'review' | 'deny' | 'judge'
 
 // 条件之间为“且”，空条件＝任意；按工具只取对应键。
 export interface ApprovalRuleMatch {
@@ -3360,6 +3362,8 @@ export interface GateTestResult {
   unattended: boolean
   steps: GateTestStep[]
   invocations?: GateTestInvocation[]
+  /** AP2：run_model 时的模型结论；未调用为 null。 */
+  model?: JudgeModelInfo | null
 }
 
 export type GateDecisionStatus =
@@ -3382,7 +3386,7 @@ export interface GateDecision {
   would_be: string
   reason: string
   approval_id: string
-  model: unknown
+  model: JudgeModelInfo | null
   created_at: string
   status: GateDecisionStatus | string
   approval: WebApiApproval | null
@@ -3450,6 +3454,7 @@ export async function testApprovalRule(body: {
   task_id?: string
   approval?: string
   draft_rule?: ApprovalRuleInput
+  run_model?: boolean
 }): Promise<GateTestResult> {
   return apiJSON<GateTestResult>('/api/webapi/approval-rules/test', 'Failed to test approval rule', {
     method: 'POST',
@@ -3507,6 +3512,98 @@ export interface ApprovalResolveResult {
   approval: WebApiApproval
   approve: boolean
   note: string
+}
+
+// ---- 审批判断模型（AP2，契约 native/APPROVAL_RULES.md §8、§10）----
+
+export type JudgeSource = 'research_model' | 'custom'
+export type JudgeProvider = 'jev' | 'openai' | 'anthropic'
+export type JudgeStrictness = 'lenient' | 'standard' | 'strict'
+export type JudgeOnError = 'review' | 'deny'
+
+export interface JudgeSettings {
+  enabled: boolean
+  source: JudgeSource
+  provider: JudgeProvider
+  base_url: string
+  model: string
+  /** 已保存密钥（不回显）。 */
+  api_key_set: boolean
+  timeout_seconds: number
+  strictness: JudgeStrictness
+  on_error: JudgeOnError
+  /** 只看连接是否可用（与 enabled 无关）。 */
+  ready: boolean
+  ready_reason: string
+  /** enabled && ready：判定时是否真的交给模型。 */
+  active: boolean
+  research_model: { provider: string; model: string } | null
+  updated_at: string
+}
+
+/** 整份保存的入参；api_key 省略或空＝保留原值，api_key_clear 清除。 */
+export interface JudgeSettingsInput {
+  enabled: boolean
+  source: JudgeSource
+  provider: JudgeProvider
+  base_url: string
+  model: string
+  timeout_seconds: number
+  strictness: JudgeStrictness
+  on_error: JudgeOnError
+  api_key?: string
+  api_key_clear?: boolean
+}
+
+/** 拦截记录 / 审批记录的 model_json。 */
+export interface JudgeModelInfo {
+  decision: string
+  reason: string
+  source: string
+  provider: string
+  model: string
+  latency_ms: number
+  strictness: string
+  cached: boolean
+  error: string
+}
+
+export interface JudgeTestSample {
+  input: string
+  decision: string
+  reason: string
+  latency_ms: number
+  error: string
+}
+
+export interface JudgeTestResult {
+  model: string
+  provider: string
+  source: string
+  strictness: string
+  ready: boolean
+  ready_reason: string
+  samples: JudgeTestSample[]
+}
+
+export async function getJudgeSettings(): Promise<JudgeSettings> {
+  return apiJSON<JudgeSettings>('/api/webapi/judge', 'Failed to load judge settings', { cache: 'no-store' })
+}
+
+export async function putJudgeSettings(input: JudgeSettingsInput): Promise<JudgeSettings> {
+  return apiJSON<JudgeSettings>('/api/webapi/judge', 'Failed to save judge settings', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function testJudge(input: Partial<JudgeSettingsInput>): Promise<JudgeTestResult> {
+  return apiJSON<JudgeTestResult>('/api/webapi/judge/test', 'Failed to test judge connection', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
 }
 
 export async function resolveApproval(id: string, approve: boolean, note?: string): Promise<ApprovalResolveResult> {

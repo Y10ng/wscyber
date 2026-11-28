@@ -180,6 +180,14 @@ export default function ApprovalCard({ item, record, variant = 'full', onAction,
         {ruleName ? t('shell.approvalsHit', { name: ruleName }) : reason}
       </p>
 
+      {/* AP2：模型转人工时显示模型理由。 */}
+      {record?.model && (
+        <p className="mt-1 break-all text-[12px] text-muted-foreground">
+          <span className="text-info">{t('shell.judgeModelLabel')}</span>
+          {t('shell.judgeModelReason', { reason: record.model.reason || record.model.error || '—' })}
+        </p>
+      )}
+
       {unavailable && <p role="status" className="mt-1 text-[11px] text-warning">{ta('guardrailDisconnected')}</p>}
       {error && <p role="alert" className="mt-1 break-all text-[11px] text-destructive">{error}</p>}
 

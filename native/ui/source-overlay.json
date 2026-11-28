@@ -30,10 +30,10 @@
     },
     "src/App.tsx": {
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192",
-      "sha256": "82730a65e5fc07469114728d62681b007f8305cddfc9432bc17057a1c2d7b3a8"
+      "sha256": "8642495bcc87290bafc7cdb3fc9a35d098f46f9136a3282fdc5faca9ddfa5fde"
     },
     "src/api.ts": {
-      "sha256": "f9f55d0b224795e83e86e173a21eb1ed7bba76f1a6f2f5bb65d3ff0a1ed47d88",
+      "sha256": "dfa38ab242c50e7848d5680e518b810dd0c00e48400635b95a881d79c8d00b0b",
       "source_sha256": "7247148819c179c585fefee45abe366691a0f23e99252eefa0b70e75b2684ea5"
     },
     "src/components/AgentPanel.tsx": {
@@ -46,27 +46,27 @@
     },
     "src/components/ApprovalCard.tsx": {
       "source_sha256": null,
-      "sha256": "6a77b97319014e6d926a7daea93de6cd56333e486fe47cf75784868a11e6a2af"
+      "sha256": "8e35069ecbfc01ac6f1714e4d4b996c46caa2eb762e0338d908f19136621deb3"
     },
     "src/components/ApprovalRuleSheet.tsx": {
       "source_sha256": null,
-      "sha256": "39ed6645c5b2fb314e73cc49ff789483a8b00d8f217fe2b253a96c72baf3b21c"
+      "sha256": "aec5f32ae86d99ed2a2d2aae9dba8b50fea4fdaeaf5f870dc7557e84dcab4374"
     },
     "src/components/ApprovalRulesTab.tsx": {
       "source_sha256": null,
-      "sha256": "5d6b926193accca5e347e881d5c01ca6e3a18ac67d4941ebfadab51cedd0bbee"
+      "sha256": "d49991ab7b5440889efc074d5cd160cd7cfef8aa725b41652f4536be1dda1053"
     },
     "src/components/ApprovalTestSheet.tsx": {
       "source_sha256": null,
-      "sha256": "d793e4958681ebcfc4123fcdc6efd102b02da3c82953e59b4ffb13495be233b4"
+      "sha256": "4f9865db81d018ac6ea398dfd2f8073a73a4834c7de21cd82c21cd17472be421"
     },
     "src/components/ApprovalsLogTab.tsx": {
       "source_sha256": null,
-      "sha256": "14419ebf3cad3f7de97b93b07023d4fe4649e11656ea8fa9461819503cd69671"
+      "sha256": "9d073feef84d61ffe7b5ee23efbea98e7f39de9c754f69c8faf1a94b69b760f3"
     },
     "src/components/ApprovalsPage.tsx": {
       "source_sha256": null,
-      "sha256": "11b2fe588e852ff5b905173bee0916d24e372f519a42ffd8dc244014060bdd8d"
+      "sha256": "c619144d80d190494f75308813f8a1aa44b1964084a0c0ff91ae44e1f355e9ae"
     },
     "src/components/ApprovalsPendingTab.tsx": {
       "source_sha256": null,
@@ -74,7 +74,7 @@
     },
     "src/components/ApprovalsShared.tsx": {
       "source_sha256": null,
-      "sha256": "8795e1cb678cb534bf1a60740d90dd34f5a3ccb0a90d9921099f877dc81cf555"
+      "sha256": "7aa917638993fa24815c6bb15af3f1d8862b929e30cf25a8ad56daae94c1bb77"
     },
     "src/components/AuditPage.tsx": {
       "sha256": "5d42ef18bea85261cdae068b277a01b98b4b1333e92951c37107a233a176f5e5",
@@ -103,6 +103,10 @@
     "src/components/IntegrationsPage.tsx": {
       "sha256": "b0d9452d3e9fe9f495124fd25e112f57c350d97956cbea06b66f7039a4af0d61",
       "source_sha256": null
+    },
+    "src/components/JudgeModelCard.tsx": {
+      "source_sha256": null,
+      "sha256": "a4fc6dd0498068549153a3b9de2227a28d7c3a652c4d3c0d1e2f03723a6533d3"
     },
     "src/components/NetworkProxyPage.tsx": {
       "sha256": "d20679c40d5552af1f54ae0d4350a1d683e8c4a37b54aed96291aa7413d1ac57",
@@ -289,7 +293,7 @@
       "source_sha256": null
     },
     "src/components/WebApiUsageShared.tsx": {
-      "sha256": "118fd3547cba23105cceed386bb4e9bed8c21dfa71fb58b83b477fe4ab09b556",
+      "sha256": "d292c2416cf3431a0299fa0a5f75c6e96fc5dcaaee9c36f3bdec8e37c23290d2",
       "source_sha256": null
     },
     "src/components/WebApiVerification.tsx": {
@@ -350,7 +354,7 @@
     },
     "src/i18n/locales/en/chat.ts": {
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b",
-      "sha256": "4fdcddd2ccea226a3d20d129f300beac858e7000b5560a4774e317ff68be15f3"
+      "sha256": "e5aead2891d65f044cdb48828b1c0fe5f9f609589e1f29164a6582b3320458ef"
     },
     "src/i18n/locales/en/config.ts": {
       "sha256": "289916e3004c087d55beefd3be3ced920e812f81b3d2e9c8efef8d275f872f3c",
@@ -366,7 +370,7 @@
     },
     "src/i18n/locales/zh/chat.ts": {
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d",
-      "sha256": "4312fc70e7ec47c5187d06e70ad807a1db7f1ad404708ba4a7ef239f7d5ba8f6"
+      "sha256": "4833306c93afff626772d6efd43154c1979dfaf230ee36db019d32238f2479fb"
     },
     "src/i18n/locales/zh/config.ts": {
       "sha256": "c6d7929c749567daf54100027dd0ae8f3f76fe02092e226d65e4f3d5e0352895",

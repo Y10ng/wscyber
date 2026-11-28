@@ -21,11 +21,13 @@ interface Props {
   onOpenSession: (sessionId: string) => void
   onOpenTask: (taskId: string) => void
   onOpenMenu: () => void
+  /** 规则页“去配置 →”跳到模型页。 */
+  onOpenModels?: () => void
 }
 
 // 审批中心（AP1）：待审批 / 审批记录 / 规则。页签写 URL（tab，刷新保持）。
 export default function ApprovalsPage({
-  webapiEnabled, pendingItems, onResolvePending, onOpenSession, onOpenTask, onOpenMenu,
+  webapiEnabled, pendingItems, onResolvePending, onOpenSession, onOpenTask, onOpenMenu, onOpenModels,
 }: Props) {
   const { t } = useTranslation('chat')
   const [tab, setTab] = useState<ApprovalsTab>(initialTab)
@@ -79,7 +81,7 @@ export default function ApprovalsPage({
           />
         )}
         {tab === 'rules' && (
-          <ApprovalsRulesTab webapiEnabled={webapiEnabled} onToast={showToast} />
+          <ApprovalsRulesTab webapiEnabled={webapiEnabled} onToast={showToast} onOpenModels={onOpenModels} />
         )}
       </Page>
 

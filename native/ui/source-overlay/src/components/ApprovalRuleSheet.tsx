@@ -7,7 +7,7 @@ import {
 } from '@cyber/ui'
 import { cn } from '@cyber/theme'
 import { DialogFooterRow, DialogHeaderRow } from './ui-dialog'
-import { TestOutcomeBadge } from './ApprovalsShared'
+import { TestOutcomeBadge, useJudgeSettings } from './ApprovalsShared'
 import {
   createApprovalRule, listWebApiAssets, testApprovalRule, updateApprovalRule,
   type ApprovalRule, type ApprovalRuleAction, type ApprovalRuleInput, type ApprovalRuleMatch,
@@ -18,6 +18,7 @@ const TOOLS: ApprovalRuleTool[] = ['http', 'command', 'write']
 const BASE_METHODS = ['GET', 'POST', 'PUT', 'PATCH', 'DELETE']
 const ACTION_META: { value: ApprovalRuleAction; dot: string; labelKey: string; descKey: string }[] = [
   { value: 'allow', dot: 'bg-success', labelKey: 'shell.approvalsRuleActionAllow', descKey: 'shell.approvalsSheetActionAllowDesc' },
+  { value: 'judge', dot: 'bg-info', labelKey: 'shell.approvalsRuleActionJudge', descKey: 'shell.judgeActionDesc' },
   { value: 'review', dot: 'bg-warning', labelKey: 'shell.approvalsRuleActionReview', descKey: 'shell.approvalsSheetActionReviewDesc' },
   { value: 'deny', dot: 'bg-destructive', labelKey: 'shell.approvalsRuleActionDeny', descKey: 'shell.approvalsSheetActionDenyDesc' },
 ]
@@ -106,6 +107,8 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
   const [testing, setTesting] = useState(false)
   const [testResult, setTestResult] = useState<GateTestResult | null>(null)
   const [testError, setTestError] = useState('')
+  const [modelRunning, setModelRunning] = useState(false)
+  const judgeSettings = useJudgeSettings(open)
 
   // 每次打开按入参重置（同一抽屉复用于不同规则/草稿）。
   useEffect(() => {
@@ -130,6 +133,7 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
     setTestInput('')
     setTestResult(null)
     setTestError('')
+    setModelRunning(false)
     setSaveError('')
     setSaving(false)
     setAssetError('')
@@ -199,9 +203,10 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
     }
   }
 
-  const runTest = async () => {
-    if (testing || !testInput.trim()) return
-    setTesting(true)
+  const runTest = async (runModel = false) => {
+    if ((runModel ? modelRunning : testing) || !testInput.trim()) return
+    if (runModel) setModelRunning(true)
+    else setTesting(true)
     setTestError('')
     setTestResult(null)
     try {
@@ -210,13 +215,18 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
         input: testInput,
         task_id: scope === 'task' ? scopeId.trim() || undefined : undefined,
         draft_rule: nameOk || conditionCount > 0 ? buildInput() : undefined,
+        ...(runModel ? { run_model: true } : {}),
       }))
     } catch (err) {
       setTestError(err instanceof Error ? err.message : String(err))
     } finally {
-      setTesting(false)
+      if (runModel) setModelRunning(false)
+      else setTesting(false)
     }
   }
+
+  const modelAvailable = !!judgeSettings?.ready
+  const showRunModel = !!testResult && (testResult.outcome === 'judge' || testResult.steps.some((step) => step.layer === 'model'))
 
   const testPlaceholder = tool === 'http'
     ? t('shell.approvalsSheetTestPlaceholderHttp')
@@ -385,7 +395,7 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
 
           <div className="space-y-1.5">
             <span className="block text-[13px] font-medium text-foreground/75">{t('shell.approvalsSheetAction')}</span>
-            <div className="grid grid-cols-1 gap-2 min-[420px]:grid-cols-3">
+            <div className="grid grid-cols-1 gap-2 min-[480px]:grid-cols-2">
               {ACTION_META.map((item) => {
                 const active = action === item.value
                 return (
@@ -435,10 +445,26 @@ export default function ApprovalRuleSheet({ open, onOpenChange, rule, draft, onS
             </div>
             {testError && <Callout tone="destructive">{testError}</Callout>}
             {testResult && (
-              <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12px]">
-                <TestOutcomeBadge outcome={testResult.outcome} />
-                <span className="min-w-0 break-all text-foreground">{testResult.final_text}</span>
-              </p>
+              <div className="space-y-2">
+                <p className="flex min-w-0 flex-wrap items-center gap-1.5 text-[12px]">
+                  <TestOutcomeBadge outcome={testResult.outcome} />
+                  <span className="min-w-0 break-all text-foreground">{testResult.final_text}</span>
+                </p>
+                {showRunModel && (
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-8 text-[12px]"
+                    disabled={modelRunning || !modelAvailable}
+                    title={!modelAvailable ? (judgeSettings?.ready_reason || undefined) : undefined}
+                    onClick={() => { void runTest(true) }}
+                  >
+                    {modelRunning && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                    {t('shell.judgeRunModel')}
+                  </Button>
+                )}
+              </div>
             )}
           </div>
 

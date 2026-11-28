@@ -37,6 +37,7 @@ import IntegrationsPage from './components/IntegrationsPage'
 import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
 import ApprovalsPage from './components/ApprovalsPage'
+import JudgeModelCard from './components/JudgeModelCard'
 import { assetMentionables } from './components/AssetPanel'
 import MentionPicker from './components/MentionPicker'
 import { useObservations } from '@/viewer'
@@ -444,6 +445,16 @@ export default function App({ services }: { services: HubServices }) {
     chat.leaveSession()
     setChatWorkspace(false)
     window.history.pushState({}, '', '/?page=approvals&tab=rules&scope=task&scope_id=' + encodeURIComponent(taskID))
+    setPage('approvals')
+    setVulnCardKey(null)
+    if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
+  }, [chat])
+
+  // 模型页「审批 → 规则」：离开会话并打开审批页规则页签（不带任务范围）。
+  const openApprovalRules = useCallback(() => {
+    chat.leaveSession()
+    setChatWorkspace(false)
+    window.history.pushState({}, '', '/?page=approvals&tab=rules')
     setPage('approvals')
     setVulnCardKey(null)
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
@@ -1416,6 +1427,7 @@ export default function App({ services }: { services: HubServices }) {
                     onClose={() => {}}
                     onSaved={() => { void refreshStatus() }}
                   />
+                  <JudgeModelCard onOpenRules={openApprovalRules} />
                 </Page>
               )}
               {page === 'nodes' && (
@@ -1472,6 +1484,7 @@ export default function App({ services }: { services: HubServices }) {
                     onOpenSession={handleSelectSession}
                     onOpenTask={(taskId) => { void handleOpenAuditTask(taskId) }}
                     onOpenMenu={() => setSidebarOpen(true)}
+                    onOpenModels={() => navigate('models')}
                   />
                 ) : (
                   <Page>

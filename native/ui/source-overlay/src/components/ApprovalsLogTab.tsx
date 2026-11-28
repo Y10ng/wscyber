@@ -9,7 +9,7 @@ import { cn } from '@cyber/theme'
 import { FilterPills, TableCard, type FilterPillItem } from './PageFrame'
 import { DialogHeaderRow } from './ui-dialog'
 import ApprovalRuleSheet from './ApprovalRuleSheet'
-import { approvalToolShort, decidedByLabel, gateDecisionBy, GateStatusBadge } from './ApprovalsShared'
+import { approvalToolShort, decidedByLabel, gateDecisionBy, GateStatusBadge, JudgeDecisionBadge, judgeStrictnessLabel } from './ApprovalsShared'
 import { formatShortDateTimeSeconds } from '../lib/time'
 import {
   APIError, getGateDecisionRuleDraft, listGateDecisions,
@@ -19,7 +19,7 @@ import {
 const PAGE_LIMIT = 50
 const ALL_OPTION = '__all__'
 
-type StatusFilter = '' | 'approved' | 'rejected' | 'rule_denied' | 'auto_rejected' | 'rule_allowed' | 'expired' | 'pending'
+type StatusFilter = '' | 'approved' | 'rejected' | 'rule_denied' | 'auto_rejected' | 'rule_allowed' | 'model_allowed' | 'model_denied' | 'expired' | 'pending'
 
 const STATUS_ITEMS: { key: StatusFilter; labelKey: string }[] = [
   { key: '', labelKey: 'shell.approvalsLogFilterAll' },
@@ -28,6 +28,8 @@ const STATUS_ITEMS: { key: StatusFilter; labelKey: string }[] = [
   { key: 'rule_denied', labelKey: 'shell.approvalsStatusRuleDenied' },
   { key: 'auto_rejected', labelKey: 'shell.approvalsStatusAutoRejected' },
   { key: 'rule_allowed', labelKey: 'shell.approvalsStatusRuleAllowed' },
+  { key: 'model_allowed', labelKey: 'shell.approvalsStatusModelAllowed' },
+  { key: 'model_denied', labelKey: 'shell.approvalsStatusModelDenied' },
   { key: 'expired', labelKey: 'shell.approvalsStatusExpired' },
   { key: 'pending', labelKey: 'shell.approvalsStatusPending' },
 ]
@@ -174,7 +176,11 @@ export default function ApprovalsLogTab({ webapiEnabled, onOpenTask, onOpenSessi
   const rowBasis = (item: GateDecision) => item.rule_name || item.reason || '—'
   const taskShort = taskID ? taskID.slice(0, 8) : ''
   const selectedDecisionBy = selected ? gateDecisionBy(selected, t) : ''
-  const selectedTrigger = selected ? decidedByLabel(selected.decided_by, t) : ''
+  const selectedTrigger = selected
+    ? (selected.decided_by === 'model' && (selected.status === 'approved' || selected.status === 'rejected')
+        ? t('shell.judgeTriggerModel')
+        : decidedByLabel(selected.decided_by, t))
+    : ''
 
   return (
     <div className="space-y-3">
@@ -392,6 +398,28 @@ export default function ApprovalsLogTab({ webapiEnabled, onOpenTask, onOpenSessi
                     <p className="break-words text-[12px] text-warning">{t('shell.approvalsLogWouldBe', { text: selected.would_be })}</p>
                   )}
                 </div>
+
+                {selected.model && (
+                  <div className="space-y-1.5">
+                    <div className="text-[12px] font-medium text-muted-foreground">{t('shell.judgeModelSection')}</div>
+                    <div className="flex flex-wrap items-center gap-2">
+                      <JudgeDecisionBadge decision={selected.model.decision} error={selected.model.error || undefined} />
+                      <span className="min-w-0 break-words text-[13px] text-foreground">{selected.model.reason || '—'}</span>
+                    </div>
+                    <p className="text-[11px] text-muted-foreground">
+                      {t('shell.judgeModelMeta', {
+                        provider: selected.model.provider,
+                        model: selected.model.model,
+                        strictness: judgeStrictnessLabel(selected.model.strictness, t),
+                        latency: selected.model.latency_ms,
+                      })}
+                      {selected.model.cached ? ` · ${t('shell.judgeModelCached')}` : ''}
+                    </p>
+                    {selected.model.error && (
+                      <p className="break-words text-[12px] text-destructive">{t('shell.judgeModelError', { error: selected.model.error })}</p>
+                    )}
+                  </div>
+                )}
 
                 {selected.note && (
                   <div className="space-y-1">

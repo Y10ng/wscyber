@@ -6,7 +6,7 @@ import {
 } from '@cyber/ui'
 import { cn } from '@cyber/theme'
 import { DialogHeaderRow } from './ui-dialog'
-import { TestOutcomeBadge } from './ApprovalsShared'
+import { TestOutcomeBadge, useJudgeSettings } from './ApprovalsShared'
 import { testApprovalRule, type ApprovalRuleTool, type GateStepLayer, type GateTestResult } from '../api'
 
 const TOOLS: ApprovalRuleTool[] = ['http', 'command', 'write']
@@ -19,7 +19,8 @@ const LAYER_KEYS: Record<GateStepLayer, string> = {
   model: 'shell.approvalsTestLayerModel',
 }
 
-function stepDot(result: string): string {
+function stepDot(result: string, layer: GateStepLayer): string {
+  if (layer === 'model') return 'bg-info'
   if (result === 'allow' || result === 'pass') return 'bg-success'
   if (result === 'review' || result === 'pending') return 'bg-warning'
   if (result === 'deny' || result === 'auto_rejected') return 'bg-destructive'
@@ -43,6 +44,8 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
   const [running, setRunning] = useState(false)
   const [result, setResult] = useState<GateTestResult | null>(null)
   const [error, setError] = useState('')
+  const [modelRunning, setModelRunning] = useState(false)
+  const judgeSettings = useJudgeSettings(open)
 
   useEffect(() => {
     if (!open) return
@@ -52,14 +55,16 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
     setResult(null)
     setError('')
     setRunning(false)
+    setModelRunning(false)
     // 只在打开时重置；taskId 是打开那一刻的入参。
     // eslint-disable-next-line react-hooks/exhaustive-deps
   }, [open])
 
-  const run = async () => {
-    if (running) return
+  const run = async (runModel = false) => {
+    if (running || modelRunning) return
     if (!input.trim()) { setError(t('shell.approvalsTestInputRequired')); return }
-    setRunning(true)
+    if (runModel) setModelRunning(true)
+    else setRunning(true)
     setError('')
     setResult(null)
     try {
@@ -68,13 +73,18 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
         input,
         task_id: task.trim() || undefined,
         approval: task.trim() ? undefined : level,
+        ...(runModel ? { run_model: true } : {}),
       }))
     } catch (err) {
       setError(err instanceof Error ? err.message : String(err))
     } finally {
-      setRunning(false)
+      if (runModel) setModelRunning(false)
+      else setRunning(false)
     }
   }
+
+  const modelAvailable = !!judgeSettings?.ready
+  const showRunModel = !!result && (result.outcome === 'judge' || result.steps.some((step) => step.layer === 'model'))
 
   const inputPlaceholder = tool === 'http'
     ? t('shell.approvalsTestInputPlaceholderHttp')
@@ -122,7 +132,7 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
           </div>
 
           <div className="flex justify-end">
-            <Button type="button" size="sm" className="h-9" disabled={running || !input.trim()} onClick={() => { void run() }}>
+            <Button type="button" size="sm" className="h-9" disabled={running || modelRunning || !input.trim()} onClick={() => { void run() }}>
               {running && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
               {t('shell.approvalsTestRun')}
             </Button>
@@ -150,7 +160,7 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
                     const skipped = step.result === 'skipped'
                     return (
                       <li key={`${step.layer}-${index}`} className="flex min-w-0 items-start gap-2">
-                        <span aria-hidden className={cn('mt-1 h-1.5 w-1.5 shrink-0 rounded-full', stepDot(step.result))} />
+                        <span aria-hidden className={cn('mt-1 h-1.5 w-1.5 shrink-0 rounded-full', stepDot(step.result, step.layer))} />
                         <div className="min-w-0">
                           <span className={cn('mr-1.5 text-[12px] font-medium', skipped ? 'text-muted-foreground' : 'text-foreground')}>
                             {t(LAYER_KEYS[step.layer] || 'shell.approvalsTestLayerScope')}
@@ -192,6 +202,23 @@ export default function ApprovalTestSheet({ open, onOpenChange, taskId }: Props)
                       </tbody>
                     </table>
                   </div>
+                </div>
+              )}
+
+              {showRunModel && (
+                <div>
+                  <Button
+                    type="button"
+                    variant="outline"
+                    size="sm"
+                    className="h-9"
+                    disabled={modelRunning || !modelAvailable}
+                    title={!modelAvailable ? (judgeSettings?.ready_reason || undefined) : undefined}
+                    onClick={() => { void run(true) }}
+                  >
+                    {modelRunning && <Loader2 className="mr-1.5 h-3.5 w-3.5 animate-spin" />}
+                    {t('shell.judgeRunModel')}
+                  </Button>
                 </div>
               )}
             </div>

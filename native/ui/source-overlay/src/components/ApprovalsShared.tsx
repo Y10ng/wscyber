@@ -2,7 +2,7 @@ import { useEffect, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import { cn } from '@cyber/theme'
 import { formatShortDateTime } from '../lib/time'
-import { getWebApiTask } from '../api'
+import { getWebApiTask, getJudgeSettings, type JudgeSettings } from '../api'
 import { cachedWebApiBadgeLabel } from './SessionList'
 import type {
   ApprovalRule, ApprovalRuleAction, ApprovalRuleTool, GateDecisionStatus, GateTestOutcome,
@@ -28,8 +28,21 @@ export function approvalToolShort(tool: string, t: (key: string) => string): str
   return key ? t(key) : (tool || '—')
 }
 
-// 任务名缓存：待审批卡第一行显示任务目标首行（审批记录只有 task_id）。
-export interface ApprovalTaskInfo {
+/** 当前审批判断模型设置（面板打开时取一次）；失败回退 null（视为未就绪）。 */
+export function useJudgeSettings(active: boolean): JudgeSettings | null {
+  const [settings, setSettings] = useState<JudgeSettings | null>(null)
+  useEffect(() => {
+    if (!active) return
+    let cancelled = false
+    getJudgeSettings()
+      .then((value) => { if (!cancelled) setSettings(value) })
+      .catch(() => { if (!cancelled) setSettings(null) })
+    return () => { cancelled = true }
+  }, [active])
+  return settings
+}
+
+/** 任务名缓存：待审批卡第一行显示任务目标首行（审批记录只有 task_id）。 */export interface ApprovalTaskInfo {
   name: string
   initialSessionId: string
 }
@@ -107,12 +120,14 @@ export function approvalSessionType(
 
 export const RULE_ACTION_KEYS: Record<ApprovalRuleAction, string> = {
   allow: 'shell.approvalsRuleActionAllow',
+  judge: 'shell.approvalsRuleActionJudge',
   review: 'shell.approvalsRuleActionReview',
   deny: 'shell.approvalsRuleActionDeny',
 }
 
 const ACTION_TONE: Record<ApprovalRuleAction, string> = {
   allow: 'bg-success/15 text-success',
+  judge: 'bg-info/15 text-info',
   review: 'bg-warning/15 text-warning',
   deny: 'bg-destructive/15 text-destructive',
 }
@@ -142,8 +157,8 @@ export const GATE_STATUS_KEYS: Record<string, string> = {
 
 function statusTone(status: string): string {
   if (status === 'pending') return 'bg-warning/15 text-warning'
-  if (status === 'approved' || status === 'model_allowed') return 'bg-success/15 text-success'
-  if (status === 'rule_allowed') return 'border border-success/40 bg-transparent text-success'
+  if (status === 'approved') return 'bg-success/15 text-success'
+  if (status === 'model_allowed' || status === 'rule_allowed') return 'border border-success/40 bg-transparent text-success'
   if (status === 'canceled') return 'bg-muted text-muted-foreground'
   return 'bg-destructive/15 text-destructive'
 }
@@ -185,7 +200,10 @@ export function gateDecisionBy(
   switch (item.status) {
     case 'approved':
     case 'rejected':
-      return item.approval?.decided_by === 'user' ? t('shell.approvalsDecidedByUser') : decidedByLabel(item.decided_by, t)
+      // 模型转人工后的人工决定：决定方是人工，触发层在抽屉里单独显示。
+      return item.decided_by === 'model' || item.approval?.decided_by === 'user'
+        ? t('shell.approvalsDecidedByUser')
+        : decidedByLabel(item.decided_by, t)
     case 'expired':
       return t('shell.approvalsDecidedByTimeout')
     case 'canceled':
@@ -206,14 +224,15 @@ export const TEST_OUTCOME_KEYS: Record<GateTestOutcome, string> = {
   allow: 'shell.approvalsTestOutcomeAllow',
   review: 'shell.approvalsTestOutcomeReview',
   deny: 'shell.approvalsTestOutcomeDeny',
-  judge: 'shell.approvalsTestOutcomeReview',
+  judge: 'shell.approvalsTestOutcomeJudge',
 }
 
 export function TestOutcomeBadge({ outcome, large, className }: { outcome: GateTestOutcome; large?: boolean; className?: string }) {
   const { t } = useTranslation('chat')
   const tone = outcome === 'allow' ? 'bg-success/15 text-success'
     : outcome === 'deny' ? 'bg-destructive/15 text-destructive'
-      : 'bg-warning/15 text-warning'
+      : outcome === 'judge' ? 'bg-info/15 text-info'
+        : 'bg-warning/15 text-warning'
   return (
     <span className={cn(
       'inline-flex items-center whitespace-nowrap rounded font-medium',
@@ -226,8 +245,49 @@ export function TestOutcomeBadge({ outcome, large, className }: { outcome: GateT
   )
 }
 
-/** 规则条件摘要（表内单行）：如 `DELETE · 127.0.0.1:18080 · /api/items/*`。 */
-export function ruleMatchSummary(rule: ApprovalRule, t: (key: string, opts?: Record<string, unknown>) => string): string {
+export const JUDGE_STRICTNESS_KEYS: Record<string, string> = {
+  lenient: 'shell.judgeStrictLenient',
+  standard: 'shell.judgeStrictStandard',
+  strict: 'shell.judgeStrictStrict',
+}
+
+export function judgeStrictnessLabel(value: string, t: (key: string) => string): string {
+  const key = JUDGE_STRICTNESS_KEYS[value]
+  return key ? t(key) : (value || '—')
+}
+
+const JUDGE_DECISION_KEYS: Record<string, string> = {
+  allow: 'shell.judgeDecisionAllow',
+  review: 'shell.judgeDecisionReview',
+  deny: 'shell.judgeDecisionDeny',
+}
+
+/** 模型结论徽标：放行 success / 转人工 warning / 拒绝 destructive / 错误按给出文本。 */
+export function JudgeDecisionBadge({ decision, error, large, className }: {
+  decision: string
+  error?: string
+  large?: boolean
+  className?: string
+}) {
+  const { t } = useTranslation('chat')
+  const failed = !!error
+  const tone = failed || decision === 'deny' ? 'bg-destructive/15 text-destructive'
+    : decision === 'allow' ? 'bg-success/15 text-success'
+      : 'bg-warning/15 text-warning'
+  const label = failed ? error! : t(JUDGE_DECISION_KEYS[decision] || 'shell.judgeDecisionReview')
+  return (
+    <span className={cn(
+      'inline-flex items-center whitespace-nowrap rounded font-medium',
+      large ? 'px-2 py-0.5 text-[13px]' : 'px-1.5 py-0.5 text-[11px]',
+      tone,
+      className,
+    )}>
+      {label}
+    </span>
+  )
+}
+
+/** 规则条件摘要（表内单行）：如 `DELETE · 127.0.0.1:18080 · /api/items/*`。 */export function ruleMatchSummary(rule: ApprovalRule, t: (key: string, opts?: Record<string, unknown>) => string): string {
   const match = rule.match || {}
   const parts: string[] = []
   const push = (value: string | undefined) => { if (value) parts.push(value) }
