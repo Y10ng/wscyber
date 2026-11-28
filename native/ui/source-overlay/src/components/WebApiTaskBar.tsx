@@ -38,6 +38,8 @@ interface Props {
   onLocatePending?: () => void
   /** 任务运行中（当前会话有进行中的轮次）：顶栏用量合计按 10s 只读刷新。 */
   running?: boolean
+  /** 策略 Popover「管理 →」：跳到审批页规则页签并按本任务筛选。 */
+  onManageRules?: (taskID: string) => void
 }
 
 // 顶栏 4 个主视图页签：工作区承载流量/候选/报告/用量四个子视图。
@@ -50,7 +52,7 @@ const TOP_TABS: { view: WebApiView | 'workspace'; labelKey: string; countKey: 'b
 
 // 任务工作区顶栏（高 48px）：返回 · 资产标签 · 任务标题 · origin · 策略指示
 // …… 右侧 4 个主视图页签；工作区子视图见 WebApiWorkspaceFrame。
-export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, onOpenAsset, onBack, view, onViewChange, lastWorkspaceView, counts, pendingApprovals = 0, onLocatePending, running = false }: Props) {
+export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, onOpenAsset, onBack, view, onViewChange, lastWorkspaceView, counts, pendingApprovals = 0, onLocatePending, running = false, onManageRules }: Props) {
   const { t } = useTranslation('chat')
   const summary = `${task.known_info}\n\n${task.objective}`.trim()
   const policy = normalizeWebApiPolicy(task.policy)
@@ -287,6 +289,11 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
               </p>
             </div>
             <div className="space-y-3 px-3 py-3">
+              {task.unattended && (
+                <Callout tone="warning">
+                  {t('webapi.policyUnattended')}
+                </Callout>
+              )}
               {reloadError && <p role="status" className="text-[11px] text-warning">{t('webapi.policyReloadFailed')}：{reloadError}</p>}
               <WebApiPolicyFields
                 scope={draft.scope}
@@ -295,6 +302,26 @@ export default function WebApiTaskBar({ task, onPolicySaved, onScenarioSaved, on
                 onApprovalChange={(approval) => setDraft((current) => ({ ...current, approval }))}
                 compact
               />
+              {draft.rule_counts && (
+                <div className="flex flex-wrap items-center gap-2 border-t border-border pt-2 text-[11px] text-muted-foreground">
+                  <span>
+                    {t('webapi.policyRulesCount', {
+                      global: draft.rule_counts.global,
+                      asset: draft.rule_counts.asset,
+                      task: draft.rule_counts.task,
+                    })}
+                  </span>
+                  {onManageRules && (
+                    <button
+                      type="button"
+                      className="rounded text-primary transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+                      onClick={() => { setOpen(false); onManageRules(task.id) }}
+                    >
+                      {t('webapi.policyManageRules')}
+                    </button>
+                  )}
+                </div>
+              )}
               {/* 出口代理：独立草稿与保存；下方显示后端给出的实际生效值。 */}
               <div className="space-y-1.5 border-t border-border pt-2">
                 <WebApiEgressField proxies={proxies} value={egressDraft} onChange={setEgressDraft} compact />

@@ -20,7 +20,7 @@ export default function WebApiAssetLaunchDialog({ open, asset, onClose, onLaunch
   const { t } = useTranslation('chat')
   const [objective, setObjective] = useState('')
   const [scope, setScope] = useState('origins')
-  const [approval, setApproval] = useState('high_risk')
+  const [approval, setApproval] = useState('off')
   const [taskId, setTaskId] = useState('')
   const [saving, setSaving] = useState(false)
   const [error, setError] = useState('')

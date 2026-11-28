@@ -9,9 +9,10 @@ import { saveWebApiPolicy, type WebApiTaskPolicy } from '../api'
 // 分段按钮与提示。策略只由人设置；scope/approval 契约见 native/POLICY.md，
 // 字段/枚举名以后端为准（scope: origins|unrestricted, approval: off|high_risk|all）。
 
+// AP1：审批是可选能力，默认关（off）；自定义规则仍生效。
 export const DEFAULT_WEB_API_POLICY: WebApiTaskPolicy = {
   scope: 'origins',
-  approval: 'high_risk',
+  approval: 'off',
   is_default: true,
   updated_at: null,
 }
@@ -21,9 +22,10 @@ export function normalizeWebApiPolicy(policy: WebApiTaskPolicy | undefined | nul
   if (!policy) return { ...DEFAULT_WEB_API_POLICY }
   return {
     scope: policy.scope === 'unrestricted' ? 'unrestricted' : 'origins',
-    approval: policy.approval === 'off' || policy.approval === 'all' ? policy.approval : 'high_risk',
+    approval: policy.approval === 'all' || policy.approval === 'high_risk' ? policy.approval : 'off',
     is_default: policy.is_default === true,
     updated_at: policy.updated_at ?? null,
+    ...(policy.rule_counts ? { rule_counts: policy.rule_counts } : {}),
   }
 }
 
@@ -66,6 +68,11 @@ export function WebApiPolicyFields({ scope, approval, onScopeChange, onApprovalC
           <ToggleGroupItem value="all">{t('webapi.policyApprovalAll')}</ToggleGroupItem>
         </ToggleGroup>
       </div>
+      <p className={cn('text-[11px] leading-relaxed text-muted-foreground', compact && 'mt-1')}>
+        {t(approval === 'off'
+          ? 'webapi.policyApprovalHintOff'
+          : approval === 'all' ? 'webapi.policyApprovalHintAll' : 'webapi.policyApprovalHintHighRisk')}
+      </p>
     </div>
   )
 }
@@ -114,7 +121,8 @@ export function useWebApiPolicySummary(policy: WebApiTaskPolicy) {
     const scopeLabel = policy.scope === 'unrestricted' ? t('webapi.policyScopeUnrestricted') : t('webapi.policyScopeOrigins')
     const approvalLabel = policy.approval === 'off' ? t('webapi.policyApprovalOff')
       : policy.approval === 'all' ? t('webapi.policyApprovalAll') : t('webapi.policyApprovalHighRisk')
-    const warn = policy.scope === 'unrestricted' || policy.approval === 'off'
+    // AP1：关是默认档位，不再标警告色；范围不限制仍警告。
+    const warn = policy.scope === 'unrestricted'
     return {
       text: `${scopeLabel} · ${approvalLabel}`,
       warn,

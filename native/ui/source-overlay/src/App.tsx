@@ -36,6 +36,7 @@ import WebApiRepeaterPanel from './components/WebApiRepeaterPanel'
 import IntegrationsPage from './components/IntegrationsPage'
 import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
+import ApprovalsPage from './components/ApprovalsPage'
 import { assetMentionables } from './components/AssetPanel'
 import MentionPicker from './components/MentionPicker'
 import { useObservations } from '@/viewer'
@@ -58,10 +59,10 @@ import { useObservable, WorkbenchSlots } from './runtime/react'
 import type { HubServices } from './runtime/services'
 import type { CapabilityManifest } from './runtime/capabilities'
 
-export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'reports' | 'models' | 'nodes' | 'proxies' | 'integrations' | 'audit'
+export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'approvals' | 'reports' | 'models' | 'nodes' | 'proxies' | 'integrations' | 'audit'
 
 // 已实现页面：总览/任务/对话/资产/漏洞/报告/集成/审计/模型/节点；URL 里出现未实现的占位入口时归一为总览。
-const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'reports', 'models', 'nodes', 'proxies', 'integrations', 'audit']
+const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'approvals', 'reports', 'models', 'nodes', 'proxies', 'integrations', 'audit']
 const sidebarCollapsedStorageKey = 'wscyber.sidebar.collapsed'
 
 const EMPTY_SEED = { text: '', nonce: 0 }
@@ -434,6 +435,16 @@ export default function App({ services }: { services: HubServices }) {
     setChatWorkspace(false)
     window.history.pushState({}, '', '/?page=' + next)
     setPage(next)
+    setVulnCardKey(null)
+    if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
+  }, [chat])
+
+  // 任务策略「管理 →」：离开会话并打开审批页规则页签，按本任务筛选。
+  const openApprovalRulesForTask = useCallback((taskID: string) => {
+    chat.leaveSession()
+    setChatWorkspace(false)
+    window.history.pushState({}, '', '/?page=approvals&tab=rules&scope=task&scope_id=' + encodeURIComponent(taskID))
+    setPage('approvals')
     setVulnCardKey(null)
     if (window.matchMedia('(max-width: 767px)').matches) setSidebarOpen(false)
   }, [chat])
@@ -965,6 +976,7 @@ export default function App({ services }: { services: HubServices }) {
                 pendingApprovals={executionApprovals.pendingCount}
                 onLocatePending={handleLocatePendingApproval}
                 running={chat.busy}
+                onManageRules={openApprovalRulesForTask}
               />
             )}
             {webApiVerificationActive && activeWebApiVerification && (
@@ -1448,6 +1460,22 @@ export default function App({ services }: { services: HubServices }) {
                 ) : (
                   <Page>
                     <PageHeader title={tc('shell.integrationsTitle')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')} />
+                  </Page>
+                )
+              )}
+              {page === 'approvals' && (
+                webapiEnabled ? (
+                  <ApprovalsPage
+                    webapiEnabled={webapiEnabled}
+                    pendingItems={pendingApprovalItems}
+                    onResolvePending={resolvePendingApproval}
+                    onOpenSession={handleSelectSession}
+                    onOpenTask={(taskId) => { void handleOpenAuditTask(taskId) }}
+                    onOpenMenu={() => setSidebarOpen(true)}
+                  />
+                ) : (
+                  <Page>
+                    <PageHeader title={tc('shell.navApprovals')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')} />
                   </Page>
                 )
               )}

@@ -30,10 +30,10 @@
     },
     "src/App.tsx": {
       "source_sha256": "7f56299d0b003e9c3a90b4f5a14c537b6621480ee5b00f8ae6fba5b01633d192",
-      "sha256": "a672eacf8c9c99e0937cb09fc6e990d7118466636c6c25e22187152bd4f5d064"
+      "sha256": "82730a65e5fc07469114728d62681b007f8305cddfc9432bc17057a1c2d7b3a8"
     },
     "src/api.ts": {
-      "sha256": "821ecb1e0734596dfd83d0f887cae7efdf72a79b68668a35b3aa031c7dc9085f",
+      "sha256": "f9f55d0b224795e83e86e173a21eb1ed7bba76f1a6f2f5bb65d3ff0a1ed47d88",
       "source_sha256": "7247148819c179c585fefee45abe366691a0f23e99252eefa0b70e75b2684ea5"
     },
     "src/components/AgentPanel.tsx": {
@@ -41,11 +41,43 @@
       "source_sha256": "5272bd1988f679389e0d2d2169a63139699252a7d1fba86e5eb7234b09c866ed"
     },
     "src/components/AppSidebar.tsx": {
-      "sha256": "3e7b70ad4d0119d572e450c52ca3637debc8e4aa83464229380e562a526fce51",
+      "sha256": "52abf10da9e8f6452c7fc9a4fd4c72a9d904877c8f12c2dc7b5c103aa7647165",
       "source_sha256": null
     },
+    "src/components/ApprovalCard.tsx": {
+      "source_sha256": null,
+      "sha256": "6a77b97319014e6d926a7daea93de6cd56333e486fe47cf75784868a11e6a2af"
+    },
+    "src/components/ApprovalRuleSheet.tsx": {
+      "source_sha256": null,
+      "sha256": "39ed6645c5b2fb314e73cc49ff789483a8b00d8f217fe2b253a96c72baf3b21c"
+    },
+    "src/components/ApprovalRulesTab.tsx": {
+      "source_sha256": null,
+      "sha256": "5d6b926193accca5e347e881d5c01ca6e3a18ac67d4941ebfadab51cedd0bbee"
+    },
+    "src/components/ApprovalTestSheet.tsx": {
+      "source_sha256": null,
+      "sha256": "d793e4958681ebcfc4123fcdc6efd102b02da3c82953e59b4ffb13495be233b4"
+    },
+    "src/components/ApprovalsLogTab.tsx": {
+      "source_sha256": null,
+      "sha256": "14419ebf3cad3f7de97b93b07023d4fe4649e11656ea8fa9461819503cd69671"
+    },
+    "src/components/ApprovalsPage.tsx": {
+      "source_sha256": null,
+      "sha256": "11b2fe588e852ff5b905173bee0916d24e372f519a42ffd8dc244014060bdd8d"
+    },
+    "src/components/ApprovalsPendingTab.tsx": {
+      "source_sha256": null,
+      "sha256": "ff8706bae7a59c549b775842a9a8c23f6917648787cbbc0bbd421ce55e3f4fba"
+    },
+    "src/components/ApprovalsShared.tsx": {
+      "source_sha256": null,
+      "sha256": "8795e1cb678cb534bf1a60740d90dd34f5a3ccb0a90d9921099f877dc81cf555"
+    },
     "src/components/AuditPage.tsx": {
-      "sha256": "6f29717009a47fc697cdacf670026f93167ab12e91f72f5114490b231484ea6c",
+      "sha256": "5d42ef18bea85261cdae068b277a01b98b4b1333e92951c37107a233a176f5e5",
       "source_sha256": null
     },
     "src/components/AuthGate.tsx": {
@@ -137,7 +169,7 @@
       "source_sha256": null
     },
     "src/components/WebApiAssetLaunchDialog.tsx": {
-      "sha256": "ba800f8b86695d02aaf023d9d13841671deae7aa8c0e6b8258060d43d898a1b8",
+      "sha256": "7b08ebc2cf2a4aeba783855591206b19df9b9f2417fa69b7e66546249afd20ca",
       "source_sha256": null
     },
     "src/components/WebApiAssetVulns.tsx": {
@@ -193,11 +225,11 @@
       "source_sha256": null
     },
     "src/components/WebApiPendingApprovals.tsx": {
-      "sha256": "c3d1bee5e868150c85ccdd0ac1ba244d07bb2ff14d3f6a71ed822b51026e4abd",
+      "sha256": "4dbe52a86ff373e03fa596a2ecba3eaca9f1eabf9e9470bb7f36464402976aa9",
       "source_sha256": null
     },
     "src/components/WebApiPolicyShared.tsx": {
-      "sha256": "057ca0e1e63aef39fb8e88a5a47f8f3da1bc4d3b39b1d0a27e8c88060e297c93",
+      "sha256": "7df8ce655ee10d59ddc2dc6c9299d433a722683f1760f8a5b603e2a6ad159d4f",
       "source_sha256": null
     },
     "src/components/WebApiRepeaterPanel.css": {
@@ -233,7 +265,7 @@
       "source_sha256": null
     },
     "src/components/WebApiTaskBar.tsx": {
-      "sha256": "9e269c2958b7560b3056c40faadc48f7cc0600db9687dfa58eab182cbd68627d",
+      "sha256": "a9a2be3ff8b123ea083ef72e5d4339da3de258b875daa57a8b7c5379c03a9445",
       "source_sha256": null
     },
     "src/components/WebApiTaskDialog.tsx": {
@@ -280,6 +312,10 @@
       "source_sha256": "6f8e6796953a037be88e64afcfc47794d41e0a6f30b84a05c89f79753e7a530c",
       "sha256": "fe6739300f528e30f231459c14c9b9bd79282121f9f4086f4a8bb6dab7d669eb"
     },
+    "src/components/chat/Workflow.tsx": {
+      "source_sha256": "c40f6e03d1edd77a135de3125759393e246410dc80831b87ad3b5b248ba7cdb1",
+      "sha256": "797904480ea58f00457d3da069378c974f2df8581280cec353bbf354dee633aa"
+    },
     "src/components/ui-badges.tsx": {
       "sha256": "88dc2b2ff5a69f12f797a69da7074ea99d6e3e2b07348b8d2bea72ea86dcffac",
       "source_sha256": null
@@ -314,7 +350,7 @@
     },
     "src/i18n/locales/en/chat.ts": {
       "source_sha256": "27a17fce7f89ee8ea59e92245c4ef4b4b6d61be2f0b0bf0b149ff06b8121043b",
-      "sha256": "e0e1f298b3727a68469853f8542ec2f345f53c740560e9a4d8c6ad13df0010ce"
+      "sha256": "4fdcddd2ccea226a3d20d129f300beac858e7000b5560a4774e317ff68be15f3"
     },
     "src/i18n/locales/en/config.ts": {
       "sha256": "289916e3004c087d55beefd3be3ced920e812f81b3d2e9c8efef8d275f872f3c",
@@ -330,7 +366,7 @@
     },
     "src/i18n/locales/zh/chat.ts": {
       "source_sha256": "66698940fbe725c27406b4688f1693e7522259752f0004b523cff115fd16375d",
-      "sha256": "866e619fcaa26d8e44967ce733a84c3cc77305be776a1b576c98449902b981e9"
+      "sha256": "4312fc70e7ec47c5187d06e70ad807a1db7f1ad404708ba4a7ef239f7d5ba8f6"
     },
     "src/i18n/locales/zh/config.ts": {
       "sha256": "c6d7929c749567daf54100027dd0ae8f3f76fe02092e226d65e4f3d5e0352895",
@@ -388,6 +424,10 @@
       "sha256": "65b8c23fea6812fd028d9c2891772c2aaf45342818eb5eddf48275756d4d4524",
       "source_sha256": null
     },
+    "src/lib/workflow-compact.ts": {
+      "source_sha256": null,
+      "sha256": "c1076d931fd51730d64d822c45f7592b3798f36a5e819a71fdb0cfa5a743ca72"
+    },
     "src/markdown/CodeBlock.tsx": {
       "source_sha256": "40d34f95a3147a8758e76b4bc637a2eb49cdbc49c236440225bb5eec89373a8b",
       "sha256": "5a8737fb1e2be39bbb271556c86f6f4e0160f05b9a7f16b7c6fa47438117e0b0"
@@ -399,14 +439,6 @@
     "src/plugins/composition.ts": {
       "sha256": "f49deea004b7f7726d00500e6cbad9da94795f1346aee5f7b7174e4b33eb9300",
       "source_sha256": "3252c992ce7ca633eda7da95a554e951e9471af5653734a48b35ea36712c544c"
-    },
-    "src/components/chat/Workflow.tsx": {
-      "source_sha256": "c40f6e03d1edd77a135de3125759393e246410dc80831b87ad3b5b248ba7cdb1",
-      "sha256": "797904480ea58f00457d3da069378c974f2df8581280cec353bbf354dee633aa"
-    },
-    "src/lib/workflow-compact.ts": {
-      "source_sha256": null,
-      "sha256": "c1076d931fd51730d64d822c45f7592b3798f36a5e819a71fdb0cfa5a743ca72"
     }
   },
   "schema": 1,

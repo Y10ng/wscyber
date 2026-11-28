@@ -609,6 +609,8 @@ export interface WebApiTask {
   egress_effective?: WebApiEgressEffective
   // R-AV：任务级自动验证开关（无记录＝默认开）；旧后端缺省 undefined 时按 true 渲染。
   auto_verify?: boolean
+  // AP1：无人值守任务（计划任务及其验证/复测会话）；需人工的操作会被直接拒绝并记录。
+  unattended?: boolean
 }
 
 // M1 研究场景：任务/资产视图里的 scenario。done_criteria 为保存的自定义文本
@@ -651,12 +653,14 @@ export async function putWebApiTaskScenario(taskID: string, input: { scenario?: 
   return body.scenario
 }
 
-// scope: 'origins'（默认）| 'unrestricted'；approval: 'off' | 'high_risk'（默认）| 'all'。
+// scope: 'origins'（默认）| 'unrestricted'；approval: 'off'（默认）| 'high_risk' | 'all'。
 export interface WebApiTaskPolicy {
   scope: string
   approval: string
   is_default: boolean
   updated_at?: string | null
+  // AP1：启用的自定义规则计数（全局 / 本任务所属资产 / 本任务）。
+  rule_counts?: { global: number; asset: number; task: number }
 }
 
 // 只由人经鉴权 API 设置；枚举校验在后端，保存即生效（仅影响之后的调用）。
@@ -3206,13 +3210,17 @@ export interface WebApiApproval {
   summary: string
   reason: string
   status: WebApiApprovalStatus
-  decided_by: '' | 'user' | 'system'
+  decided_by: string
   status_reason: string
   created_at: string
   expires_at: string
   decided_at: string | null
   /** pending 且仍在本进程挂起（可经 guardrail Resolve 处理）。 */
   actionable: boolean
+  // AP1：命中的拦截记录与规则（从审批学规则、规则草稿用）。
+  gate_decision_id?: string
+  rule_name?: string
+  note?: string
 }
 
 export interface WebApiApprovalList {
@@ -3260,6 +3268,258 @@ export async function listWebApiApprovals(params: {
     `/api/webapi/approvals${suffix ? `?${suffix}` : ''}`,
     'Failed to load approval records',
     { cache: 'no-store' },
+  )
+}
+
+// ---- 审批规则、拦截记录与试一试（AP1，契约 native/APPROVAL_RULES.md §6）----
+
+export type ApprovalRuleScope = 'global' | 'asset' | 'task'
+export type ApprovalRuleTool = 'http' | 'command' | 'write'
+export type ApprovalRuleAction = 'allow' | 'review' | 'deny'
+
+// 条件之间为“且”，空条件＝任意；按工具只取对应键。
+export interface ApprovalRuleMatch {
+  methods?: string[]
+  host?: string
+  path?: string
+  contains?: string[]
+  regex?: string
+  programs?: string[]
+  args_contains?: string[]
+}
+
+export interface ApprovalRule {
+  id: string
+  name: string
+  enabled: boolean
+  scope: ApprovalRuleScope
+  scope_id: string
+  scope_label: string
+  tool: ApprovalRuleTool
+  action: ApprovalRuleAction
+  match: ApprovalRuleMatch
+  note: string
+  source: 'manual' | 'approval' | string
+  source_approval_id: string
+  created_at: string
+  updated_at: string
+  hits: number
+  last_hit_at: string | null
+}
+
+export interface ApprovalBuiltin {
+  id: string
+  name: string
+  tool: ApprovalRuleTool
+  class: 'hard' | 'soft'
+  description: string
+  enabled: boolean
+  default_enabled?: boolean
+}
+
+export interface ApprovalRuleInput {
+  name: string
+  enabled: boolean
+  scope: ApprovalRuleScope
+  scope_id: string
+  tool: ApprovalRuleTool
+  action: ApprovalRuleAction
+  match: ApprovalRuleMatch
+  note: string
+  // 草稿直接作为创建请求体时原样带回（“来自审批”标记）。
+  source?: string
+  source_approval_id?: string
+}
+
+export interface ApprovalRuleList {
+  items: ApprovalRule[]
+  builtins: ApprovalBuiltin[]
+}
+
+export type GateTestOutcome = 'allow' | 'review' | 'deny' | 'judge'
+export type GateStepLayer = 'scope' | 'user' | 'builtin' | 'level' | 'model' | 'human'
+export type GateStepResult = 'pass' | 'allow' | 'review' | 'deny' | 'none' | 'skipped' | 'pending' | 'auto_rejected'
+
+export interface GateTestStep {
+  layer: GateStepLayer
+  result: GateStepResult
+  rule_id?: string
+  rule_name?: string
+  text: string
+}
+
+export interface GateTestInvocation {
+  text: string
+  outcome: GateTestOutcome
+  rule_name: string
+}
+
+export interface GateTestResult {
+  outcome: GateTestOutcome
+  final_text: string
+  unattended: boolean
+  steps: GateTestStep[]
+  invocations?: GateTestInvocation[]
+}
+
+export type GateDecisionStatus =
+  | 'pending' | 'approved' | 'rejected' | 'expired' | 'canceled'
+  | 'rule_allowed' | 'rule_denied' | 'auto_rejected' | 'model_allowed' | 'model_denied'
+
+export interface GateDecision {
+  id: string
+  task_id: string
+  session_id: string
+  parent_session_id: string
+  turn_id: string
+  call_id: string
+  tool: string
+  summary: string
+  outcome: 'allow' | 'review' | 'deny'
+  decided_by: 'user' | 'user_rule' | 'builtin' | 'level' | 'unattended' | 'model' | 'system' | string
+  rule_id: string
+  rule_name: string
+  would_be: string
+  reason: string
+  approval_id: string
+  model: unknown
+  created_at: string
+  status: GateDecisionStatus | string
+  approval: WebApiApproval | null
+  note: string
+}
+
+export interface GateDecisionList {
+  items: GateDecision[]
+  has_more: boolean
+  next_cursor: string | null
+}
+
+export async function listApprovalRules(params: {
+  scope?: string
+  scope_id?: string
+  tool?: string
+} = {}): Promise<ApprovalRuleList> {
+  const query = new URLSearchParams()
+  if (params.scope) query.set('scope', params.scope)
+  if (params.scope_id) query.set('scope_id', params.scope_id)
+  if (params.tool) query.set('tool', params.tool)
+  const suffix = query.toString()
+  return apiJSON<ApprovalRuleList>(
+    `/api/webapi/approval-rules${suffix ? `?${suffix}` : ''}`,
+    'Failed to load approval rules',
+    { cache: 'no-store' },
+  )
+}
+
+export async function createApprovalRule(input: ApprovalRuleInput): Promise<ApprovalRule> {
+  return apiJSON<ApprovalRule>('/api/webapi/approval-rules', 'Failed to create approval rule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function updateApprovalRule(id: string, input: ApprovalRuleInput): Promise<ApprovalRule> {
+  return apiJSON<ApprovalRule>(`/api/webapi/approval-rules/${encodeURIComponent(id)}`, 'Failed to update approval rule', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function deleteApprovalRule(id: string): Promise<{ deleted: boolean; id: string }> {
+  return apiJSON<{ deleted: boolean; id: string }>(
+    `/api/webapi/approval-rules/${encodeURIComponent(id)}`,
+    'Failed to delete approval rule',
+    { method: 'DELETE' },
+  )
+}
+
+export async function setApprovalBuiltin(id: string, enabled: boolean): Promise<ApprovalBuiltin> {
+  return apiJSON<ApprovalBuiltin>(`/api/webapi/approval-builtins/${encodeURIComponent(id)}`, 'Failed to save builtin rule', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ enabled }),
+  })
+}
+
+export async function testApprovalRule(body: {
+  tool: ApprovalRuleTool
+  input: string
+  task_id?: string
+  approval?: string
+  draft_rule?: ApprovalRuleInput
+}): Promise<GateTestResult> {
+  return apiJSON<GateTestResult>('/api/webapi/approval-rules/test', 'Failed to test approval rule', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(body),
+  })
+}
+
+export async function listGateDecisions(params: {
+  task_id?: string
+  tool?: string
+  outcome?: string
+  decided_by?: string
+  status?: string
+  q?: string
+  limit?: number
+  cursor?: string
+} = {}): Promise<GateDecisionList> {
+  const query = new URLSearchParams()
+  if (params.task_id) query.set('task_id', params.task_id)
+  if (params.tool) query.set('tool', params.tool)
+  if (params.outcome) query.set('outcome', params.outcome)
+  if (params.decided_by) query.set('decided_by', params.decided_by)
+  if (params.status) query.set('status', params.status)
+  if (params.q) query.set('q', params.q)
+  if (params.limit) query.set('limit', String(params.limit))
+  if (params.cursor) query.set('cursor', params.cursor)
+  const suffix = query.toString()
+  return apiJSON<GateDecisionList>(
+    `/api/webapi/gate-decisions${suffix ? `?${suffix}` : ''}`,
+    'Failed to load gate decisions',
+    { cache: 'no-store' },
+  )
+}
+
+export async function getApprovalRuleDraft(approvalId: string, action: ApprovalRuleAction): Promise<ApprovalRuleInput> {
+  const body = await apiJSON<{ draft: ApprovalRuleInput }>(
+    `/api/webapi/approvals/${encodeURIComponent(approvalId)}/rule-draft?action=${action}`,
+    'Failed to generate rule draft',
+    { cache: 'no-store' },
+  )
+  return body.draft
+}
+
+export async function getGateDecisionRuleDraft(gateId: string, action: ApprovalRuleAction): Promise<ApprovalRuleInput> {
+  const body = await apiJSON<{ draft: ApprovalRuleInput }>(
+    `/api/webapi/gate-decisions/${encodeURIComponent(gateId)}/rule-draft?action=${action}`,
+    'Failed to generate rule draft',
+    { cache: 'no-store' },
+  )
+  return body.draft
+}
+
+export interface ApprovalResolveResult {
+  approval: WebApiApproval
+  approve: boolean
+  note: string
+}
+
+export async function resolveApproval(id: string, approve: boolean, note?: string): Promise<ApprovalResolveResult> {
+  const payload: { approve: boolean; note?: string } = { approve }
+  if (note && note.trim()) payload.note = note.trim()
+  return apiJSON<ApprovalResolveResult>(
+    `/api/webapi/approvals/${encodeURIComponent(id)}/resolve`,
+    'Failed to resolve approval',
+    {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify(payload),
+    },
   )
 }
 

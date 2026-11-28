@@ -35,8 +35,8 @@ interface NavDef {
   icon: LucideIcon
   labelKey: string
   enabled: boolean
-  /** 计数来源：tasks = 任务列表 counts.all；assets = 未归档资产数；vulns = 新发现+仍存在；agents = 在线 agent 数。 */
-  count?: 'tasks' | 'assets' | 'agents' | 'vulns'
+  /** 计数来源：tasks = 任务列表 counts.all；assets = 未归档资产数；vulns = 新发现+仍存在；agents = 在线 agent 数；approvals = live 待审批数。 */
+  count?: 'tasks' | 'assets' | 'agents' | 'vulns' | 'approvals'
 }
 
 // 漏洞 / 报告依赖 webapi capability；未启用时在渲染前过滤（下方 operationsNav）。
@@ -46,6 +46,8 @@ const OPERATIONS_NAV: NavDef[] = [
   { key: 'tasks', icon: ListChecks, labelKey: 'shell.navTasks', enabled: true, count: 'tasks' },
   { key: 'assets', icon: Boxes, labelKey: 'shell.navAssets', enabled: true, count: 'assets' },
   { key: 'vulns', icon: ShieldAlert, labelKey: 'shell.navVulns', enabled: true, count: 'vulns' },
+  // AP1：审批中心（待审批数琥珀徽标）；依赖 webapi，未启用时过滤。
+  { key: 'approvals', icon: ShieldCheck, labelKey: 'shell.navApprovals', enabled: true, count: 'approvals' },
   { key: 'reports', icon: FileText, labelKey: 'shell.navReports', enabled: true },
   { key: 'chats', icon: MessagesSquare, labelKey: 'shell.navChats', enabled: true },
 ]
@@ -147,6 +149,7 @@ export default function AppSidebar({
     if (source === 'tasks') return taskCount
     if (source === 'assets') return assetCount
     if (source === 'vulns') return vulnCounts && vulnCounts.total > 0 ? vulnCounts.total : null
+    if (source === 'approvals') return pendingApprovalItems.length > 0 ? pendingApprovalItems.length : null
     if (source === 'agents') return agents.length > 0 ? agents.length : null
     return null
   }
@@ -156,7 +159,7 @@ export default function AppSidebar({
   // 漏洞 / 报告 / 对话依赖 webapi capability；未启用时不显示入口。
   const operationsNav = webapiEnabled
     ? OPERATIONS_NAV
-    : OPERATIONS_NAV.filter(item => item.key !== 'vulns' && item.key !== 'reports' && item.key !== 'chats')
+    : OPERATIONS_NAV.filter(item => item.key !== 'vulns' && item.key !== 'reports' && item.key !== 'chats' && item.key !== 'approvals')
 
   return (
     <>
@@ -235,7 +238,8 @@ export default function AppSidebar({
           <div className={cn('px-2 pb-2', rail && 'flex flex-col items-center')}>
             <div className={cn(rail && '[&_button]:w-9 [&_button]:justify-center [&_button]:px-0 [&_button>span]:hidden')}>
               <PendingApprovalsButton items={pendingApprovalItems} onResolve={onResolvePending} onViewSession={onViewSession}
-                openRequested={approvalsRequested} onOpenRequestedConsumed={onApprovalsRequestedConsumed} />
+                openRequested={approvalsRequested} onOpenRequestedConsumed={onApprovalsRequestedConsumed}
+                onOpenPage={() => onNavigate('approvals')} />
             </div>
           </div>
           <div className={cn(
@@ -310,7 +314,11 @@ function NavGroup({ title, items, collapsed, activePage, countOf, vulnNew, onNav
             >
               <Icon className="h-4 w-4 shrink-0" />
               {!collapsed && <span className="min-w-0 flex-1 truncate">{label}</span>}
-              {!collapsed && count !== null && (
+              {!collapsed && count !== null && item.key === 'approvals' ? (
+                <span className="ml-auto shrink-0 rounded bg-warning/15 px-1.5 text-[10.5px] font-semibold leading-4 tabular text-warning" title={t('shell.navApprovals')}>
+                  {count}
+                </span>
+              ) : !collapsed && count !== null && (
                 item.count === 'vulns' && vulnNew > 0 ? (
                   <span className="ml-auto flex shrink-0 items-center gap-1">
                     <span className="text-[11px] tabular text-muted-foreground">{count}</span>
