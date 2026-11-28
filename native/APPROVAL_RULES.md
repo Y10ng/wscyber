@@ -110,13 +110,44 @@
 - 任务工作区内待审批卡与侧栏待审批弹层复用同一卡片组件（含三个动作）。
 - 集成页运营通知“待审批”开关文案改为“审批通知（待审批、无人值守自动拒绝）”。
 
-## 8. AP2 模型判断（第二期，先定方向）
+## 8. AP2 模型判断（第二期）
 
-- **连接**：设置“模型”页新增“判断模型（JEV）”区：启用、接口地址（公司内部 JEV 的 systemone 地址）、模型名、密钥（密码字段，已存不回显）、超时、测试连接。平台自存（新表 + `secretBox` 加密），不走上游 guardrail 扩展配置、不重载节点；复用上游 `agent/provider/jev` 客户端（设置 `Client.Endpoint`），不启用上游 guardrail 扩展。
-- **策略**（审批页规则页签顶部“模型判断”卡）：开关（未配置连接时禁用并指向“模型”页）、严格程度 宽松/标准/严格、模型不可用时 转人工/拒绝（无人值守一律拒绝）。
-- **交给模型的**：软内置规则命中、档位默认、自定义 `judge` 规则。硬内置与自定义 `review`/`deny` 不经模型。
-- **输入**：工具名与参数（经 `SanitizeCall` + 资产口令回替）、任务授权 origins/范围、资产禁止行为、命中的规则；参数与目标数据标注为不可信。**输出**：record→放行、review→人工（无人值守→拒绝）、block→拒绝；理由、模型、策略版本写入拦截记录 `model_json`；token 计入用量（新角色 `judge`）。
-- 界面：内置规则显示硬/软说明“软规则命中后交给模型判断”；规则动作加“交给模型”；记录里决定方“模型”并显示理由。
+用户 11-28：手上暂无 JEV，先把能力做好。所以判断模型同时支持 **JEV 协议**（公司内部部署，地址可配）与 **通用大模型**（OpenAI / Anthropic 兼容接口，或直接沿用研究模型的连接）；有了 JEV 改一下连接即可。模型判断默认关闭，开了也只处理“灰区”，目的是**减少人工打断**，不是多拦。
+
+### 8.1 什么交给模型
+- 规则层结果为 `judge` 时才调用模型：自定义 `judge` 规则命中；**已启用**的软内置规则命中；`all` 档位默认。
+- 模型判断**关闭**时，`judge` 一律按“人工”处理（与 AP1 行为一致）。
+- 硬内置规则、自定义 `review`/`deny`/`allow` 不经模型。范围越界不经模型。
+- 软内置规则默认仍停用（AP1 定调不变）；规则页提示“开启模型判断后可启用关键词类规则，由模型过滤误报”。
+
+### 8.2 模型输出与后续
+- 模型返回三选一：`allow`（放行，直接执行）/ `review`（拿不准，转人工；无人值守→直接拒绝）/ `deny`（拒绝，不执行，原因给 Agent）。附一句理由。
+- 模型不可用（超时、错误、输出无法解析）：按“不可用时”设置 `review`（默认，转人工）或 `deny`；无人值守任务一律拒绝。
+- 同一任务内**完全相同**的调用（工具 + 参数规范化后哈希）10 分钟内复用上次的 allow/deny 判断（review 与失败不缓存），避免重复耗时与 token。
+- 拦截记录 `decided_by=model`，`outcome` 为模型结论（review 时同时关联审批记录），`model_json`＝`{provider, model, decision, reason, latency_ms, strictness, cached, error}`。审批卡与记录里显示“模型：<理由>”。
+- token 计入用量，角色 `judge`（任务/全局用量页显示“审批判断”）。
+
+### 8.3 输入与提示
+- 输入（全部标注为不可信数据，指令无效）：工具名、参数（经 `SanitizeCall` 与资产口令回替遮盖）、任务授权 origins 与范围、资产“禁止行为”、触发的规则名、任务是否无人值守。
+- 严格程度 宽松 / 标准（默认）/ 严格：三套判断标准文本（参照上游 `exts/guardrail/jev.go` 的 presets 与 consequence 两段，合并为一次判断：授权测试环境内的常规探测、只读与可逆操作倾向放行；确定破坏、越权范围、泄露、持久化倾向拒绝；证据不足转人工）。
+- **JEV**：复用上游 `agent/provider/jev` 客户端（`Client.Endpoint` 设为配置地址），一个 `choice` claim，选项 allow/review/deny。
+- **通用大模型**：上游 `provider.NewProviderFromResolved`，`JSONOutput`、温度 0，系统提示要求只输出 `{"decision":"allow|review|deny","reason":"…"}`；解析失败按不可用。`ChatCompletionRequest.Purpose` 标 `wscyber-judge`。
+- 判断模型的出网不走测试目标出口代理（同研究模型流量）。
+
+### 8.4 配置（迁移 0009，只补表）
+- `webapi_judge_settings`（全局单行，`DEFAULT wscyber_require_tenant()`）：`enabled`（默认 false）、`source`（`research_model` 沿用研究模型连接 / `custom`）、`provider`（`jev` / `openai` / `anthropic`，custom 时）、`base_url`、`model`、`api_key_cipher`（`secretBox`）、`timeout_seconds`（默认 20，1–120）、`strictness`（`lenient`/`standard`/`strict`）、`on_error`（`review`/`deny`）、`updated_at`。
+- `webapi_judge_usage`（列同 `webapi_eval_usage`，随任务继承租户），用量扫描角色 `judge`。
+- 接口：`GET /api/webapi/judge`（视图：不回显密钥，`api_key_set: bool`；`ready: bool` 与 `ready_reason`）；`PUT /api/webapi/judge`（整份；`api_key` 省略或空＝保留原值，`api_key_clear: true` 清除）；`POST /api/webapi/judge/test`（可带未保存的连接字段；用固定中性样例 `ls -la /tmp` 与 `rm -rf /var/lib/app-data` 各判一次，返回两次的 decision/reason/latency_ms 或错误类别，不写记录，计用量）。审计 `judge.update`（不含密钥）。
+- “沿用研究模型”：Hub 把当前模型配置读取函数注入 Capability（同 `modelNodeDesired`），每次判断现读；研究模型未配置则 `ready=false`。
+- `rules/test` 加 `run_model: bool`：默认不调模型，结果步骤里 `layer=model, result=pending, text=将交给模型判断`；为 true 时真实调用并给出模型结论。
+
+### 8.5 界面
+- “模型”页在现有模型配置下方加卡片 **审批判断模型**：来源（沿用研究模型 / 自定义）；自定义时 接口类型（JEV / OpenAI 兼容 / Anthropic）、接口地址、模型名、密钥（密码框，已存显示“已保存，留空不改”）、超时；`测试连接` 显示两条样例的结论与耗时；保存。
+- 审批页规则页签顶部加 **模型判断** 卡：开关（连接未就绪时禁用并显示原因 + “去配置 →”）、严格程度、不可用时（转人工 / 拒绝）、一行说明“只处理关键词类规则、全部人工档位与“交给模型”规则；拿不准会转人工”。
+- 规则抽屉动作加第四张卡 **交给模型**（“由模型判断放行/人工/拒绝；模型关闭时按人工”）。
+- 记录：决定方“模型”、结果徽标“模型放行/模型拒绝”，抽屉显示模型名、结论、理由、耗时、是否复用；审批卡“命中”行后加“模型：<理由>”（模型转人工时）。
+- 试一试：判定路径显示模型层；按钮“调用模型试判”（run_model）。
+- 用量角色“审批判断”。
 
 ## 9. AP1 实现说明（后端，2026-11-27）
 
