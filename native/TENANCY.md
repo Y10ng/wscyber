@@ -1,8 +1,8 @@
 # 登录与多租户：设计（P5–P7 权威）
 
-状态：设计稿（2026-11-28，P5-D；同日补充 1：模型配置按用户，§13；§12 已由主会话答复）。只写方案，不含实现。**P5–P7 以本文为准**；`POSTGRES.md` §4、§4.7、§9 中 P5–P7 部分作废（仅保留历史）。写作基线 HEAD `37571a0`（schema 9）；上游路径相对固定版本 `cyber-harness@f4b1fb2f`（模块缓存 `~/go/pkg/mod/github.com/chainreactors/cyber-harness@v0.0.0-20261109041610-f4b1fb2f3315/`）；本项目路径相对仓库根。
+状态：设计稿（2026-11-28，P5-D；同日补充 1：模型配置按用户，§13；补充 2：用户内隔离，§15；§12 已由主会话答复）。只写方案，不含实现。**P5–P7 以本文为准**；`POSTGRES.md` §4、§4.7、§9 中 P5–P7 部分作废（仅保留历史）。写作基线 HEAD `37571a0`（schema 9）；上游路径相对固定版本 `cyber-harness@f4b1fb2f`（模块缓存 `~/go/pkg/mod/github.com/chainreactors/cyber-harness@v0.0.0-20261109041610-f4b1fb2f3315/`）；本项目路径相对仓库根。
 
-用户已定（11-22、11-28，不再讨论）：共享库 + `tenant_id` + RLS（FORCE），应用 DB 角色非超级用户、无 BYPASSRLS；两级角色（管理员＝平台级、不属租户、可切换进入任一租户；普通用户＝只属一个租户、可改本租户全部设置），不加租户管理员；浏览器只做用户名口令（argon2id + 会话 cookie），认证层留扩展点；访问密钥只给节点/自动化（映射 system）；首个管理员 `wscyber-hub user add --admin`；漏洞编号租户内递增；企业微信 Webhook、运营通知、SLA 每租户；11-22 之后新增的配置全部按租户（代理档与默认出口、审批自定义规则〔原“全局”范围＝本租户范围〕、内置规则开关、审批判断模型连接与策略）；~~研究模型配置全局、仅管理员~~ → **11-28 补充改定：研究模型按用户配置**（每人自己的模型档，额度分开；会话用发起人的模型；管理员可另设可选的平台默认档；判断模型“沿用研究模型”＝沿用发起该调用的会话所有者的研究模型，见 §13）；开发期全新开始。
+用户已定（11-22、11-28，不再讨论）：共享库 + `tenant_id` + RLS（FORCE），应用 DB 角色非超级用户、无 BYPASSRLS；两级角色（管理员＝平台级、不属租户、可切换进入任一租户；普通用户＝只属一个租户、可改本租户**共享设置**；**补充 2：普通用户只能看到、操作自己的业务数据**，§15），不加租户管理员；浏览器只做用户名口令（argon2id + 会话 cookie），认证层留扩展点；访问密钥只给节点/自动化（映射 system）；首个管理员 `wscyber-hub user add --admin`；漏洞编号租户内递增；企业微信 Webhook、运营通知、SLA 每租户；11-22 之后新增的配置全部按租户（代理档与默认出口、审批自定义规则〔原“全局”范围＝本租户范围〕、内置规则开关、审批判断模型连接与策略）；~~研究模型配置全局、仅管理员~~ → **11-28 补充改定：研究模型按用户配置**（每人自己的模型档，额度分开；会话用发起人的模型；管理员可另设可选的平台默认档；判断模型“沿用研究模型”＝沿用发起该调用的会话所有者的研究模型，见 §13）；开发期全新开始。
 
 ---
 
@@ -21,6 +21,7 @@
 | 9 | 最大残余风险：节点终端与 Hub 同主机同用户，Agent 可读 state-dir（访问密钥、连接串、加密密钥）——RLS 只隔离应用层，不是对恶意租户用户的安全边界 | §11 |
 | 10 | 拆片：P5a 结构与 RLS → P5b 身份链路与入口 → P5c 后台与进程内状态 → P6a 登录后端 → P6b 登录前端（含租户切换器）→ **P6c/P6d 按用户模型（后端/前端）** → P7a 管理接口 → P7b 管理界面 → P8 节点隔离（部署） | §10 |
 | 11 | **模型按用户**：上游节点是“每节点一个 Profile、全部会话共享一个 Provider 状态”（不是每会话一个 Profile），评估/压缩请求不带会话 ID，所以不用“单节点按请求路由 Provider”，而是**每个模型所有者一个进程内模型节点**（节点 = 所有者），会话按所有者开在其节点上；配置变化经 `ReloadProvider` 只影响之后的轮次；无需新增上游 overlay | §13 |
+| 12 | **用户内隔离（补充 2）**：普通用户只见/只操作**自己的**任务、资产、普通对话及其下全部数据；租户内只共享设置（企业微信/运营通知、SLA、代理档与默认出口、本租户范围审批规则/内置开关/判断模型）。数据库层强制：根表 `owner_user_id` + 子表继承 + RLS（`role=user` 时租户且所有者）；落在独立片 **P6a2**（迁移 0012） | §15 |
 
 术语：**身份** = `Identity{TenantID, UserID, Role}`（`patches/cyber/pkg/web/service/store_pg_identity.go`）；`system("")` = system 角色、不设租户（跨租户）；`system(t)` = `WithSystem(ctx, t)`；**全部租户视图** = admin 且未选租户；**T** = 需先选租户；**R** = 全部租户视图下只读汇总；**A** = 全部租户视图下可对既有记录操作（按记录租户执行）。
 
@@ -83,93 +84,93 @@ CREATE OR REPLACE FUNCTION wscyber_can_see(row_tenant text) RETURNS boolean
 
 **身份表（0001）**
 
-| 表 | 归属 | P5/P6 改动 |
-|---|---|---|
-| `tenants` | 平台 | ENABLE+FORCE；`tenant_self` 新语义；P7 增 `updated_at text NOT NULL DEFAULT ''`（0011） |
-| `users` | 平台（user 必有 `tenant_id`，admin 为 NULL） | ENABLE+FORCE；P6（0011）增 `must_change_password boolean NOT NULL DEFAULT false`、`password_changed_at text NOT NULL DEFAULT ''`、`last_login_at text NOT NULL DEFAULT ''` |
-| `user_sessions` | 平台（仅 system） | ENABLE+FORCE；P6（0011）增 `active_tenant_id text REFERENCES tenants(id)`（仅 admin 用，NULL＝全部租户视图）、`idle_expires_at text NOT NULL` |
-| `webapi_counters` | 根（显式 `tenant_id`） | 启用；P5 用于漏洞编号（§2.4） |
+| 表 | 归属 | P5/P6 改动 | 所有者归属（P6a2，§15） |
+|---|---|---|---|
+| `tenants` | 平台 | ENABLE+FORCE；`tenant_self` 新语义；P7 增 `updated_at text NOT NULL DEFAULT ''`（0011） | —（平台） |
+| `users` | 平台（user 必有 `tenant_id`，admin 为 NULL） | ENABLE+FORCE；P6（0011）增 `must_change_password boolean NOT NULL DEFAULT false`、`password_changed_at text NOT NULL DEFAULT ''`、`last_login_at text NOT NULL DEFAULT ''` | —（平台；本人可见自己） |
+| `user_sessions` | 平台（仅 system） | ENABLE+FORCE；P6（0011）增 `active_tenant_id text REFERENCES tenants(id)`（仅 admin 用，NULL＝全部租户视图）、`idle_expires_at text NOT NULL` | —（仅 system） |
+| `webapi_counters` | 根（显式 `tenant_id`） | 启用；P5 用于漏洞编号（§2.4） | 租户共享（无列） |
 
 **上游原生四表（0001）**
 
-| 表 | 归属 | 当前来源 | P5 来源 | P5 额外改动 |
-|---|---|---|---|---|
-| `chat_sessions` | 根·GUC | 无身份＝default（WS 连接 ctx 无身份） | `OpenSession` 的 ctx 身份（WS/Connect 经 §3.3 携带；webapi 启动会话用记录租户） | overlay `CreateSession` 无租户直接报错（不等 WT001） |
-| `chat_aop_events` | 子·chat_sessions(session_id) | 触发器 | 同（overlay 无身份＝`system("")`，触发器取会话租户） | 无 |
-| `aop_request_ledger` | 根·GUC | 请求 ctx（现无身份＝default） | 请求 ctx 身份；全部租户视图下为 NULL（平台级，仅 admin/system 可见） | 0010：`tenant_id` 去 NOT NULL，默认改 `wscyber_current_tenant()` |
-| `raw_artifacts` | 根·GUC | 节点归档 `Background` ＝default；浏览器 `SyncArtifacts` ＝请求 | 节点归档：overlay 按事件 `session_id` 查会话租户，分组以 `system(t)` 写；浏览器：请求身份 | 无 DDL |
+| 表 | 归属 | 当前来源 | P5 来源 | P5 额外改动 | 所有者归属（P6a2，§15） |
+|---|---|---|---|---|---|
+| `chat_sessions` | 根·GUC | 无身份＝default（WS 连接 ctx 无身份） | `OpenSession` 的 ctx 身份（WS/Connect 经 §3.3 携带；webapi 启动会话用记录租户） | overlay `CreateSession` 无租户直接报错（不等 WT001） | **根·所有者**：`DEFAULT wscyber_current_owner()`；研究/验证/复测/报告会话＝任务所有者，普通对话＝创建者 |
+| `chat_aop_events` | 子·chat_sessions(session_id) | 触发器 | 同（overlay 无身份＝`system("")`，触发器取会话租户） | 无 | 子·chat_sessions |
+| `aop_request_ledger` | 根·GUC | 请求 ctx（现无身份＝default） | 请求 ctx 身份；全部租户视图下为 NULL（平台级，仅 admin/system 可见） | 0010：`tenant_id` 去 NOT NULL，默认改 `wscyber_current_tenant()` | 根·所有者（发起请求者；全部租户视图下的管理员＝本人） |
+| `raw_artifacts` | 根·GUC | 节点归档 `Background` ＝default；浏览器 `SyncArtifacts` ＝请求 | 节点归档：overlay 按事件 `session_id` 查会话租户，分组以 `system(t)` 写；浏览器：请求身份 | 无 DDL | 按事件会话所有者（overlay 与租户同法分组写） |
 
 **webapi 0001（44 张）**
 
-| 表 | 归属 | 当前来源 | P5 来源 / 额外改动 |
-|---|---|---|---|
-| `webapi_tasks` | 根·GUC | HTTP（无身份＝default）、计划 | HTTP 身份；资产发起/计划＝资产租户；`taskModel` 增 `TenantID bun:",scanonly"` |
-| `webapi_assets` | 根·GUC | HTTP | HTTP 身份；模型增 `TenantID` scanonly |
-| `webapi_asset_credentials` | 子·assets(asset_id) | 触发器 | 同；客户端 `cid` 撞库 → 409（§2.4） |
-| `webapi_asset_explore` | 子·assets(asset_id) | 触发器 | 同 |
-| `webapi_asset_scenarios` | 子·assets(asset_id) | 触发器 | 同 |
-| `webapi_asset_schedules` | 子·assets(asset_id) | 触发器 | 同 |
-| `webapi_asset_tasks` | 子·tasks(task_id) | 触发器 | 同；0010 加引用同租户：`asset_id`→assets |
-| `webapi_asset_vuln_members` | 子·assets(asset_id) | 触发器 | 同；0010 加引用同租户：`finding_id`→findings、`task_id`→tasks（人工归并由用户给 finding_id） |
-| `webapi_asset_vulns` | 子·assets(asset_id) | 触发器 | 同 |
-| `webapi_audit_events` | 根·`DEFAULT wscyber_current_tenant()`（可 NULL） | GUC（节点/后台 = default） | 0010：新触发器 `wscyber_audit_tenant`：`tenant_id` 为空时依次取 `task_id`→tasks、`asset_id`→assets、GUC，仍无＝NULL（平台级）；P6 增 `actor_user_id text NOT NULL DEFAULT ''`、`actor_name text NOT NULL DEFAULT ''`（0011） |
-| `webapi_authz_compares` | 子·tasks | 触发器 | 同 |
-| `webapi_board_endpoints` | 子·tasks | 触发器 | 同 |
-| `webapi_board_facts` | 子·tasks | 触发器 | 同 |
-| `webapi_board_ingest` | 子·tasks | 触发器 | 同 |
-| `webapi_board_oracle_events` | 子·tasks | 触发器 | 同 |
-| `webapi_board_oracles` | 子·tasks | 触发器 | 同（编号任务内，不变） |
-| `webapi_egress_flows` | 子·tasks +回退 | 触发器；普通对话 task 空＝GUC(default) | 普通对话＝会话推断 |
-| `webapi_finding_revisions` | 子·tasks | 触发器 | 同 |
-| `webapi_findings` | 子·tasks | 触发器；编号 `MAX(number)+1`（`finding_store.go:211`） | 编号改计数器（§2.4）；唯一 `(tenant_id, number)` 已在 |
-| `webapi_notification_ops` | 子·notifications(notification_id) | 触发器 | 同 |
-| `webapi_notifications` | 根·GUC | 节点/后台/HTTP（default） | 0010：去默认值，加继承触发器 `tasks(task_id)` +回退（周报等无任务＝GUC，周报以 `system(t)` 写） |
-| `webapi_notify_ops_settings` | 根·GUC，单行 PK `id` | HTTP | 0010：PK 改 `(tenant_id, id)`；`ON CONFLICT (tenant_id, id)`（`notify_ops_store.go:67`） |
-| `webapi_notify_settings` | 根·GUC，单行 PK `id` | HTTP | 0010：PK 改 `(tenant_id, id)`；`notify_store.go:78`、`notify_ops_store.go:62`；Webhook 密文 AAD 见 §2.4 |
-| `webapi_replays` | 子·tasks | 触发器 | 同 |
-| `webapi_report_drafts` | 子·reports(report_id) | 触发器 | 同 |
-| `webapi_reports` | 子·tasks | 触发器 | 同；客户端 `report_id` 撞库 → 409 |
-| `webapi_requests` | 子·tasks | 触发器 | 同 |
-| `webapi_retest_results` | 子·retests(retest_id) | 触发器 | 同 |
-| `webapi_retests` | 子·tasks | 触发器 | 同；客户端 `retest_id` 撞库 → 409 |
-| `webapi_schedule_followups` | 子·schedule_runs(run_id) | 触发器 | 同 |
-| `webapi_schedule_options` | 子·assets | 触发器 | 同 |
-| `webapi_schedule_run_followups` | 子·assets | 触发器 | 同 |
-| `webapi_schedule_runs` | 子·assets | 触发器 | 同 |
-| `webapi_subagent_reservations` | 子·tasks | 触发器 | 同 |
-| `webapi_subsession_usage` | 子·tasks | 触发器 | 同 |
-| `webapi_task_explore` | 子·tasks | 触发器 | 同 |
-| `webapi_task_policies` | 子·tasks | 触发器 | 同 |
-| `webapi_task_policy_events` | 子·tasks | 触发器 | 同 |
-| `webapi_task_scenarios` | 子·tasks | 触发器 | 同 |
-| `webapi_task_subsessions` | 子·tasks | 触发器 | 同（也是“子会话→租户”推断来源，§3.6） |
-| `webapi_verification_results` | 子·verifications(verification_id) | 触发器 | 同 |
-| `webapi_verifications` | 子·tasks | 触发器 | 同；客户端 `verification_id` 撞库 → 409 |
-| `webapi_vuln_sla` | 根·GUC，单行 PK `id=1` | HTTP | 0010：PK 改 `(tenant_id, id)`；`triage.go:143` |
-| `webapi_vuln_triage` | 子·assets +回退（`finding:` 条目 asset 为空＝GUC） | 触发器/GUC | 0010：换成专用触发器：asset 非空取资产，否则取 `finding:<id>` 的 finding 租户（解析 vuln_key 前缀）；全部租户视图下定级无资产候选才不会 WT001 |
+| 表 | 归属 | 当前来源 | P5 来源 / 额外改动 | 所有者归属（P6a2，§15） |
+|---|---|---|---|---|
+| `webapi_tasks` | 根·GUC | HTTP（无身份＝default）、计划 | HTTP 身份；资产发起/计划＝资产租户；`taskModel` 增 `TenantID bun:",scanonly"` | **根·所有者**：创建者；从资产发起/计划＝资产所有者 |
+| `webapi_assets` | 根·GUC | HTTP | HTTP 身份；模型增 `TenantID` scanonly | **根·所有者**：创建者 |
+| `webapi_asset_credentials` | 子·assets(asset_id) | 触发器 | 同；客户端 `cid` 撞库 → 409（§2.4） | 子·webapi_assets |
+| `webapi_asset_explore` | 子·assets(asset_id) | 触发器 | 同 | 子·webapi_assets |
+| `webapi_asset_scenarios` | 子·assets(asset_id) | 触发器 | 同 | 子·webapi_assets |
+| `webapi_asset_schedules` | 子·assets(asset_id) | 触发器 | 同 | 子·webapi_assets |
+| `webapi_asset_tasks` | 子·tasks(task_id) | 触发器 | 同；0010 加引用同租户：`asset_id`→assets | 子·webapi_tasks；引用同所有者：`asset_id` |
+| `webapi_asset_vuln_members` | 子·assets(asset_id) | 触发器 | 同；0010 加引用同租户：`finding_id`→findings、`task_id`→tasks（人工归并由用户给 finding_id） | 子·webapi_assets；引用同所有者：`finding_id`、`task_id` |
+| `webapi_asset_vulns` | 子·assets(asset_id) | 触发器 | 同 | 子·webapi_assets |
+| `webapi_audit_events` | 根·`DEFAULT wscyber_current_tenant()`（可 NULL） | GUC（节点/后台 = default） | 0010：新触发器 `wscyber_audit_tenant`：`tenant_id` 为空时依次取 `task_id`→tasks、`asset_id`→assets、GUC，仍无＝NULL（平台级）；P6 增 `actor_user_id text NOT NULL DEFAULT ''`、`actor_name text NOT NULL DEFAULT ''`（0011） | 专用 `wscyber_audit_owner`：对象所有者（task→asset）；租户共享设置事件＝`''`（租户共享）；另有 `actor_user_id`；策略：本人是 actor 或 owner（或 `''`） |
+| `webapi_authz_compares` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_board_endpoints` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_board_facts` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_board_ingest` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_board_oracle_events` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_board_oracles` | 子·tasks | 触发器 | 同（编号任务内，不变） | 子·webapi_tasks |
+| `webapi_egress_flows` | 子·tasks +回退 | 触发器；普通对话 task 空＝GUC(default) | 普通对话＝会话推断 | 子·webapi_tasks +回退（普通对话＝会话所有者） |
+| `webapi_finding_revisions` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_findings` | 子·tasks | 触发器；编号 `MAX(number)+1`（`finding_store.go:211`） | 编号改计数器（§2.4）；唯一 `(tenant_id, number)` 已在 | 子·webapi_tasks |
+| `webapi_notification_ops` | 子·notifications(notification_id) | 触发器 | 同 | 子·webapi_notifications |
+| `webapi_notifications` | 根·GUC | 节点/后台/HTTP（default） | 0010：去默认值，加继承触发器 `tasks(task_id)` +回退（周报等无任务＝GUC，周报以 `system(t)` 写） | 子·webapi_tasks +回退（资产类＝资产所有者；周报＝`''` 租户共享） |
+| `webapi_notify_ops_settings` | 根·GUC，单行 PK `id` | HTTP | 0010：PK 改 `(tenant_id, id)`；`ON CONFLICT (tenant_id, id)`（`notify_ops_store.go:67`） | 租户共享（无列） |
+| `webapi_notify_settings` | 根·GUC，单行 PK `id` | HTTP | 0010：PK 改 `(tenant_id, id)`；`notify_store.go:78`、`notify_ops_store.go:62`；Webhook 密文 AAD 见 §2.4 | 租户共享（无列） |
+| `webapi_replays` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_report_drafts` | 子·reports(report_id) | 触发器 | 同 | 子·webapi_reports |
+| `webapi_reports` | 子·tasks | 触发器 | 同；客户端 `report_id` 撞库 → 409 | 子·webapi_tasks |
+| `webapi_requests` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_retest_results` | 子·retests(retest_id) | 触发器 | 同 | 子·webapi_retests |
+| `webapi_retests` | 子·tasks | 触发器 | 同；客户端 `retest_id` 撞库 → 409 | 子·webapi_tasks |
+| `webapi_schedule_followups` | 子·schedule_runs(run_id) | 触发器 | 同 | 子·webapi_schedule_runs |
+| `webapi_schedule_options` | 子·assets | 触发器 | 同 | 子·webapi_assets |
+| `webapi_schedule_run_followups` | 子·assets | 触发器 | 同 | 子·webapi_assets |
+| `webapi_schedule_runs` | 子·assets | 触发器 | 同 | 子·webapi_assets |
+| `webapi_subagent_reservations` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_subsession_usage` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_task_explore` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_task_policies` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_task_policy_events` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_task_scenarios` | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_task_subsessions` | 子·tasks | 触发器 | 同（也是“子会话→租户”推断来源，§3.6） | 子·webapi_tasks |
+| `webapi_verification_results` | 子·verifications(verification_id) | 触发器 | 同 | 子·webapi_verifications |
+| `webapi_verifications` | 子·tasks | 触发器 | 同；客户端 `verification_id` 撞库 → 409 | 子·webapi_tasks |
+| `webapi_vuln_sla` | 根·GUC，单行 PK `id=1` | HTTP | 0010：PK 改 `(tenant_id, id)`；`triage.go:143` | 租户共享（无列） |
+| `webapi_vuln_triage` | 子·assets +回退（`finding:` 条目 asset 为空＝GUC） | 触发器/GUC | 0010：换成专用触发器：asset 非空取资产，否则取 `finding:<id>` 的 finding 租户（解析 vuln_key 前缀）；全部租户视图下定级无资产候选才不会 WT001 | 专用（同租户：资产 / `finding:` 条目的 finding） |
 
 **0002–0009（22 张）**
 
-| 表 | 迁移 | 归属 | 当前来源 | P5 来源 / 额外改动 |
-|---|---|---|---|---|
-| `webapi_approvals` | 0002 | 子·tasks +回退 | 触发器；无任务调用＝GUC | 无任务＝会话推断；0010 索引 `webapi_approvals_status_created` 已含 tenant，不改 |
-| `webapi_notify_registrations` | 0002 | 子·approvals(approval_id) +回退 | 审批随审批；计划失败（approval 空）＝GUC | 计划失败在调度器 `system(asset.tenant)` 下写 |
-| `webapi_eval_usage` | 0003 | 子·tasks +回退 | 未归属＝GUC(default) | 归属＝会话推断；**未归属＝平台级 NULL**（0010 去 NOT NULL；触发器回退允许 NULL）——待决 Q2 |
-| `webapi_proxies` | 0004 | 根·GUC | HTTP | 唯一 `(tenant_id, name)` 已在；模型增 `TenantID` scanonly |
-| `webapi_egress_settings` | 0004 | 根·GUC，单行 `id='default'` | HTTP | 0010：PK 改 `(tenant_id, id)`；`egress_proxy.go:669`；引用同租户：`default_proxy_id`→proxies |
-| `webapi_asset_egress` | 0004 | 子·assets | 触发器 | 0010 引用同租户：`proxy_id`→proxies |
-| `webapi_task_egress` | 0004 | 子·tasks | 触发器 | 0010 引用同租户：`proxy_id`→proxies |
-| `webapi_record_egress_proxy` | 0004 | 子·tasks +回退 | 普通对话＝GUC | 普通对话＝会话推断 |
-| `webapi_record_tls_warning` | 0005 | 子·tasks | 触发器 | 同 |
-| `webapi_compact_usage` | 0006 | 子·tasks +回退 | 未归属＝GUC | 同 `webapi_eval_usage`（未归属＝平台级 NULL） |
-| `webapi_task_auto_verify` | 0007 | 子·tasks | 触发器 | 同 |
-| `webapi_auto_verify_runs` | 0007 | 子·tasks | 触发器 | 同 |
-| `webapi_approval_rules` | 0008 | 根·GUC | HTTP（scope=global 实为全表） | “全局”＝本租户范围（规则行本就带租户，靠 §2.1 收窄）；0010 索引改 `(tenant_id, scope, scope_id)`；引用同租户：scope=asset→assets、scope=task→tasks（专用触发器）。接口文案“全局”改“本租户全部任务” |
-| `webapi_approval_builtin_state` | 0008 | 根·GUC，PK `rule_id` | HTTP | 0010：PK 改 `(tenant_id, rule_id)`；`approval_rules_http.go:392` `ON CONFLICT (tenant_id, rule_id)` |
-| `webapi_gate_decisions` | 0008 | 子·tasks +回退 | 触发器/GUC | 无任务＝会话推断；0010 索引 `webapi_gate_decisions_created` 改 `(tenant_id, created_at DESC)` |
-| `webapi_approval_notes` | 0008 | 子·approvals | 触发器 | 同 |
-| `webapi_judge_settings` | 0009 | 根·GUC，单行 `id='default'` | HTTP | 0010：PK 改 `(tenant_id, id)`；`judge_http.go:222`；密钥 AAD 见 §2.4 |
-| `webapi_judge_usage` | 0009 | 子·tasks +回退 | 测试连接/试一试 task 空＝GUC | 同（试一试/测试在用户租户内，GUC 即本租户） |
+| 表 | 迁移 | 归属 | 当前来源 | P5 来源 / 额外改动 | 所有者归属（P6a2，§15） |
+|---|---|---|---|---|---|
+| `webapi_approvals` | 0002 | 子·tasks +回退 | 触发器；无任务调用＝GUC | 无任务＝会话推断；0010 索引 `webapi_approvals_status_created` 已含 tenant，不改 | 子·webapi_tasks +回退（普通对话＝会话所有者） |
+| `webapi_notify_registrations` | 0002 | 子·approvals(approval_id) +回退 | 审批随审批；计划失败（approval 空）＝GUC | 计划失败在调度器 `system(asset.tenant)` 下写 | 子·webapi_approvals +回退（计划失败＝资产所有者） |
+| `webapi_eval_usage` | 0003 | 子·tasks +回退 | 未归属＝GUC(default) | 归属＝会话推断；**未归属＝平台级 NULL**（0010 去 NOT NULL；触发器回退允许 NULL）——待决 Q2 | 子·webapi_tasks +回退（节点所有者） |
+| `webapi_proxies` | 0004 | 根·GUC | HTTP | 唯一 `(tenant_id, name)` 已在；模型增 `TenantID` scanonly | 租户共享（无列）；引用计数以 `system(t)` 统计 |
+| `webapi_egress_settings` | 0004 | 根·GUC，单行 `id='default'` | HTTP | 0010：PK 改 `(tenant_id, id)`；`egress_proxy.go:669`；引用同租户：`default_proxy_id`→proxies | 租户共享（无列） |
+| `webapi_asset_egress` | 0004 | 子·assets | 触发器 | 0010 引用同租户：`proxy_id`→proxies | 子·webapi_assets |
+| `webapi_task_egress` | 0004 | 子·tasks | 触发器 | 0010 引用同租户：`proxy_id`→proxies | 子·webapi_tasks |
+| `webapi_record_egress_proxy` | 0004 | 子·tasks +回退 | 普通对话＝GUC | 普通对话＝会话推断 | 子·webapi_tasks +回退（会话所有者） |
+| `webapi_record_tls_warning` | 0005 | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_compact_usage` | 0006 | 子·tasks +回退 | 未归属＝GUC | 同 `webapi_eval_usage`（未归属＝平台级 NULL） | 子·webapi_tasks +回退（节点所有者） |
+| `webapi_task_auto_verify` | 0007 | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_auto_verify_runs` | 0007 | 子·tasks | 触发器 | 同 | 子·webapi_tasks |
+| `webapi_approval_rules` | 0008 | 根·GUC | HTTP（scope=global 实为全表） | “全局”＝本租户范围（规则行本就带租户，靠 §2.1 收窄）；0010 索引改 `(tenant_id, scope, scope_id)`；引用同租户：scope=asset→assets、scope=task→tasks（专用触发器）。接口文案“全局”改“本租户全部任务” | 专用 `wscyber_rule_scope_owner`：scope=global＝`''`（租户共享）；asset/task＝该对象所有者 |
+| `webapi_approval_builtin_state` | 0008 | 根·GUC，PK `rule_id` | HTTP | 0010：PK 改 `(tenant_id, rule_id)`；`approval_rules_http.go:392` `ON CONFLICT (tenant_id, rule_id)` | 租户共享（无列） |
+| `webapi_gate_decisions` | 0008 | 子·tasks +回退 | 触发器/GUC | 无任务＝会话推断；0010 索引 `webapi_gate_decisions_created` 改 `(tenant_id, created_at DESC)` | 子·webapi_tasks +回退（会话所有者） |
+| `webapi_approval_notes` | 0008 | 子·approvals | 触发器 | 同 | 子·webapi_approvals |
+| `webapi_judge_settings` | 0009 | 根·GUC，单行 `id='default'` | HTTP | 0010：PK 改 `(tenant_id, id)`；`judge_http.go:222`；密钥 AAD 见 §2.4 | 租户共享（无列） |
+| `webapi_judge_usage` | 0009 | 子·tasks +回退 | 测试连接/试一试 task 空＝GUC | 同（试一试/测试在用户租户内，GUC 即本租户） | 子·webapi_tasks +回退（调用者） |
 
 （0001 原生 4 + webapi 44 + 0002–0009 共 22 = 70 张业务表；另有迁移表 `wscyber_migrations`、`wscyber_migration_locks` 不启用 RLS。）
 
@@ -192,7 +193,7 @@ CREATE OR REPLACE FUNCTION wscyber_can_see(row_tenant text) RETURNS boolean
 
 `0011_login.tx.up.sql`（P6a，只增）：§2.2 身份表与审计的新列；`user_sessions_active_tenant` 索引。P7a 若需 `tenants.updated_at` 并入 0011 或 0012。
 
-`0012_user_models.tx.up.sql`（P6c，只增）：见 §13.3（模型档、用户模型选择、平台默认档、`chat_sessions.owner_user_id`、`webapi_tasks.created_by_user_id`、`webapi_asset_schedules.enabled_by_user_id`、各用量表 `user_id`）。
+`0012_owner.tx.up.sql`（P6a2，§15.3）：所有者列、继承、策略、索引。`0013_user_models.tx.up.sql`（P6c，只增）：见 §13.3（模型档、用户模型选择、平台默认档）。
 
 `buildinfo.SchemaVersion` 跟随迁移最大版本（既有机制）。
 
@@ -306,7 +307,7 @@ CREATE OR REPLACE FUNCTION wscyber_can_see(row_tenant text) RETURNS boolean
 
 ### 4.1 上游原生路由
 
-身份来源：除标注外均为 §3.2 中间件。“普通用户”列 ✓＝本租户内可用。
+身份来源：除标注外均为 §3.2 中间件。“普通用户”列 ✓＝本租户内可用；**P6a2 起凡按会话的操作再按所有者过滤**：他人会话与不存在相同（`GetSession(ctx)` 受所有者 RLS，§15.4）。
 
 | 路由 / 消息 | 普通用户 | 全部租户视图 | 租户核对 |
 |---|---|---|---|
@@ -342,6 +343,8 @@ CREATE OR REPLACE FUNCTION wscyber_can_see(row_tenant text) RETURNS boolean
 | 静态 `/`、SPA 回退 `/{service}…` | 公开 | — | 无数据（`cmd/wscyber-hub/ui.go:297-318`） |
 
 ### 4.2 webapi 路由（`native/webapi/capability.go:411-518`，108 条）
+
+> 补充 2：P6a2 起本表“普通用户 ✓（本租户）”对**业务数据**改为“✓ 仅自己的”（按路径 ID 读到他人对象＝404）；“T”类租户共享设置（`vuln-sla`、`settings/egress`、`notify/wecom*`、`proxies*`、`approval-builtins`、`judge*`、`approval-rules` 的本租户范围）仍为本租户全体成员共用。分类细则见 §15.4。
 
 全部：身份＝HTTP 中间件；普通用户 ✓（本租户）；按路径 ID 读取都经 RLS，他租户 → 404（与不存在相同）。下表只列“全部租户视图”分类与额外核对。
 
@@ -494,10 +497,10 @@ CREATE OR REPLACE FUNCTION wscyber_can_see(row_tenant text) RETURNS boolean
 
 | 任务 | 位置 | 扫描身份 | 处理身份 | 遍历方式 |
 |---|---|---|---|---|
-| 周期计划调度 | `schedule.go:92-174`（`dueSchedules`、`latestLaunchedRuns`、`loadFollowupStates`） | `system("")` | `system(asset.tenant)`，P6c 起 `UserID`＝计划启用人：`recordRun`、`LaunchAssetTask`（会话根行）、审计；启用人停用或无可用模型 → 本次运行 failed 并登记 `schedule_failed` 运营通知，不换用他人模型 | 按记录租户；跳过归档租户；按租户轮转出队 |
-| 计划后续（候选验证/复测） | `schedule_followup.go`（`processFollowups`） | `system("")` | `system(run.tenant)`，`UserID`＝该次运行的计划启用人 | 按记录 |
-| 候选自动验证 | `auto_verify.go:404-470`（reconcile、`autoVerifyPendingTaskIDs`） | `system("")` | `system(task.tenant)`，P6c 起 `UserID`＝任务发起人（会话所有者、模型来源）：`startVerificationSession`；发起人停用或无可用模型 → 本次记 `failed(owner_unavailable)` | 按记录；跳过归档 |
-| 推送投递 | `notify.go:110-135`、`deliverNotifications` | `system("")`（取到期） | `system(n.tenant)`：读本租户 Webhook/`base_url`、写状态 | 按记录；频率窗口按租户 |
+| 周期计划调度 | `schedule.go:92-174`（`dueSchedules`、`latestLaunchedRuns`、`loadFollowupStates`） | `system("")` | `system(asset.tenant)`，P6a2 起 `OwnerID`＝**资产所有者**（只有所有者或管理员能启用计划）：`recordRun`、`LaunchAssetTask`（会话根行）、审计；所有者停用或无可用模型 → 本次运行 failed 并登记 `schedule_failed` 运营通知，不换用他人模型 | 按记录租户；跳过归档租户；按租户轮转出队 |
+| 计划后续（候选验证/复测） | `schedule_followup.go`（`processFollowups`） | `system("")` | `system(run.tenant)`，`OwnerID`＝资产所有者 | 按记录 |
+| 候选自动验证 | `auto_verify.go:404-470`（reconcile、`autoVerifyPendingTaskIDs`） | `system("")` | `system(task.tenant)`，P6a2 起 `OwnerID`＝**任务所有者**（会话所有者、模型来源）：`startVerificationSession`；所有者停用或无可用模型 → 本次记 `failed(owner_unavailable)` | 按记录；跳过归档 |
+| 推送投递 | `notify.go:110-135`、`deliverNotifications` | `system("")`（取到期） | `system(n.tenant)`：读本租户 Webhook/`base_url`（租户共享，发往同一个租户 Webhook，内容不变）、写状态 | 按记录；频率窗口按租户 |
 | 中断的发送恢复 | `notify.go:120`（`resetSendingNotifications`，启动） | `system("")` | 同（UPDATE 跨租户） | 一次 |
 | 运营通知待登记 | `retryOpsRegistrations` | `system("")` | `system(row.tenant)` | 按记录 |
 | 每周摘要 | `tickWeeklyDigest`（`notify_ops.go:358`） | `system("")` 列未归档租户 | `system(t)`：读本租户开关、同口径总览、发往本租户 Webhook、推进本租户 `weekly_digest_since` | **逐租户** |
@@ -607,13 +610,14 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 
 | 接口类别 | 管理员 | 普通用户 | 执行位置 |
 |---|---|---|---|
-| 本租户业务（任务、资产、证据、候选、验证、复测、报告、漏洞、黑板、重放、计划、审批待办/记录、推送记录、用量、审计查看、普通对话） | ✓（须在某租户或按记录） | ✓ 本租户 | RLS + §4.2 |
-| 本租户设置（网络代理档与默认出口、企业微信与运营通知、SLA、审批规则/内置开关/判断模型） | ✓（须选租户） | ✓ 本租户 | RLS + 单行设置显式租户 |
+| 业务数据（任务、资产、证据、候选、验证、复测、报告、漏洞、黑板、重放、计划、审批待办/记录、推送记录、用量、普通对话） | ✓ 全部（须在某租户或按记录；按记录操作以记录所有者身份落库，§15.5） | ✓ **仅自己的** | RLS（租户 + 所有者）+ §4.2 |
+| 审计查看 | ✓ 全部 | 自己的操作 + 自己对象上的事件 + 本租户共享设置事件 | RLS（§15.2） |
+| 本租户共享设置（网络代理档与默认出口、企业微信与运营通知、SLA、本租户范围审批规则、内置开关、判断模型） | ✓（须选租户） | ✓ 本租户共用 | RLS（按租户）+ 单行设置显式租户；资产/任务范围的审批规则随对象所有者 |
 | 自己的模型档（增删改、选当前档、测试连接）`/api/webapi/me/models*` | ✓ 自己的 | ✓ 自己的 | webapi，`owner_user_id = 本人` |
 | 平台默认模型档（`ConfigService` 写入与探测）、“允许租户用户使用平台默认”开关、各用户是否已配置（不含密钥） | ✓ | ✗ 403 | 中间件路径策略 + `adminOnly` |
 | 平台默认档视图（`GetConfig`）、状态（`GetStatus`） | ✓ | ✓ 只读 | — |
 | 节点名册（`ListAgents`） | ✓ | P6d 起 ✗（用 `/me/model`） | 中间件路径策略 |
-| 用量按用户 | 全平台按用户 | 本租户按用户（含自己） | RLS + 会话所有者 |
+| 用量按用户 | 全平台按用户 | **只看自己的** | RLS + 会话所有者 |
 | 节点 PTY | ✓ | ✗ | dispatch 守卫 |
 | `agent-token`、节点 WS | ✓ / 仅访问密钥 | ✗ | 中间件 |
 | 平台管理（租户、用户） | ✓ | ✗ 403 | webapi `adminOnly`，以 `admin("")` 执行 |
@@ -627,13 +631,13 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 页面 | 全部租户视图 | 说明 |
 |---|---|---|
 | 总览 | 汇总只读 | 按租户分组取 SLA 后合计 |
-| 任务（列表、任务工作区） | 汇总 + 按记录操作 | 列表加“租户”列；进入任务后操作落该任务租户；“新建任务”禁用并提示先选租户 |
+| 任务（列表、任务工作区） | 汇总 + 按记录操作 | 列表加“租户”“所有者”列；进入任务后操作落该任务租户与所有者；“新建任务”禁用并提示先选租户 |
 | 资产 | 汇总 + 按记录操作 | 新建禁用 |
 | 漏洞、漏洞卡 | 汇总 + 按记录操作 | 定级/推送/复测/重放按条目租户 |
 | 审批 · 待审批 / 记录 | 汇总 + 批准/拒绝 | |
 | 审批 · 规则（含内置、判断模型） | 须先选租户 | 页内提示 + 租户选择 |
 | 报告 | 汇总只读 | |
-| 普通对话 | 汇总 + 按记录（改名/删除） | 新建对话须先选租户 |
+| 普通对话 | 汇总 + 按记录（改名/删除/继续对话，用所有者模型） | 新建对话须先选租户；列表加“所有者”列 |
 | 网络代理 | 须先选租户 | |
 | 集成（企业微信、运营通知、推送记录） | 设置须先选租户；推送记录汇总 | |
 | 审计 | 汇总（含平台级） | 加“租户”列与筛选 |
@@ -663,9 +667,10 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | `actor` | 保留 `user`/`system`；人用操作从身份取，不再硬编码 `auditActorUser`（如 `triage.go:608`）；访问密钥＝`system` |
 | `actor_user_id`、`actor_name` | P6 新列；`actor_name` 写入时快照 `显示名（用户名）`，用户改名不改历史；系统写入为 `计划任务`/`自动验证`/`访问密钥`/`命令行` 等固定文案 |
 | 新增动作 | `auth.login`、`auth.logout`、`auth.login_locked`、`auth.password_change`、`tenant.create/update/archive/unarchive`、`user.create/update/disable/enable/reset_password`、`model_config.update`、`model_config.activate`（中间件对 admin 的 Config 写过程登记，无请求体细节） |
-| 审计页 | 新“操作者”列（显示名或系统文案）；管理员全部租户视图加“租户”列与筛选；动作类别加“账号与租户” |
+| 审计页 | 新“操作者”列（显示名或系统文案）；管理员全部租户视图加“租户”列与筛选；动作类别加“账号与租户”；普通用户只看自己的操作、自己对象上的事件与本租户共享设置事件（§15.2） |
 | 普通用户隐藏 | 侧栏配置组“节点”；新分组“平台管理”；侧栏 `QuickConnect`（取 agent-token）；节点 PTY 入口（若有）。**“模型”不隐藏，改名“我的模型”**（全部用户可见）；侧栏档位切换（`switchLLMProfile`）改为切换**自己的**当前档 |
 | 管理员新增入口 | 侧栏配置组之后新分组“平台管理”：租户、用户；侧栏顶部品牌下方“租户切换器”（下拉：全部租户 + 各租户；归档租户灰显）；普通用户该位置只显示租户名 |
+| 用户内隔离（补充 2） | 普通用户的任务、资产、漏洞、报告、审批、推送记录、普通对话、用量、总览都只含自己的数据，不出现“同事”的条目，不加“所有者”列；管理员列表加“所有者”列与按用户筛选；共享设置页（网络代理、集成、SLA、审批规则·本租户范围、判断模型）页内注明“本租户共用，修改影响本租户所有成员” |
 | 账户菜单（全部用户） | 侧栏底部用户区：显示名、角色、租户；修改口令；登出（替换现登出按钮 `AppSidebar.tsx:266`） |
 | 全部租户视图提示 | 顶部细横条“当前为全部租户视图：只读汇总，新建与租户设置需先选择租户”；对应按钮禁用并悬停说明 |
 
@@ -694,8 +699,9 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | **P5b** 身份链路与入口 | 脚本以访问密钥 + `X-WSCyber-Tenant` 在两租户各建任务并跑通，互相 404；浏览器（占位 admin@default）不回退 | `native/patches/cyber/**`（`auth.go` 占位版、`auth_hook.go`、`application.go`、`application_dispatch.go`、`store_pg_identity.go`、`store_sqlite.go`）、`native/webapi/**`（`storeIdentity` 收紧、会话推断、`asRecordTenant`、单行设置显式租户、`tenant_required`/`id_taken`/`WT005` 映射）、`native/cmd/wscyber-hub/**`（注册认证器）、`scripts/demo-stack.py`（bearer 请求带租户头）、`scripts/cyber-go-overlay.py`（如需） | 定向：WS/Connect 身份携带、WatchEvents/命令/PTY 守卫、他租户 session_id 的 Run/Cancel/Close/guardrail/JEV/Upload 全 NOT_FOUND、`/cyber.rpc.*` 无凭据 401、每个 webapi 路由两租户 404 表驱动、全部租户视图 T/A 行为、客户端 ID 撞库 409；`./webapi ./cmd/wscyber-hub` 全包；演示全部剧本回归 | P5a | o-latest |
 | **P5c** 后台与进程内状态 | 两租户各配计划、自动验证、推送、周报，各自独立运行并发往各自 Webhook | `native/webapi/**`（§5 全部、§4.3 判断缓存键/客户端 LRU/推送限频按租户/调度轮转/AIA 与隧道 ctx/用量归属）、`scripts/demo-stack.py`（新剧本 `tenant-demo`）、`native/*.md`（NOTIFY/USAGE/APPROVAL_RULES/PROXY 的作用域文字） | 定向：每个后台任务两租户用例（含归档租户跳过、无归属用量平台级）；演示 `tenant-demo` 全过 + 既有剧本回归 | P5b | o-latest |
 | **P6a** 登录与角色（后端） | 管理员 CLI 建号 → curl 登录 → 切换租户 → 普通用户越权 403/404 → 禁用即断线 | `native/auth/**`（新包）、`native/patches/cyber/pkg/web/service/auth.go`（正式版）、`native/pgschema/**`（0011）、`native/webapi/**`（审计 actor、模型配置审计、`agent-token` 策略）、`native/cmd/wscyber-hub/**`（`user`/`tenant` 子命令、装配）、`scripts/demo-stack.py`（`up` 建两租户与三用户，口令写演示目录 0600 文件）、`native/RUNNING.md`、`native/AUDIT.md` | 定向：登录/登出/错误口令/锁定/空闲与绝对过期/续期节流/改口令踢其它会话/禁用踢 WS/归档租户/访问密钥 bearer 与浏览器拒绝/Connect 拦截器双查命中缓存/路径策略矩阵；演示 `selftest --chain` 用 bearer 回归 | P5c | o-latest |
+| **P6a2** 用户内隔离（后端） | 同租户两个普通用户各建资产与任务：互相看不到对方的任务/资产/漏洞/会话/审批/推送记录/用量（404 / NOT_FOUND / 列表不含），共享设置双方都能改；管理员看全部并能按记录操作；计划以资产所有者、自动验证以任务所有者运行 | `native/pgschema/**`（0012 所有者列/继承/策略/索引）、`native/patches/cyber/pkg/web/service/store_pg_identity.go`（`Identity.OwnerID`、`set_config('app.owner_user_id')`）、`native/webapi/**`（`asRecord` 改为租户+所有者、共享对象引用计数以 `system(t)` 统计、后台所有者身份、审计 owner、列表项 `owner_user_id`）、`native/cmd/wscyber-hub/**`（CLI 首个管理员回填）、`scripts/demo-stack.py`（`tenant-demo` 增同租户第二用户 `carol` 与交叉核对） | pgschema：两用户逐表互不可见/不可写、子表继承所有者、引用同所有者、`''` 共享行、NULL 行仅管理员；webapi 每路由“同租户他人对象 404”表驱动；后台任务所有者；演示 `tenant-demo` 全过 | P6a | o-latest |
 | **P6b** 登录界面与租户切换（前端） | 用户名口令登录 → 账户菜单改口令/登出 → 管理员切换租户整页重载 → 普通用户看不到模型/节点 | `native/ui/source-overlay/**`（`runtime/auth.ts` 新覆盖、`AuthGate.tsx`、`api.ts`、`App.tsx`、`AppSidebar.tsx`、i18n）、`native/ui/source-overlay.json` | tsc/Vite；主会话演示环境：三用户各登录、错误口令/锁定文案、切换租户后列表变化、多标签期望头 409 后重载、390 宽与深色 | P6a | gemini-flash／ds-flash |
-| **P6c** 按用户模型（后端） | 两个用户各配不同模型档 → 各自建任务、验证、普通对话分别走自己的模型（模拟模型按档区分回应）→ 切档只影响下一轮 → 用量按用户分开；管理员设平台默认档、关“允许使用平台默认”后无档用户被提示 | `native/webapi/**`（`model_profile*.go`、`/me/models`、`/me/model`、`/admin/model-users`、用量按用户、判断模型沿用所有者模型、自动验证/计划的所有者）、`native/cmd/wscyber-hub/**`（模型节点管理器、`model_product.go`/`model_node.go` 按所有者解析 Provider、DB 版 ConfigStore、`cyber.yaml` 导入、CLI 首个管理员回填）、`native/pgschema/**`（0012）、`native/patches/cyber/pkg/web/service/application_dispatch.go`（OpenSession 节点归属）、`scripts/demo-stack.py`（模拟模型按档区分、两用户各一档）、`native/USAGE.md`、`native/RUNNING.md` | 定向：所有者解析（研究/验证/复测/报告/子 Agent/自动验证/计划/普通对话）、切档只影响后续轮次、节点按需启动与重启恢复、他人节点 OpenSession 拒绝、计划启用人停用时运行记失败并登记运营通知、平台默认开关、判断模型沿用所有者模型、评估/压缩用量按节点所有者归属、`cyber.yaml` 导入与回填；演示 `selftest --chain` 与 `tenant-demo` 回归 | P6a | o-latest |
+| **P6c** 按用户模型（后端） | 两个用户各配不同模型档 → 各自建任务、验证、普通对话分别走自己的模型（模拟模型按档区分回应）→ 切档只影响下一轮 → 用量按用户分开；管理员设平台默认档、关“允许使用平台默认”后无档用户被提示 | `native/webapi/**`（`model_profile*.go`、`/me/models`、`/me/model`、`/admin/model-users`、用量按用户、判断模型沿用所有者模型、自动验证/计划的所有者）、`native/cmd/wscyber-hub/**`（模型节点管理器、`model_product.go`/`model_node.go` 按所有者解析 Provider、DB 版 ConfigStore、`cyber.yaml` 导入、CLI 首个管理员回填）、`native/pgschema/**`（0012）、`native/patches/cyber/pkg/web/service/application_dispatch.go`（OpenSession 节点归属）、`scripts/demo-stack.py`（模拟模型按档区分、两用户各一档）、`native/USAGE.md`、`native/RUNNING.md` | 定向：所有者解析（研究/验证/复测/报告/子 Agent/自动验证/计划/普通对话）、切档只影响后续轮次、节点按需启动与重启恢复、他人节点 OpenSession 拒绝、资产所有者停用时计划运行记失败并登记运营通知、平台默认开关、判断模型沿用所有者模型、评估/压缩用量按节点所有者归属、`cyber.yaml` 导入与回填；演示 `selftest --chain` 与 `tenant-demo` 回归 | P6a2 | o-latest |
 | **P6d** 我的模型与按用户用量（前端） | 用户在“我的模型”增删档、选当前档、测试连接；任务用量页按用户；管理员见“平台默认”与各用户配置状态 | `native/ui/source-overlay/**`（模型页改“我的模型”、侧栏档位切换、`session-agent.ts`/`useChatSession.ts` 改用 `/me/model` 的节点、用量按用户、无可用模型提示）、`native/ui/source-overlay.json` | tsc/Vite；主会话演示环境两用户各配档并对比任务用量、390/深色 | P6b、P6c | gemini-flash／ds-flash |
 | **P7a** 管理接口（后端） | 管理员经 API 建租户与用户、重置口令、停用、归档；列表带租户列 | `native/webapi/**`（`admin_*.go`、列表项 `tenant_id`/`tenant_name`）、`native/pgschema/**`（若需 0012）、`native/AUDIT.md` | 定向：权限（普通用户 403）、最后管理员保护、临时口令只回一次、归档踢线、`default` 不可归档、审计 | P6a | o-latest |
 | **P7b** 管理界面（前端） | 平台管理 · 租户/用户页完成建号到登录；全部租户视图提示与禁用新建；审计操作者/租户列 | `native/ui/source-overlay/**` | tsc/Vite；主会话演示环境两角色各走一遍 | P7a、P6b | gemini-flash／ds-flash |
@@ -724,6 +730,10 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 9 | 每个模型所有者一个进程内节点：节点数随有会话的用户数增长（每个节点一套 Harness、出口端点、浏览器扩展、工作目录） | 按需启动、不随空闲停止（避免旧会话“节点不在线”）；启动时只拉起近 7 天有会话的用户；内部平台用户量下可接受，P6c 测资源占用并写 RUNNING.md（§13.4） |
 | 10 | 同租户成员可在他人会话里继续发消息，消耗的是会话所有者的模型额度 | 按已定规则“会话用所有者模型”；界面标明“此会话使用 X 的模型”，用量按会话所有者计（§13.2） |
 | 11 | 平台默认档被多人共用时，额度不再按人分开 | 用量仍按会话所有者统计；管理员可关“允许使用平台默认” |
+| 12 | 用户停用后其任务、资产、漏洞只有管理员可见（同租户同事接不了手） | 本期接受；管理员可按记录操作（用所有者模型时所有者已停用 → 无可用模型，提示）；转交另立（Q16） |
+| 13 | 漏洞编号租户内递增、用户只见自己的：普通用户看到的编号有空洞（V-1、V-4…） | 按已定“编号租户内递增”保留；界面不做“连续编号”承诺（Q17） |
+| 14 | 租户共享对象（代理档、本租户范围规则）被同事修改/删除会影响我的任务，而引用方对他不可见 | 引用计数与删除前检查以 `system(t)` 统计全租户（只回计数不回明细）；共享设置事件对本租户成员可见（§15.2） |
+| 15 | 所有者维度遗漏：某子表忘了继承或某入口以错误所有者落库（如管理员按记录操作落成管理员自己） | 数据库层强制（继承触发器 + 引用同所有者 + RLS），一致性测试“每张业务表要么有 owner 列要么在租户共享白名单”；`asRecord` 统一入口 |
 
 ---
 
@@ -742,7 +752,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | Q9 | 新建/重置口令后强制改口令 | 是 |
 | Q10 | 改所属租户、删除用户 | 不提供，用停用 + 新建 |
 
-补充 1 新增待决（附推荐，见 §13.9）：Q11–Q14。
+补充 1 的 Q11 已被补充 2 取消；Q12–Q14（§13.9）与补充 2 的 Q15–Q18（§15.9）**均按推荐已定（主会话 11-28）**。
 
 
 ---
@@ -768,28 +778,28 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 
 | 会话 | 所有者 | 写入方式 |
 |---|---|---|
-| 研究会话（新建任务、从资产发起、点“开始”） | 发起的用户 | HTTP 身份 `UserID`；同时记 `webapi_tasks.created_by_user_id` |
-| 验证 / 复测 / 报告会话（人工点击） | 点击的用户 | HTTP 身份 |
-| 漏洞卡“申请复测” | 点击的用户 | HTTP 身份 |
-| 自动验证（R-AV） | 任务发起人（`created_by_user_id`） | 后台 `Identity{Role:system, TenantID, UserID: 发起人}` |
-| 计划任务的研究会话与计划后续（自动验证/复测） | 启用该计划的用户（`webapi_asset_schedules.enabled_by_user_id`，保存/启用计划时记当前用户） | 后台同上；该用户被停用或无可用模型 → 本次运行 `failed`，登记 `schedule_failed` 运营通知，**不换用他人模型** |
+| 研究会话（新建任务、从资产发起、点“开始”） | 任务所有者（＝创建者；从资产发起＝资产所有者） | 身份 `OwnerID`（§15.3） |
+| 验证 / 复测 / 报告会话（人工点击） | **任务所有者**（补充 2：只有所有者或管理员能点） | 身份 `OwnerID`＝任务所有者 |
+| 漏洞卡“申请复测” | 代表候选所在任务的所有者 | 同上 |
+| 自动验证（R-AV） | 任务所有者 | 后台 `Identity{Role:system, TenantID, OwnerID: 任务所有者}` |
+| 计划任务的研究会话与计划后续（自动验证/复测） | **资产所有者**（补充 2：只有所有者或管理员能启用计划，不另记启用人） | 后台同上；该用户被停用或无可用模型 → 本次运行 `failed`，登记 `schedule_failed` 运营通知，**不换用他人模型** |
 | 子 Agent 会话 | 父会话所有者（子会话在父会话的节点里运行） | Hub 无会话行；`webapi_task_subsessions` 增 `owner_user_id` 同父会话 |
 | 普通对话 | 新建的用户 | WS 连接身份 |
 | ResetSession / 会话轮换（/clear、/compact 产生的续接会话） | 原会话所有者 | 续接会话在同一节点产生，所有者沿用；ResetSession 新会话由调用者 Open，P6c 在 dispatch 节点归属检查里规定“重置只能开在原会话节点上” |
-| 同租户其他成员在该会话里继续发消息 | 不变（仍是所有者） | 用所有者模型、计入所有者用量；界面在会话顶栏标“此会话使用 <所有者> 的模型”（待决 Q11） |
+| 管理员在他人会话里继续发消息 / 管理员对他人任务发起验证等 | 不变（仍是会话/任务所有者） | **用所有者的模型**（§15.5）；审计 actor 记管理员。同租户其他普通用户看不到该会话（补充 2，原 Q11 取消） |
 
 升级前已有的会话/任务/计划所有者为空 → §13.7 回填。
 
-### 13.3 数据（`0012_user_models.tx.up.sql`，P6c，只增）
+### 13.3 数据（`0013_user_models.tx.up.sql`，P6c，只增；补充 2 后编号顺延，所有者列在 0012）
 
 | 对象 | 内容 | RLS |
 |---|---|---|
 | `webapi_model_profiles` | `id`（随机）、`owner_user_id NOT NULL REFERENCES users(id)`、上游 LLM 字段（`api_key_cipher`）、`created_at`、`updated_at`；唯一 `(owner_user_id, name)` | 不带 `tenant_id`（属于用户而不是租户；一致性测试白名单）；策略 `owner_rw`：`owner_user_id = app.user_id` 或 `app.role IN ('admin','system')`（管理员只经“是否已配置”接口读投影，接口从不回密文） |
 | `webapi_user_models` | `user_id PK REFERENCES users(id)`、`active_profile_id`（空＝不选，走平台默认）、`node_id`（该用户模型节点 ID，§13.4）、`updated_at` | 同 `owner_rw`（按 `user_id`） |
 | `webapi_platform_model` | 单行 `id='default'`：上游 LLM 字段 + `allow_users boolean NOT NULL DEFAULT true`、`updated_at` | 读：任何已登录身份（只经接口投影）；写：admin/system 未设租户 |
-| `chat_sessions.owner_user_id` | `text NULL DEFAULT NULLIF(current_setting('app.user_id', true), '')`——上游模型不知道这一列，`CreateSession` 插入时由事务 GUC 填（overlay 已按身份 `set_config('app.user_id')`）；索引 `(owner_user_id, updated_at DESC)` | 随表 `tenant_rw` |
-| `webapi_tasks.created_by_user_id`、`webapi_asset_schedules.enabled_by_user_id`、`webapi_task_subsessions.owner_user_id` | 同上默认（GUC），可空 | 随表 |
-| 用量表 `user_id` | `webapi_subsession_usage`、`webapi_eval_usage`、`webapi_compact_usage`、`webapi_judge_usage` 增 `user_id text NOT NULL DEFAULT ''`（写入方显式给出） | 随表 |
+| `chat_sessions.owner_user_id` | 补充 2：移到 0012（§15.3），默认 `wscyber_current_owner()`；上游模型不知道这一列，`CreateSession` 插入时由事务 GUC 填 | `owner_rw`（§15.2） |
+| ~~`webapi_tasks.created_by_user_id`、`webapi_asset_schedules.enabled_by_user_id`~~ | 补充 2 取消：所有者统一用 §15 的 `owner_user_id`（0012） | — |
+| 用量表所有者 | 补充 2：统一为 §15 的 `owner_user_id`（继承任务，回退节点所有者/调用者），不另加 `user_id` | 随表 |
 
 研究会话主用量来自 `chat_aop_events` 的 Usage 事件，按 `chat_sessions.owner_user_id` 归属，不加列。
 
@@ -848,7 +858,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 |---|---|
 | 归属 | 研究会话 Usage 事件 → `chat_sessions.owner_user_id`；子 Agent → 父会话所有者（`webapi_subsession_usage.user_id`）；评估/压缩 → **节点所有者**（模型节点按所有者划分，调用发生在哪个节点就是谁的模型，`user_id` 总能确定）；判断模型 → 被判调用所在会话的所有者（沿用研究模型时消耗的就是其额度） |
 | 租户 | 匹配到会话 → 会话租户；匹配不到 → 普通用户取其所属租户；管理员节点上匹配不到 → 平台级（`tenant_id` NULL，带 `user_id`） |
-| 查询 | `GET /api/webapi/usage` 增 `by_user`（用户 ID、显示名、各角色 token）；任务用量 `GET …/usage?task_id=` 增“按用户”；管理员全部租户视图＝全平台按用户汇总；普通用户看到本租户按用户（同租户同事可见彼此用量，属租户内共享数据） |
+| 查询 | `GET /api/webapi/usage` 增 `by_user`（用户 ID、显示名、各角色 token）；任务用量 `GET …/usage?task_id=` 增“按用户”；管理员全部租户视图＝全平台按用户汇总；普通用户**只看自己的**（补充 2） |
 | 额度上限 | 本期不做。以后要做：表 `webapi_model_quotas(user_id, period, token_limit)`；执行请求在上游 `hooks.ModelRequestPolicy`（子 Agent 已用它限次，`retry.go:281`）按节点所有者拒绝；评估/压缩在节点 Provider 包装层（`EvaluatorUsageProvider` 同位置）拒绝；按用户统计口径与上面一致 |
 
 ### 13.7 现有单用户预览的迁移
@@ -857,7 +867,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 |---|---|
 | 1 | P6c 版本 Hub 启动：`webapi_platform_model` 为空且 `model-config/cyber.yaml` 存在 → 把 yaml 的当前启用档导入为**平台默认档**（`allow_users=true`） |
 | 2 | 若已有管理员：把 yaml 的**全部档**复制为最早创建的管理员的个人档，当前档＝yaml 当前档；`webapi_user_models.node_id='wscyber-model-node'`（沿用旧节点 ID，旧会话绑定不变）。若还没有管理员：步骤 2–3 推迟到 `user add --admin` 建第一个管理员时在同一事务完成 |
-| 3 | 所有者回填（一次性，审计 `model.migrate`）：`chat_sessions.owner_user_id`、`webapi_tasks.created_by_user_id`、`webapi_asset_schedules.enabled_by_user_id`、`webapi_task_subsessions.owner_user_id` 为空的行 → 该管理员 |
+| 3 | 所有者回填：补充 2 后由 P6a2 完成（§15.7），本片只核对已回填 |
 | 4 | yaml 改名 `cyber.yaml.imported`，之后不再读；开发期不另做备份（11-26 决定） |
 | 5 | 现有 3 个预览任务的计划/自动验证继续以该管理员身份与模型运行 |
 
@@ -874,7 +884,118 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 
 | # | 问题 | 推荐 |
 |---|---|---|
-| Q11 | 同租户成员能否在他人会话里继续发消息（消耗所有者额度）？ | 允许（租户内协作），模型与用量都算会话所有者，会话顶栏标明“此会话使用 <所有者> 的模型”；不允许的话需另加会话级权限，与“普通用户可改本租户全部”不一致 |
+| Q11 | ~~同租户成员能否在他人会话里继续发消息~~ | **补充 2 取消**：普通用户看不到他人会话；只有所有者与管理员能操作，管理员操作时用所有者模型（§15.5） |
 | Q12 | 接入方式用“每所有者一个进程内模型节点”（方案 C） | **已定（主会话 11-28）**：采用 C；资源占用在 P6c 实测并写进 RUNNING.md，若用户数大再考虑空闲回收 |
 | Q13 | 节点名册是否对普通用户隐藏（名册含各用户节点的模型名） | **已定**：P6d 起隐藏，普通用户只看自己的节点（`/me/model`） |
 | Q14 | 用户被停用后其模型节点 | **已定**：立即拒绝新轮次；运行中的轮次自然结束（不强杀，避免证据半写）后关闭节点；其计划按 §13.2 记失败并通知 |
+
+---
+
+## 15. 用户内隔离（11-28 补充 2）
+
+用户原话：“应该是每个人只能看到自己的任务呀，不要搞混了，每个人都是只能看到自己的，怎么会能操作别人的会话发消息呢，除了管理员之外。”本节覆盖前文“普通用户可见/可改本租户全部数据”的假设：**租户内只共享设置，业务数据按用户隔离**。（§14 由 P5a 执行会话编写，本节不涉及。）
+
+### 15.1 归属划分
+
+| 类别 | 范围 | 谁能看/改 |
+|---|---|---|
+| **归属用户** | 任务及其下全部（会话、证据、出口记录、候选与修订、验证、复测、报告、黑板、子 Agent、用量、审批记录与拦截记录、Repeater/一键重放、身份对比、自动验证记录）；**资产**及其下全部（凭据、场景、探索轮数、出口设置、计划、计划运行与后续、资产漏洞库、成员、定级处置）；全局漏洞列表（来自自己任务/资产的条目）；普通对话会话；运营/漏洞通知记录（属于自己任务/资产的）；资产/任务范围的审批规则 | 普通用户：仅自己的；管理员：全部（在所选租户或全部租户视图下） |
+| **租户共享** | 企业微信 Webhook 与运营通知开关、SLA、网络代理档与默认出口、审批自定义规则的“本租户”范围（原“全局”）、内置规则开关、审批判断模型连接与策略、漏洞编号计数器；周报等不属于任何对象的通知记录 | 本租户全部成员都能看、都能改（两级角色不变）；管理员亦可 |
+| **按用户（不属租户）** | 研究模型档（§13） | 本人；管理员看配置状态 |
+| **平台** | 租户、用户、平台默认模型档、平台级审计 | 管理员 |
+
+会话所有者＝任务所有者＝唯一能操作它的普通用户；他人会话对普通用户根本不可见（原 Q11 取消）。
+
+### 15.2 数据库层强制
+
+| 对象 | 设计 |
+|---|---|
+| 身份 | `Identity` 增 `OwnerID`（“代表谁落库”）；事务首句多设 `set_config('app.owner_user_id', …, true)`。`role=user` 时 `OwnerID` 强制等于 `UserID`（不接受他值）；admin 按记录操作时＝记录所有者（§15.5）；后台＝对象所有者（§15.6） |
+| 函数 | `wscyber_current_owner()` ＝ `COALESCE(NULLIF(app.owner_user_id,''), NULLIF(app.user_id,''))` |
+| 可见性函数 | `wscyber_can_see_owned(row_tenant, row_owner)` ＝ `wscyber_can_see(row_tenant) AND (role <> 'user' OR row_owner = '' OR row_owner = app.user_id)`，结果 NULL 视为 false。约定：`owner_user_id` **NULL＝无所有者（只有 admin/system 可见）**，**`''`＝租户共享（本租户成员可见）**，其它＝该用户 |
+| 策略 | 归属用户的表：`tenant_rw` 换成 `owner_rw`（`USING`/`WITH CHECK` 都用 `wscyber_can_see_owned`）；租户共享表（无 owner 列）保持 `tenant_rw`；`WITH CHECK` 保证普通用户只能写出自己所有（或 `''` 共享，仅限审批规则/通知/审计这几张允许 `''` 的表）的行 |
+| 根表默认 | `owner_user_id text DEFAULT wscyber_current_owner()`（可空：升级前数据为 NULL，回填前只有管理员可见） |
+| 子表继承 | `wscyber_inherit_tenant` 扩展为同时从父行复制 `owner_user_id`（父表有该列时）；外键列为空时回退 `wscyber_current_owner()`；子表只取父行所有者，不接受显式不同值（不同 → `WT006`） |
+| 不可改 | `wscyber_tenant_immutable` 扩展：`owner_user_id` 只允许 NULL → 值（回填），值 → 他值拒绝（`WT007`；以后做“转交”时再开口子） |
+| 引用同所有者 | §2.3 的 `wscyber_ref_same_tenant` 对“双方都有 owner 列”的引用同时核对所有者：`asset_tasks.asset_id`、`asset_vuln_members.finding_id/task_id`、审批规则 scope=asset/task 的 `scope_id`；引用租户共享对象（`proxy_id`、`default_proxy_id`）只核对租户 |
+| 审计 | 专用触发器 `wscyber_audit_owner`：`owner_user_id` 为空时按 `task_id`→任务所有者、`asset_id`→资产所有者；租户共享设置的事件（`proxy.*`、`notify.*`、`vuln.sla`、`judge.update`、`approval_rule.builtin`、本租户范围规则）写 `''`；平台事件 `tenant_id` NULL。普通用户可见＝`actor_user_id = 本人` OR `owner_user_id IN (本人, '')`（单独策略 `audit_rw`） |
+| 每张表的所有者来源 | 见 §2.2 新列“所有者归属” |
+| 一致性测试 | 每张业务表要么有 `owner_user_id`、要么在“租户共享白名单”里；新表漏列即测试失败 |
+
+### 15.3 迁移 `0012_owner.tx.up.sql`（P6a2，只增）
+
+| 顺序 | 内容 |
+|---|---|
+| 1 | 函数 `wscyber_current_owner`、`wscyber_can_see_owned`；扩展 `wscyber_inherit_tenant`、`wscyber_tenant_immutable`、`wscyber_ref_same_tenant`；新增 `wscyber_audit_owner`、`wscyber_rule_scope_owner` |
+| 2 | 归属用户的表全部 `ADD COLUMN owner_user_id text`（根表带默认 `wscyber_current_owner()`，子表由继承触发器填；`webapi_audit_events` 的值由 `wscyber_audit_owner` 填，NULL/`''` 语义见 §15.2）；`chat_sessions` 也加（上游模型不知道该列，插入时由 GUC 默认填） |
+| 3 | 策略：归属用户的表 `DROP POLICY tenant_rw` → `CREATE POLICY owner_rw`；审计 `audit_rw` |
+| 4 | 索引：`webapi_tasks (tenant_id, owner_user_id, created_at DESC)`、`webapi_assets (tenant_id, owner_user_id, updated_at DESC)`、`chat_sessions (tenant_id, owner_user_id, updated_at DESC)`、`webapi_notifications (tenant_id, owner_user_id, created_at DESC, id DESC)`、`webapi_approvals (tenant_id, owner_user_id, status, created_at DESC)`、`webapi_audit_events (tenant_id, owner_user_id, at)` |
+| 5 | 不改数据（回填见 §15.7） |
+
+放在**独立的 0012 / 独立片 P6a2**，不并进 0011 登录迁移：0011 只是身份表的小改动，所有者维度要改约 60 张表的列、触发器、策略，加上 webapi 每个创建入口与后台任务，测试矩阵大，与登录混在一片难以验收。模型按用户顺延为 0013（§13.3）。
+
+### 15.4 入口与进程内状态的“所有者”维度
+
+| 入口 / 状态 | 做法 |
+|---|---|
+| webapi 108 条路由 | 业务数据路由：RLS 自动按所有者过滤，他人对象 404、列表不含；“T”类租户共享设置路由不变。创建资产/任务：所有者＝当前用户（admin 在所选租户下新建＝admin 自己；管理员替别人建不在本期） |
+| 共享对象的引用 | 代理档“引用数”与删除前引用检查、本租户范围审批规则命中统计：以 `system(t)` 统计全租户，只回计数不回明细（否则普通用户删得掉被同事任务引用的代理档） |
+| 上游会话类操作（RunTurn/CancelTurn/CloseSession/ListEvents/WatchEvents/命令/Upload/guardrail/JEV、SessionService 各方法） | 全部经 `GetSession(ctx)`（或 P5b 加的守卫），受 `owner_rw` → 他人会话 NOT_FOUND；无需再改上游 |
+| OpenSession 节点归属（§13.4） | 不变：普通用户只能用自己的节点 |
+| 待审批列表、侧栏“待审批 N” | 来自 `webapi_approvals`（RLS 按所有者）；节点侧 `approvalRuntime.Pending(session)` 只经会话入口到达 |
+| guardrail Pending/Resolve | Hub `forwardGuardrail` 先 `GetSession(ctx)`（所有者 RLS）；HTTP resolve 先读审批行（所有者 RLS） |
+| 节点侧会话推断（§3.6） | 缓存从“会话→租户”扩为“会话→(租户, 所有者)”，结果作 `system(t)` + `OwnerID`；所有者不可改，缓存不过期 |
+| 自动验证队列 | 扫描 `system("")`，逐任务以 `system(t)` + `OwnerID=任务所有者` 处理 |
+| 判断模型缓存 | 键再加所有者（“沿用研究模型”本就按所有者连接，试一试/测试按调用者） |
+| 推送投递 / 运营通知 | 通知行所有者＝对象所有者（周报＝`''` 共享）；投递发往**租户共享 Webhook**，内容不变；推送记录页普通用户只见自己的（及共享的周报） |
+| 出口路由令牌、浏览器、重放限频 | 按会话/漏洞键，已隐含所有者；不改 |
+| 节点名册 | 普通用户隐藏（已定，P6d） |
+| 会话种类 `POST /session-kinds` | 他人会话按“普通”返回（与他租户相同） |
+
+### 15.5 管理员操作他人数据时用谁的模型
+
+**推荐：用记录所有者的模型**（`asRecord(ctx, rec)`：身份仍是 admin、审计 actor＝管理员，`OwnerID`＝记录所有者，会话开在所有者节点上）。理由：
+1. 会话在所有者的节点上运行，内存中的对话历史在该节点；改用管理员模型就要把会话挪到管理员节点，已有会话做不到（只能新开，上下文丢失）。
+2. 同一任务的全部用量都记在所有者名下，与“额度按人”一致；管理员介入（审批、补一次验证）是少数情况，审计里能看到是谁触发的。
+3. 规则只有一条（“会话/任务用所有者的模型”），后台任务、管理员、所有者本人行为一致。
+
+另一种做法（用管理员自己的模型）需要“会话所有者”和“模型来源”拆成两个字段、按轮次切节点，复杂且历史不连续，不推荐。所有者已停用或无可用模型时，管理员的操作得到 409 `no_model`（提示“所有者没有可用模型”）。
+
+### 15.6 后台任务的所有者身份
+
+| 任务 | 身份 |
+|---|---|
+| 周期计划（研究会话、计划后续） | `system(asset.tenant)` + `OwnerID=资产所有者`（只有所有者或管理员能启用计划，不另记启用人）；所有者停用或无可用模型 → 本次运行 failed + `schedule_failed` 运营通知 |
+| 自动验证 / 自动复测 | `system(task.tenant)` + `OwnerID=任务所有者` |
+| 推送、运营登记、周报 | `system(n.tenant)`；行所有者见 §15.4；按租户 Webhook 发 |
+| 启动恢复（遗留子会话、遗留待审批）、backlog | 按记录；`OwnerID` 取记录所有者（子行 UPDATE 不改所有者） |
+| 用量登记 | 继承任务所有者；无任务时回退节点所有者（评估/压缩）或调用者（判断模型测试） |
+
+### 15.7 现有数据回填
+
+| 步骤 | 内容 |
+|---|---|
+| 1 | 0012 应用后，全部旧行 `owner_user_id` 为 NULL（只有管理员可见） |
+| 2 | 建**第一个管理员**时（`wscyber-hub user add --admin`，或 0012 应用时已有管理员则 Hub 启动时）在一个事务里：以 `system("")` 对每张归属用户的表 `UPDATE … SET owner_user_id = <首个管理员> WHERE owner_user_id IS NULL`（升级前只有一个使用者，全量归给他无歧义；共享语义的行——本租户范围规则、周报通知、共享设置审计——写 `''`）；审计 `owner.backfill` |
+| 3 | 之后普通用户从零开始；管理员看得到并能按记录操作这些旧数据，模型用管理员（所有者）自己的 |
+| 4 | 与 §13.7 合并：P6c 导入 `cyber.yaml` 时不再回填所有者，只核对 |
+
+### 15.8 拆片影响
+
+| 片 | 影响 |
+|---|---|
+| P5a–P5c | 不变：只按租户。P5b 的身份结构先带 `UserID`/`OwnerID` 字段（占位为空），后续片不再改身份链路 |
+| P6a 登录 | 不变；身份里 `UserID` 开始有值 |
+| **P6a2 用户内隔离（新，推荐独立成片）** | 0012 + webapi 所有者落库/统计口径/后台身份 + 回填；验收链“同租户两用户互不可见、共享设置共用、管理员全见”（§10） |
+| P6b 登录前端 | 无额外改动（列表自然只含自己的） |
+| P6c 按用户模型 | 会话所有者统一用 0012 的 `owner_user_id`；依赖 P6a2 |
+| P7a/P7b | 列表项带 `owner_user_id`/所有者显示名、管理员按用户筛选 |
+
+### 15.9 补充 2 新增待决（附推荐）
+
+| # | 问题 | 推荐 |
+|---|---|---|
+| Q15 | 管理员操作他人任务/会话时用谁的模型 | **已定**：用记录所有者的模型（§15.5） |
+| Q16 | 是否提供“管理员把某用户的资产/任务转给另一用户” | **已定**：本期不做；用户停用后其数据只有管理员可见、可按记录操作；以后做转交时放开 `WT007` 并整棵对象树一起改所有者 |
+| Q17 | 漏洞编号仍租户内递增，普通用户看到的编号会有空洞 | **已定**：保留租户内编号（已定），不改按用户编号；界面不承诺连续 |
+| Q18 | 租户共享设置的审计事件是否对本租户全部成员可见 | **已定**：可见（设置是共用的，谁都能改，应看到谁改过）；其它审计只看自己的操作与自己对象上的事件 |
