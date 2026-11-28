@@ -279,6 +279,21 @@ func modelNodeDesired(store webservice.ConfigStore, option *cfg.Option) func() (
 	}
 }
 
+// researchModelReader 是审批判断模型“沿用研究模型”的配置读取（AP2，见 webapi/judge.go）：每次判断现读已保存的模型配置，
+// 取当前启用的 LLM 档；未保存（模型或密钥为空）时判断模型 ready=false。只读，不创建 Provider、不发请求。
+func researchModelReader(store webservice.ConfigStore) businesswebapi.ResearchModelReader {
+	return func(ctx context.Context) (provider.ProviderConfig, error) {
+		_, _, value, err := store.GetDistributeConfig(ctx)
+		if err != nil {
+			return provider.ProviderConfig{}, err
+		}
+		if value == nil || value.GetLlm() == nil {
+			return provider.ProviderConfig{}, nil
+		}
+		return cloneModelNodeConfig(cfg.ProviderConfigFromProto(value.GetLlm())), nil
+	}
+}
+
 func cloneModelNodeConfig(config provider.ProviderConfig) provider.ProviderConfig {
 	if config.Images != nil {
 		images := *config.Images
@@ -472,6 +487,7 @@ func serveModelNode(ctx context.Context, config host.Config, stateDir, key, endp
 		resultErr = errors.Join(resultErr, err)
 	}()
 	store := newModelNodeConfigStore(stateDir, endpoint)
+	capability.SetResearchModelReader(researchModelReader(store))
 	config.Management.ConfigStore = store
 	config.Management.ConfigAPI.Sections = store.native.Codec.Sections
 	// RuntimeLLM/InitialProfile/BuildProfile均不安装；只广播原始store配置。

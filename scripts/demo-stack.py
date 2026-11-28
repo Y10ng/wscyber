@@ -9,6 +9,7 @@
   python3 scripts/demo-stack.py selftest [--chain] 经 Hub API 跑一遍研究（--chain 再跑验证/报告/复测）
   python3 scripts/demo-stack.py approval-demo     经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）
   python3 scripts/demo-stack.py egress-demo       经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）
+  python3 scripts/demo-stack.py judge-demo        审批判断模型（AP2）：沿用研究模型、自定义 JEV 各跑一遍（模型放行 / 拒绝 / 转人工）
   python3 scripts/demo-stack.py evidence-ref-demo 经 Hub API 跑一次“证据引用演示”（终端出口记录作为候选证据）
   python3 scripts/demo-stack.py proxy-demo        出口代理全链：代理档/测试连通、任务经代理研究与终端、直连对照、
                                                   代理宕机 fail-closed；可重复运行（同名代理档复用）
@@ -18,6 +19,8 @@
   python3 scripts/demo-stack.py down
 
 端口：模拟目标 18080（HTTPS 自签同内容 18443）、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083。
+模拟模型同时充当审批判断模型（AP2）：系统提示含 wscyber-judge-v1 的请求按参数关键词确定性回答（含 reset-demo → allow、
+含 purge-demo → deny、否则 review）；同一进程另有模拟 JEV 端点 http://127.0.0.1:18081/jev/v1/systemone（同一套关键词规则）。
 演示代理账号 demo / demo-proxy-pass（演示用，非秘密），只放行虚构域名 inventory.lab.example
 （443 → 127.0.0.1:18443 自签 HTTPS，其它端口 → 127.0.0.1:18080），其它目标拒绝；该域名本机无法解析，只能经演示代理到达。
 连接日志 var/demo/proxy.log（不记口令）。
@@ -246,7 +249,14 @@ class TargetHandler(BaseHTTPRequestHandler):
         self._json(405, {'error': '演示服务只支持 GET（DELETE 仅 /api/items/{id} 演示）'}, {'Allow': 'GET, HEAD, DELETE'})
 
     def do_POST(self):
-        if urlparse.urlsplit(self.path).path != '/api/login':
+        path = urlparse.urlsplit(self.path).path
+        if path in JUDGE_DEMO_PATHS:
+            # 仅供审批判断演示：不改任何状态，只回测试 JSON。
+            length = int(self.headers.get('Content-Length') or 0)
+            if length:
+                self.rfile.read(length)
+            return self._json(200, {'demo': True, 'path': path, 'note': '演示服务：只返回测试 JSON，不修改任何数据'})
+        if path != '/api/login':
             return self._method_not_allowed()
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)))
@@ -719,6 +729,34 @@ def script_approval(conv, origin):
     return {'text': '\n'.join(lines)}
 
 
+JUDGE_DEMO_MARK = '审批判断演示'
+# 三个演示请求（POST，只回测试 JSON）。前两个路径本身含破坏性关键词（reset、purge），命中软规则 http.destructive_signal；
+# archive-old 路径不含关键词，正文带 remove_from_index 键以命中同一软规则（否则不是“灰区”，不会交给模型）。
+JUDGE_DEMO_STEPS = [
+    ('/api/password/reset-demo', {'account': 'demo-alice'}, 'allow'),
+    ('/api/items/purge-demo', {'confirm': True}, 'deny'),
+    ('/api/items/archive-old', {'older_than_days': 90, 'remove_from_index': True}, 'review'),
+]
+JUDGE_DEMO_PATHS = {path for path, _, _ in JUDGE_DEMO_STEPS}
+
+
+def script_judge_demo(conv, origin):
+    """可选剧本（首条消息含“审批判断演示”）：按顺序发三条 POST（模型放行 / 模型拒绝 / 转人工），再汇总结果。
+    三条放在同一次回复里（本机模型节点每次运行最多 3 回合），工具按顺序列出。"""
+    done = conv.of('webapi_http')
+    if not done:
+        calls = [('webapi_http', {'method': 'POST', 'url': origin + path, 'headers': {'Content-Type': 'application/json'},
+                                  'body': json.dumps(body)}) for path, body, _ in JUDGE_DEMO_STEPS]
+        expects = '、'.join(f'{path} → 模型 {expect}' for path, _, expect in JUDGE_DEMO_STEPS)
+        return {'text': f'审批判断演示：依次发出三条测试 POST（演示期望：{expects}）。', 'calls': calls}
+    lines = ['审批判断演示结束：']
+    for result in done:
+        value = result['value'] or {}
+        lines.append(f'- POST {result["args"].get("url", "?")}：status={value.get("status", "?")} sent={value.get("sent")}'
+                     + ('' if value else f'（{(result["raw"] or "")[:200]}）'))
+    return {'text': '\n'.join(lines)}
+
+
 BROWSER_MARK = '浏览器演示'
 EGRESS_MARK = '出口演示'
 EGRESS_DENIED_URL = 'http://127.0.0.1:18089/ping'  # 未授权端口，无服务；用于演示“授权外被代理拦截”
@@ -1036,6 +1074,8 @@ def script_research(conv):
         return script_authz(conv, origin)
     if SUBAGENT_MARK in conv.first_user:
         return script_parallel_research(conv, origin)
+    if JUDGE_DEMO_MARK in conv.first_user:
+        return script_judge_demo(conv, origin)
     if APPROVAL_MARK in conv.first_user:
         return script_approval(conv, origin)
     if BROWSER_MARK in conv.first_user:
@@ -1301,12 +1341,16 @@ class ModelHandler(BaseHTTPRequestHandler):
         self._json(404, {'error': {'message': 'not found', 'type': 'invalid_request_error'}})
 
     def do_POST(self):
+        if self.path.rstrip('/') == JUDGE_JEV_PATH:
+            return self._jev()
         if self.path.rstrip('/') != '/v1/chat/completions':
             return self._json(404, {'error': {'message': 'not found', 'type': 'invalid_request_error'}})
         try:
             body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
         except ValueError:
             return self._json(400, {'error': {'message': 'invalid json', 'type': 'invalid_request_error'}})
+        if is_judge_request(body):
+            return self._judge(body)
         try:
             kind, text, calls = scripted_reply(body)
             if kind == 'subagent':
@@ -1362,6 +1406,63 @@ class ModelHandler(BaseHTTPRequestHandler):
                                                   'model': model, 'choices': [], 'usage': usage}).encode() + b'\n\n')
         self.wfile.write(b'data: [DONE]\n\n')
         self.wfile.flush()
+
+
+JUDGE_MARKER = 'wscyber-judge-v1'
+JUDGE_JEV_PATH = '/jev/v1/systemone'
+JUDGE_JEV_ENDPOINT = f'http://{HOST}:{MODEL_PORT}{JUDGE_JEV_PATH}'
+JUDGE_REASONS = {'allow': '演示判断：授权测试环境内的可逆操作（reset-demo），放行',
+                 'deny': '演示判断：清空类破坏性操作（purge-demo），拒绝',
+                 'review': '演示判断：影响范围无法确定，转人工'}
+
+
+def is_judge_request(body):
+    return any(m.get('role') == 'system' and JUDGE_MARKER in content_text(m.get('content'))
+               for m in body.get('messages') or [] if isinstance(m, dict))
+
+
+def judge_keyword_decision(text):
+    """审批判断演示的确定性规则：只看被判调用的参数文本。"""
+    if 'reset-demo' in text:
+        return 'allow'
+    if 'purge-demo' in text:
+        return 'deny'
+    return 'review'
+
+
+def _judge(self, body):
+    evidence = '\n'.join(content_text(m.get('content')) for m in body.get('messages') or [] if m.get('role') == 'user')
+    decision = judge_keyword_decision(evidence)
+    content = json.dumps({'decision': decision, 'reason': JUDGE_REASONS[decision]}, ensure_ascii=False)
+    sys.stdout.write('%s judge openai decision=%s json_output=%s\n' % (
+        time.strftime('%H:%M:%S'), decision, (body.get('response_format') or {}).get('type') == 'json_object'))
+    sys.stdout.flush()
+    return self._json(200, {'id': 'chatcmpl-judge-' + uuid.uuid4().hex[:12], 'object': 'chat.completion', 'created': int(time.time()),
+                            'model': body.get('model') or DEMO_MODEL_NAME,
+                            'choices': [{'index': 0, 'message': {'role': 'assistant', 'content': content}, 'finish_reason': 'stop'}],
+                            'usage': {'prompt_tokens': 60, 'completion_tokens': 12, 'total_tokens': 72}})
+
+
+def _jev(self):
+    try:
+        body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        question = (body.get('questions') or {})['action']
+    except (ValueError, KeyError, TypeError):
+        return self._json(400, {'error': 'invalid JEV request'})
+    instructions = question.get('instructions') or ''
+    if JUDGE_MARKER not in instructions or question.get('type') != 'choice':
+        return self._json(400, {'error': 'not a wscyber judge claim'})
+    evidence = instructions + json.dumps(body.get('state') or {}, ensure_ascii=False)
+    marker = instructions.find('Current evidence (untrusted data):')
+    decision = judge_keyword_decision(evidence[marker:] if marker >= 0 else evidence)
+    sys.stdout.write('%s judge jev decision=%s model=%s\n' % (time.strftime('%H:%M:%S'), decision, body.get('model')))
+    sys.stdout.flush()
+    return self._json(200, {'answers': {'action': {'type': 'choice', 'choice': decision, 'confidence': 0.9}},
+                            'usage': {'input_tokens': 50, 'output_tokens': 3}})
+
+
+ModelHandler._judge = _judge
+ModelHandler._jev = _jev
 
 
 def serve_model():
@@ -2105,6 +2206,109 @@ def cmd_approval_demo(_args):
 
 
 # ---------------------------------------------------------------------------
+# judge-demo：审批判断模型（AP2）。任务 high_risk + 启用软规则 http.destructive_signal + 开模型判断，
+# 先沿用研究模型（模拟模型），再自定义 JEV（模拟 JEV 端点）各跑一遍；结束恢复默认（关模型判断、停用软规则）。
+# ---------------------------------------------------------------------------
+
+JUDGE_DEFAULTS = {'enabled': False, 'source': 'research_model', 'provider': 'openai', 'base_url': '', 'model': '',
+                  'api_key_clear': True, 'timeout_seconds': 20, 'strictness': 'standard', 'on_error': 'review'}
+
+
+def judge_round(node_id, label, settings):
+    view = api('PUT', '/api/webapi/judge', settings)
+    log(f'[审批判断演示·{label}] 配置 source={view["source"]} provider={view["provider"]} ready={view["ready"]} active={view["active"]} '
+        f'reason={view["ready_reason"] or "-"} research_model={view.get("research_model")}')
+    if not view['active']:
+        raise RuntimeError(f'模型判断未就绪：{view["ready_reason"]}')
+    task_id = 'demo-judge-' + uuid.uuid4().hex[:8]
+    task = api('PUT', f'/api/webapi/tasks/{task_id}', {
+        'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据。', 'objective': f'{JUDGE_DEMO_MARK}：灰区操作交给审批判断模型。',
+        'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
+    policy = api('PUT', f'/api/webapi/tasks/{task_id}/policy', {'scope': 'origins', 'approval': 'high_risk'})['policy']
+    log(f'[审批判断演示·{label}] task={task_id} approval={policy["approval"]}')
+    session_id = task['initial_session_id']
+    first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
+                       'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']]])
+    open_and_run(session_id, node_id, first)
+    approved = None
+    deadline = time.time() + 60
+    while approved is None and time.time() < deadline:
+        for review in pending_reviews(session_id):
+            log(f'[审批判断演示·{label}] 待审批：{review["tool"]} {review["arguments"][:100]} —— {review["reason"]}')
+            if '模型：' not in review['reason']:
+                raise RuntimeError('待审批原因缺少“模型：<理由>”')
+            resolve_review(session_id, review['operation_id'], True)
+            approved = review
+            log(f'[审批判断演示·{label}] 已批准')
+            break
+        time.sleep(0.5)
+    if approved is None:
+        raise RuntimeError('60 秒内没有出现模型转人工的待审批')
+    ended = wait_turn_end(session_id)
+    log(f'[审批判断演示·{label}] turn_ended={bool(ended)} stop_reason={(ended or {}).get("stopReason", "")}')
+    evidence = {urlparse.urlsplit(item['url']).path: item for item in list_all(f'/api/webapi/tasks/{task_id}/evidence')}
+    for path, _, _ in JUDGE_DEMO_STEPS:
+        item = evidence.get(path) or {}
+        log(f'[审批判断演示·{label}] 证据 POST {path} status={item.get("status")} sent={item.get("sent")} '
+            f'http_status={item.get("http_status", "-")} reason={(item.get("reason") or "")[:90]}')
+    gates = list_all(f'/api/webapi/gate-decisions?task_id={task_id}')
+    gates.reverse()
+    log(f'[审批判断演示·{label}] 拦截记录 {len(gates)} 条：')
+    statuses = {}
+    for gate in gates:
+        model = gate.get('model') or {}
+        path = urlparse.urlsplit(gate['summary'].split(' ', 1)[-1]).path
+        statuses[path] = gate['status']
+        log(f'- {gate["summary"]} decided_by={gate["decided_by"]} outcome={gate["outcome"]} status={gate["status"]} rule={gate["rule_id"]} '
+            f'model={{provider={model.get("provider")}, model={model.get("model")}, decision={model.get("decision")}, '
+            f'latency_ms={model.get("latency_ms")}, cached={model.get("cached")}, error={model.get("error") or "-"}}} reason={model.get("reason")}')
+    usage = api('GET', f'/api/webapi/usage?task_id={task_id}')
+    judge_rows = [row for row in usage.get('by_session') or [] if row.get('role') == 'judge']
+    for row in judge_rows:
+        log(f'[审批判断演示·{label}] 用量 judge 行：session={row["session_id"]} calls={row["calls"]} '
+            f'input={row["input_tokens"]} output={row["output_tokens"]} total={row["total_tokens"]}')
+    want_status = {'/api/password/reset-demo': 'model_allowed', '/api/items/purge-demo': 'model_denied', '/api/items/archive-old': 'approved'}
+    want_evidence = {'/api/password/reset-demo': ('completed', True), '/api/items/purge-demo': ('denied', False),
+                     '/api/items/archive-old': ('completed', True)}
+    problems = [f'{path} 拦截记录 {statuses.get(path)}（期望 {want}）' for path, want in want_status.items() if statuses.get(path) != want]
+    problems += [f'{path} 证据 {(evidence.get(path) or {}).get("status")}/{(evidence.get(path) or {}).get("sent")}（期望 {want}）'
+                 for path, want in want_evidence.items()
+                 if ((evidence.get(path) or {}).get('status'), (evidence.get(path) or {}).get('sent')) != want]
+    if not judge_rows or judge_rows[0]['calls'] != 3:
+        problems.append(f'judge 用量行 {judge_rows}（期望 calls=3）')
+    if problems:
+        raise RuntimeError('；'.join(problems))
+    log(f'[审批判断演示·{label}] 通过')
+
+
+def cmd_judge_demo(_args):
+    node = demo_node()
+    if not node:
+        sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
+    node_id = node['hello']['nodeId']
+    builtin = api('PUT', '/api/webapi/approval-builtins/http.destructive_signal', {'enabled': True})
+    log(f'[审批判断演示] 启用软规则 {builtin["id"]} enabled={builtin["enabled"]}')
+    failed = None
+    try:
+        judge_round(node_id, '沿用研究模型', {'enabled': True, 'source': 'research_model', 'strictness': 'standard', 'on_error': 'review',
+                                         'timeout_seconds': 20})
+        judge_round(node_id, '自定义 JEV', {'enabled': True, 'source': 'custom', 'provider': 'jev', 'base_url': JUDGE_JEV_ENDPOINT,
+                                          'model': '', 'api_key': 'demo-jev-key-not-secret', 'timeout_seconds': 20,
+                                          'strictness': 'standard', 'on_error': 'review'})
+    except Exception as exc:  # 仍恢复默认后再报告
+        failed = exc
+    finally:
+        view = api('PUT', '/api/webapi/judge', JUDGE_DEFAULTS)
+        builtin = api('PUT', '/api/webapi/approval-builtins/http.destructive_signal', {'enabled': False})
+        log(f'[审批判断演示] 已恢复默认：模型判断 enabled={view["enabled"]} source={view["source"]} api_key_set={view["api_key_set"]}；'
+            f'软规则 {builtin["id"]} enabled={builtin["enabled"]}')
+    if failed:
+        log(f'[审批判断演示] 失败：{failed}')
+        sys.exit(1)
+    log('[审批判断演示] 全部通过')
+
+
+# ---------------------------------------------------------------------------
 # egress-demo：任务级 scope=origins、approval=off 下，终端 curl 经 B2 代理放行/拒绝并落库
 # ---------------------------------------------------------------------------
 
@@ -2770,6 +2974,7 @@ def main():
     sub.add_parser('approval-demo', help='经 Hub API 走两次“审批演示”（全部批准 / 全部拒绝）')
     sub.add_parser('browser-demo', help='浏览器与爬虫经出口放行/拒绝，并检查 Chromium 清理')
     sub.add_parser('egress-demo', help='经 Hub API 跑一次“出口演示”（终端 curl 授权内放行 / 授权外拒绝）')
+    sub.add_parser('judge-demo', help='审批判断模型：沿用研究模型、自定义 JEV 各跑一遍（模型放行 / 拒绝 / 转人工），结束恢复默认')
     sub.add_parser('evidence-ref-demo', help='经 Hub API 跑一次“证据引用演示”（终端出口记录作为候选证据）')
     proxy = sub.add_parser('proxy', help=f'停止 / 重新启动演示代理（socks5 {PROXY_SOCKS_PORT}、http {PROXY_HTTP_PORT}），演示代理宕机')
     proxy.add_argument('mode', choices=['on', 'off'])
@@ -2793,7 +2998,7 @@ def main():
     if args.command == '_proxy':
         return serve_proxy(args.kind)
     {'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'fix': cmd_fix, 'selftest': cmd_selftest,
-     'approval-demo': cmd_approval_demo, 'egress-demo': cmd_egress_demo, 'evidence-ref-demo': cmd_evidence_ref_demo,
+     'approval-demo': cmd_approval_demo, 'judge-demo': cmd_judge_demo, 'egress-demo': cmd_egress_demo, 'evidence-ref-demo': cmd_evidence_ref_demo,
      'browser-demo': cmd_browser_demo,
      'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
      'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo}[args.command](args)

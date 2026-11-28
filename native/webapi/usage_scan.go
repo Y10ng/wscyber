@@ -11,7 +11,7 @@ import (
 
 // scanUsage 是用量与任务列表唯一的事件入口。taskIDs=nil 为全局；否则仅扫描
 // 给定会话和任务的子 Agent 与评估调用登记表。activity 只观察原有业务会话活动，不改变列表时间语义。
-// visit 的 role 只在登记表自带角色时非空（评估调用 usageRoleEvaluator、压缩调用 usageRoleCompactor）；为空时按 sessions 映射取角色。
+// visit 的 role 只在登记表自带角色时非空（评估调用 usageRoleEvaluator、压缩调用 usageRoleCompactor、审批判断 usageRoleJudge）；为空时按 sessions 映射取角色。
 func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSessionRef, taskIDs []string,
 	start, end time.Time, activity func(string, time.Time), visit func(session, role, task string, at time.Time, usage *aop.TokenUsage)) (int, error) {
 	skipped := 0
@@ -74,8 +74,8 @@ func (s *taskStore) scanUsage(ctx context.Context, sessions map[string]usageSess
 			}
 		}
 		// 登记表：子 Agent（webapi_subsession_usage，角色按会话映射）、评估调用（webapi_eval_usage，角色 evaluator）
-		// 与上下文压缩调用（webapi_compact_usage，角色 compactor，B-R4）。
-		for _, table := range []struct{ name, role string }{{"webapi_subsession_usage", ""}, {"webapi_eval_usage", usageRoleEvaluator}, {"webapi_compact_usage", usageRoleCompactor}} {
+		// 、上下文压缩调用（webapi_compact_usage，角色 compactor，B-R4）与审批判断调用（webapi_judge_usage，角色 judge，AP2）。
+		for _, table := range []struct{ name, role string }{{"webapi_subsession_usage", ""}, {"webapi_eval_usage", usageRoleEvaluator}, {"webapi_compact_usage", usageRoleCompactor}, {"webapi_judge_usage", usageRoleJudge}} {
 			query := `SELECT session_id, task_id, model, input_tokens, output_tokens, total_tokens, cache_read_tokens, cache_write_tokens, created_at FROM ` + table.name
 			var args []any
 			if taskIDs != nil {

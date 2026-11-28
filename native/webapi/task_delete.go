@@ -53,6 +53,7 @@ var taskDeleteTables = []struct{ table, key, where string }{
 	{"webapi_subsession_usage", "", ""},
 	{"webapi_eval_usage", "", ""},
 	{"webapi_compact_usage", "", ""},
+	{"webapi_judge_usage", "", ""},
 	{"webapi_auto_verify_runs", "", ""},
 	{"webapi_task_auto_verify", "", ""},
 	{"webapi_task_egress", "", ""},

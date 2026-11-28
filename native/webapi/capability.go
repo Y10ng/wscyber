@@ -358,6 +358,8 @@ type Capability struct {
 	compactions *compactionTracker
 	// autoVerify 是候选自动验证队列（R-AV，见 auto_verify.go）。
 	autoVerify autoVerifyRuntime
+	// judges 是审批判断模型的运行时（研究模型读取、Provider/JEV 客户端与判断缓存，AP2，见 judge.go）。
+	judges *judgeRuntime
 }
 
 // NewCapability 创建能力。database 是已迁移的 PostgreSQL 库（与原生存储同库、分池）；
@@ -373,7 +375,7 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 	capability := &Capability{store: store, approvals: newApprovalRuntime(), instance: "hub_" + newSessionID() + newSessionID(),
 		secrets: newSecretBox(filepath.Join(stateDir, secretKeyFileName)), egressCADir: filepath.Join(stateDir, egressCADirName),
 		egressToolDir: egressToolDir(stateDir),
-		evalClaims:    newEvalClaimRegistry(), compactions: newCompactionTracker(), autoVerify: newAutoVerifyRuntime()}
+		evalClaims:    newEvalClaimRegistry(), compactions: newCompactionTracker(), autoVerify: newAutoVerifyRuntime(), judges: newJudgeRuntime()}
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }
@@ -510,6 +512,9 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "DELETE /api/webapi/approval-rules/{id}", Handler: http.HandlerFunc(c.handleRuleDelete)},
 		{Pattern: "PUT /api/webapi/approval-builtins/{rule_id}", Handler: http.HandlerFunc(c.handleBuiltinPut)},
 		{Pattern: "GET /api/webapi/gate-decisions", Handler: http.HandlerFunc(c.handleGateDecisionList)},
+		{Pattern: "GET /api/webapi/judge", Handler: http.HandlerFunc(c.handleJudgeGet)},
+		{Pattern: "PUT /api/webapi/judge", Handler: http.HandlerFunc(c.handleJudgePut)},
+		{Pattern: "POST /api/webapi/judge/test", Handler: http.HandlerFunc(c.handleJudgeTest)},
 		{Pattern: "GET /api/webapi/gate-decisions/{id}/rule-draft", Handler: http.HandlerFunc(c.handleGateRuleDraft)},
 	}
 }

@@ -3,6 +3,7 @@ package webapi
 import (
 	"context"
 	"database/sql"
+	"encoding/json"
 	"fmt"
 	"log"
 	"net/http"
@@ -238,6 +239,8 @@ type ApprovalView struct {
 	GateDecisionID string `json:"gate_decision_id"`
 	RuleName       string `json:"rule_name"`
 	Note           string `json:"note"`
+	// Model（AP2）：模型转人工时关联拦截记录的模型判断 {source, provider, model, decision, reason, latency_ms, strictness, cached, error}；否则 null。
+	Model json.RawMessage `json:"model"`
 }
 
 func (c *Capability) approvalView(row approvalModel) ApprovalView {

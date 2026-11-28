@@ -411,6 +411,8 @@ type ruleTestInput struct {
 	TaskID    string     `json:"task_id"`
 	Approval  string     `json:"approval"`
 	DraftRule *ruleInput `json:"draft_rule"`
+	// RunModel（AP2）：规则层结果为“交给模型”时真实调用判断模型（计用量，不写记录、不用缓存）；默认不调，步骤显示 pending。
+	RunModel bool `json:"run_model"`
 }
 
 func gateFinalText(decision gateDecision, unattended bool) string {
@@ -426,6 +428,8 @@ func gateFinalText(decision gateDecision, unattended bool) string {
 		return "放行：无规则要求审批"
 	case gateDeny:
 		return "拒绝：" + decision.Reason
+	case gateJudge:
+		return "交给模型判断：" + decision.Reason
 	}
 	if unattended {
 		return "无人值守自动拒绝（需人工审批）：" + decision.Reason
@@ -513,6 +517,7 @@ func (c *Capability) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, "审批规则无法加载："+err.Error())
 		return
 	}
+	rules.judge = true
 	input := gateInput{Tool: in.Tool}
 	steps := []gateStep{}
 	switch in.Tool {
@@ -542,6 +547,10 @@ func (c *Capability) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 		input.Path = strings.TrimSpace(in.Input)
 	}
 	decision := rules.decide(input)
+	if decision.involvesJudge() && !c.judgeActive(ctx) {
+		rules.judge = false // 模型判断未开启/未就绪：同真实判定，按需人工
+		decision = rules.decide(input)
+	}
 	unattended := false
 	if task != nil {
 		if unattended, err = c.store.taskUnattended(ctx, task.ID); err != nil {
@@ -551,7 +560,37 @@ func (c *Capability) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 	}
 	steps = append(steps, decision.Steps...)
 	outcome := decision.Outcome
-	if outcome == gateReview || outcome == gateJudge {
+	finalText := gateFinalText(decision, unattended)
+	var model any
+	if outcome == gateJudge {
+		if !in.RunModel {
+			// 默认不调模型：最终结果待模型判断（outcome=judge）。
+			steps = append(steps, gateStep{Layer: "model", Result: "pending", Text: "将交给模型判断"})
+		} else {
+			tool, arguments := ruleTestArguments(input, in.Input)
+			judgeIn := judgeInput{Tool: tool, Arguments: arguments, Scope: policy.Scope, RuleID: decision.RuleID, RuleName: decision.RuleName, Unattended: unattended,
+				Scrub: func(text string) string { return text }}
+			if task != nil {
+				judgeIn = c.judgeInputFor(ctx, task, policy, "", tool, arguments, decision, unattended)
+				judgeIn.UseCache = false
+			}
+			result := c.judgeCall(ctx, judgeIn)
+			model = result
+			steps = append(steps, gateStep{Layer: "model", Result: result.Decision, Text: result.summary()})
+			outcome = result.Decision
+			switch result.Decision {
+			case gateAllow:
+				finalText = "模型放行：" + result.Reason + "（触发：" + decision.Reason + "）"
+			case gateDeny:
+				finalText = "模型拒绝：" + result.Reason + "（触发：" + decision.Reason + "）"
+			default:
+				reviewed := decision
+				reviewed.Outcome, reviewed.Reason = gateReview, decision.Reason+"；"+result.text()
+				finalText = gateFinalText(reviewed, unattended)
+			}
+		}
+	}
+	if outcome == gateReview {
 		if unattended {
 			outcome = gateDeny
 			steps = append(steps, gateStep{Layer: "human", Result: "auto_rejected", Text: "无人值守任务：需人工审批的操作直接拒绝、未执行并记录"})
@@ -559,7 +598,7 @@ func (c *Capability) handleRuleTest(w http.ResponseWriter, r *http.Request) {
 			steps = append(steps, gateStep{Layer: "human", Result: "pending", Text: "挂起等待人工审批（10 分钟未处理视为拒绝）"})
 		}
 	}
-	response := map[string]any{"outcome": outcome, "final_text": gateFinalText(decision, unattended), "unattended": unattended, "steps": steps}
+	response := map[string]any{"outcome": outcome, "final_text": finalText, "unattended": unattended, "steps": steps, "model": model}
 	if in.Tool == ruleToolCommand {
 		response["invocations"] = decision.Invocations
 	}

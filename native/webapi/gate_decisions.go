@@ -184,6 +184,7 @@ func (s *taskStore) gateDecision(ctx context.Context, id string) (*gateDecisionM
 
 type approvalExtra struct {
 	gateID, ruleName, note string
+	model                  json.RawMessage
 }
 
 func (s *taskStore) approvalExtras(ctx context.Context, ids []string) (map[string]approvalExtra, error) {
@@ -193,14 +194,14 @@ func (s *taskStore) approvalExtras(ctx context.Context, ids []string) (map[strin
 	}
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
 		var gates []gateDecisionModel
-		if err := db.NewSelect().Model(&gates).Column("id", "approval_id", "rule_name").Where("approval_id IN (?)", bun.In(ids)).
+		if err := db.NewSelect().Model(&gates).Column("id", "approval_id", "rule_name", "model_json").Where("approval_id IN (?)", bun.In(ids)).
 			OrderExpr(`created_at COLLATE "C", id COLLATE "C"`).Scan(ctx); err != nil {
 			return err
 		}
 		for _, gate := range gates {
 			extra := out[gate.ApprovalID]
 			if extra.gateID == "" {
-				extra.gateID, extra.ruleName = gate.ID, gate.RuleName
+				extra.gateID, extra.ruleName, extra.model = gate.ID, gate.RuleName, parsedModelJSON(gate.ModelJSON)
 			}
 			out[gate.ApprovalID] = extra
 		}
@@ -232,7 +233,10 @@ func (c *Capability) approvalViews(ctx context.Context, rows []approvalModel) ([
 	for _, row := range rows {
 		view := c.approvalView(row)
 		extra := extras[row.ID]
-		view.GateDecisionID, view.RuleName, view.Note = extra.gateID, extra.ruleName, extra.note
+		view.GateDecisionID, view.RuleName, view.Note, view.Model = extra.gateID, extra.ruleName, extra.note, extra.model
+		if view.Model == nil {
+			view.Model = json.RawMessage("null")
+		}
 		items = append(items, view)
 	}
 	return items, nil
@@ -263,6 +267,14 @@ type GateDecisionView struct {
 	Status   string        `json:"status"`
 	Approval *ApprovalView `json:"approval"`
 	Note     string        `json:"note"`
+}
+
+// parsedModelJSON：拦截记录 model_json（§8.2 对象）；空或非法为 nil。
+func parsedModelJSON(raw string) json.RawMessage {
+	if raw == "" || !json.Valid([]byte(raw)) {
+		return nil
+	}
+	return json.RawMessage(raw)
 }
 
 func gateStatusOf(row gateDecisionModel, approvalStatus string) string {
@@ -316,7 +328,8 @@ func (s *taskStore) gateDecisions(ctx context.Context, filter gateFilter) ([]gat
 		case "rule_denied":
 			query = query.Where("webapi_gate_decision.outcome = ? AND webapi_gate_decision.decided_by NOT IN (?)", gateDeny, bun.In([]string{gateDecidedModel, gateDecidedUnattended}))
 		case approvalStatusPending:
-			query = query.Where("webapi_gate_decision.outcome = ? AND webapi_gate_decision.decided_by NOT IN (?) AND (ap.status = ? OR ap.id IS NULL)", gateReview, bun.In([]string{gateDecidedModel, gateDecidedUnattended}), approvalStatusPending)
+			// 人工行（含模型转人工 decided_by=model, outcome=review）：关联审批尚未落库或仍 pending。
+			query = query.Where("webapi_gate_decision.outcome = ? AND webapi_gate_decision.decided_by <> ? AND (ap.status = ? OR ap.id IS NULL)", gateReview, gateDecidedUnattended, approvalStatusPending)
 		default:
 			query = query.Where("webapi_gate_decision.outcome = ? AND ap.status = ?", gateReview, filter.status)
 		}
@@ -378,8 +391,8 @@ func (c *Capability) gateDecisionViews(ctx context.Context, rows []gateDecisionM
 		view := GateDecisionView{ID: row.ID, TaskID: row.TaskID, SessionID: row.SessionID, ParentSessionID: row.ParentSessionID, TurnID: row.TurnID, CallID: row.CallID,
 			Tool: row.Tool, Summary: row.Summary, Outcome: row.Outcome, DecidedBy: row.DecidedBy, RuleID: row.RuleID, RuleName: row.RuleName, WouldBe: row.WouldBe,
 			Reason: row.Reason, ApprovalID: row.ApprovalID, Model: json.RawMessage("null"), CreatedAt: row.CreatedAt}
-		if row.ModelJSON != "" && json.Valid([]byte(row.ModelJSON)) {
-			view.Model = json.RawMessage(row.ModelJSON)
+		if model := parsedModelJSON(row.ModelJSON); model != nil {
+			view.Model = model
 		}
 		status := ""
 		if approval, ok := byID[row.ApprovalID]; ok {

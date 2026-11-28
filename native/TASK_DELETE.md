@@ -31,7 +31,7 @@
 
 ## 2. 删除范围（单写事务、持有全局写锁）
 
-**删除**：`webapi_tasks`、`webapi_requests`、`webapi_findings`、`webapi_finding_revisions`、`webapi_verifications` + `webapi_verification_results`、`webapi_reports` + `webapi_report_drafts`、`webapi_retests` + `webapi_retest_results`、`webapi_egress_flows`、`webapi_board_endpoints` / `_facts` / `_oracles` / `_oracle_events` / `_ingest`、`webapi_authz_compares`、`webapi_replays`、`webapi_task_policies`、`webapi_task_policy_events`、`webapi_task_scenarios`、`webapi_task_explore`、`webapi_task_subsessions`、`webapi_subagent_reservations`、`webapi_subsession_usage`、`webapi_auto_verify_runs`、`webapi_task_auto_verify`（R-AV 自动验证尝试与开关）、`webapi_asset_tasks`、`webapi_schedule_followups`、`webapi_schedule_run_followups`（另有 0003–0006 的用量/出口旁表，见代码 `taskDeleteTables`）。
+**删除**：`webapi_tasks`、`webapi_requests`、`webapi_findings`、`webapi_finding_revisions`、`webapi_verifications` + `webapi_verification_results`、`webapi_reports` + `webapi_report_drafts`、`webapi_retests` + `webapi_retest_results`、`webapi_egress_flows`、`webapi_board_endpoints` / `_facts` / `_oracles` / `_oracle_events` / `_ingest`、`webapi_authz_compares`、`webapi_replays`、`webapi_task_policies`、`webapi_task_policy_events`、`webapi_task_scenarios`、`webapi_task_explore`、`webapi_task_subsessions`、`webapi_subagent_reservations`、`webapi_subsession_usage`、`webapi_auto_verify_runs`、`webapi_task_auto_verify`（R-AV 自动验证尝试与开关）、`webapi_asset_tasks`、`webapi_schedule_followups`、`webapi_schedule_run_followups`（另有 0003–0006 的用量/出口旁表与 0009 的审批判断用量 `webapi_judge_usage`，见代码 `taskDeleteTables`；判断用量随任务删除，同评估用量）。
 
 **保留但解除关联**（把 `task_id` 置空字符串，行本身保留）：
 

@@ -26,7 +26,7 @@ import (
 
 const (
 	gateAllow  = "allow"
-	gateJudge  = "judge" // AP2：交给模型判断（本期不产生，按需人工处理）
+	gateJudge  = "judge" // AP2：交给模型判断（只在模型判断已开启且就绪时产生，否则按需人工）
 	gateReview = "review"
 	gateDeny   = "deny"
 
@@ -462,11 +462,27 @@ type gateDecision struct {
 	Invocations []gateInvocation
 }
 
+// involvesJudge：结果、“本来会怎样”或某个调用的结果里出现 judge（模型判断未开启时须按 AP1 重判）。
+func (d gateDecision) involvesJudge() bool {
+	if d.Outcome == gateJudge || d.WouldBe != nil && d.WouldBe.Outcome == gateJudge {
+		return true
+	}
+	for _, inv := range d.Invocations {
+		if inv.Outcome == gateJudge {
+			return true
+		}
+	}
+	return false
+}
+
 // gateRules 是一次判定可见的规则层：任务的审批档位、作用于该任务的启用自定义规则（任务 → 资产 → 全局顺序）、停用的内置规则。
 type gateRules struct {
 	approval string
 	rules    []*compiledRule
 	disabled map[string]bool
+	// judge：模型判断已开启且连接就绪（AP2）。为 true 时软内置规则命中、all 档位默认与自定义“交给模型”规则得 judge；
+	// 否则三者都按需人工（review，与 AP1 一致）。越权对比变体、一键重放、command.before 兜底与发送前复核总是 false。
+	judge bool
 }
 
 // gateInput 是一次判定的输入：Tool 为 http/command/write。
@@ -517,7 +533,15 @@ func (g *gateRules) decide(in gateInput) gateDecision {
 	}
 }
 
+// firstHit 取第一条启用的内置命中；模型判断开启时硬规则优先（硬规则仍直接人工，模型不能降级）。
 func (g *gateRules) firstHit(hits []builtinHit) (builtinHit, bool) {
+	if g.judge {
+		for _, hit := range hits {
+			if rule, ok := builtinByID(hit.ID); ok && rule.Class == ruleClassHard && !g.disabled[hit.ID] {
+				return hit, true
+			}
+		}
+	}
 	for _, hit := range hits {
 		if !g.disabled[hit.ID] {
 			return hit, true
@@ -525,6 +549,21 @@ func (g *gateRules) firstHit(hits []builtinHit) (builtinHit, bool) {
 	}
 	return builtinHit{}, false
 }
+
+// softOutcome：软规则/档位默认/自定义“交给模型”的结果——模型判断开启时 judge，否则需人工。
+func (g *gateRules) softOutcome() string {
+	if g.judge {
+		return gateJudge
+	}
+	return gateReview
+}
+
+func builtinIsSoft(id string) bool {
+	rule, ok := builtinByID(id)
+	return ok && rule.Class == ruleClassSoft
+}
+
+const judgeStepSuffix = "（交给模型判断）"
 
 // decideOne：自定义层（命中取最严格，有命中即为准）→ 内置层 → 档位默认。approval=off 跳过后两层。
 func (g *gateRules) decideOne(tool string, matches func(*compiledRule) bool, hits []builtinHit, level func() (string, string)) gateDecision {
@@ -542,15 +581,23 @@ func (g *gateRules) decideOne(tool string, matches func(*compiledRule) bool, hit
 		}
 		if found, ok := g.firstHit(hits); ok {
 			reason := builtinReason(tool, found)
-			return gateDecision{Outcome: gateReview, Source: gateSourceBuiltin, RuleID: found.ID, RuleName: builtinName(found.ID), Reason: reason, Steps: []gateStep{
-				{Layer: "builtin", Result: gateReview, RuleID: found.ID, RuleName: builtinName(found.ID), Text: reason},
+			outcome, text := gateReview, reason
+			if builtinIsSoft(found.ID) && g.judge {
+				outcome, text = gateJudge, reason+judgeStepSuffix
+			}
+			return gateDecision{Outcome: outcome, Source: gateSourceBuiltin, RuleID: found.ID, RuleName: builtinName(found.ID), Reason: reason, Steps: []gateStep{
+				{Layer: "builtin", Result: outcome, RuleID: found.ID, RuleName: builtinName(found.ID), Text: text},
 				{Layer: "level", Result: "skipped", Text: "内置规则已命中"}}}
 		}
 		steps := []gateStep{{Layer: "builtin", Result: "none", Text: "无内置规则命中"}}
 		if g.approval == ApprovalAll {
 			if id, reason := level(); id != "" {
-				return gateDecision{Outcome: gateReview, Source: gateSourceLevel, RuleID: id, RuleName: levelRules[id].Name, Reason: reason,
-					Steps: append(steps, gateStep{Layer: "level", Result: gateReview, RuleID: id, RuleName: levelRules[id].Name, Text: reason})}
+				outcome, text := g.softOutcome(), reason
+				if outcome == gateJudge {
+					text += judgeStepSuffix
+				}
+				return gateDecision{Outcome: outcome, Source: gateSourceLevel, RuleID: id, RuleName: levelRules[id].Name, Reason: reason,
+					Steps: append(steps, gateStep{Layer: "level", Result: outcome, RuleID: id, RuleName: levelRules[id].Name, Text: text})}
 			}
 		}
 		text := "审批档位 " + g.approval + "：不要求审批"
@@ -565,8 +612,13 @@ func (g *gateRules) decideOne(tool string, matches func(*compiledRule) bool, hit
 		return decision
 	}
 	reason := hit.reason()
-	decision := gateDecision{Outcome: hit.model.Action, Source: gateSourceUser, RuleID: hit.model.ID, RuleName: hit.model.Name, Reason: reason,
-		Steps: []gateStep{{Layer: "user", Result: hit.model.Action, RuleID: hit.model.ID, RuleName: hit.model.Name, Text: reason + ruleActionText(hit.model.Action)}}}
+	outcome, actionText := hit.model.Action, ruleActionText(hit.model.Action)
+	if outcome == gateJudge && !g.judge {
+		// 模型判断关闭或未就绪：“交给模型”按需人工（契约 §8.1）。
+		outcome, actionText = gateReview, "交给模型（模型判断未开启，按需人工）"
+	}
+	decision := gateDecision{Outcome: outcome, Source: gateSourceUser, RuleID: hit.model.ID, RuleName: hit.model.Name, Reason: reason,
+		Steps: []gateStep{{Layer: "user", Result: outcome, RuleID: hit.model.ID, RuleName: hit.model.Name, Text: reason + actionText}}}
 	skipped := "自定义规则已决定，不再看内置规则与档位"
 	if hit.model.Action == gateAllow {
 		if would := fallback(); would.Outcome != gateAllow {
@@ -636,7 +688,8 @@ func newGateRules(approval string, rows []approvalRuleModel, disabled []string) 
 	return rules, nil
 }
 
-// gateDecide 读规则层并判定；读失败按需人工（原因写明，不静默放行）。
+// gateDecide 读规则层并判定（不产生 judge：越权对比变体、一键重放、command.before 兜底与发送前复核用，judge 按需人工）；
+// 读失败按需人工（原因写明，不静默放行）。
 func (s *taskStore) gateDecide(ctx context.Context, taskID, approval string, in gateInput) gateDecision {
 	rules, err := s.loadGateRules(ctx, taskID, approval)
 	if err != nil {
@@ -644,6 +697,24 @@ func (s *taskStore) gateDecide(ctx context.Context, taskID, approval string, in 
 		return gateLoadFailed()
 	}
 	return rules.decide(in)
+}
+
+// gateDecideJudge 同 gateDecide，但允许产生 judge（只有 tool.before 的 admitTool 用）：先按“模型判断开启”判，
+// 结果为 judge 时才核对 active（模型判断已开启且连接就绪，读配置），未开启则按 AP1 重判（judge → 需人工）。
+// 这样未命中软规则/档位/judge 规则的调用不额外读配置。
+func (s *taskStore) gateDecideJudge(ctx context.Context, taskID, approval string, in gateInput, active func() bool) gateDecision {
+	rules, err := s.loadGateRules(ctx, taskID, approval)
+	if err != nil {
+		log.Printf("webapi 审批规则：读取任务 %q 的规则失败，按需人工处理：%v", taskID, err)
+		return gateLoadFailed()
+	}
+	rules.judge = true
+	decision := rules.decide(in)
+	if decision.involvesJudge() && !active() {
+		rules.judge = false
+		decision = rules.decide(in)
+	}
+	return decision
 }
 
 // taskUnattended：计划任务（webapi_schedule_runs.task_id 指向）＝无人值守；验证/复测/子 Agent 会话按会话映射到任务即同样适用。
@@ -785,11 +856,9 @@ func (c *Capability) validateRule(ctx context.Context, in ruleInput) (approvalRu
 		return bad("tool 只能是 http、command 或 write")
 	}
 	switch model.Action {
-	case gateAllow, gateReview, gateDeny:
-	case gateJudge:
-		return bad("action=judge（交给模型判断）尚未开放")
+	case gateAllow, gateReview, gateDeny, gateJudge:
 	default:
-		return bad("action 只能是 allow、review 或 deny")
+		return bad("action 只能是 allow、review、deny 或 judge")
 	}
 	if model.Source == "" {
 		model.Source = ruleSourceManual

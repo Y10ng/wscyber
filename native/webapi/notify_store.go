@@ -92,7 +92,10 @@ func (s *taskStore) hasAnySecretCipher(ctx context.Context) (bool, error) {
 		if err != nil || found {
 			return found, err
 		}
-		return db.NewSelect().Model((*proxyModel)(nil)).Where("secret_cipher <> ''").Exists(ctx)
+		if found, err := db.NewSelect().Model((*proxyModel)(nil)).Where("secret_cipher <> ''").Exists(ctx); err != nil || found {
+			return found, err
+		}
+		return db.NewSelect().Model((*judgeSettingsModel)(nil)).Where("api_key_cipher <> ''").Exists(ctx)
 	})
 }
 

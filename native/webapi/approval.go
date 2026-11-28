@@ -86,6 +86,16 @@ func (r *approvalRuntime) isApproved(inv operation.Invocation) bool {
 	return ok
 }
 
+// markApproved 把本调用记为已获批（审批判断模型放行，AP2）；与人工批准一样在 Completed 时清除。
+func (r *approvalRuntime) markApproved(inv operation.Invocation) {
+	if r == nil || inv.SessionID == "" || inv.CallID == "" {
+		return
+	}
+	r.mu.Lock()
+	r.approved[callKey(inv)] = struct{}{}
+	r.mu.Unlock()
+}
+
 func (r *approvalRuntime) forget(inv operation.Invocation) {
 	r.mu.Lock()
 	delete(r.approved, callKey(inv))
@@ -382,13 +392,45 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 	if task != nil {
 		taskID = task.ID
 	}
-	decision := c.store.gateDecide(ctx, taskID, policy.Approval, input)
+	decision := c.store.gateDecideJudge(ctx, taskID, policy.Approval, input, func() bool { return c.judgeActive(ctx) })
 	var sub *taskSubsessionModel
 	parent := ""
 	if task != nil {
 		if sub, _ = c.store.subsessionFor(ctx, inv.SessionID); sub != nil {
 			parent = sub.ParentSessionID
 		}
+	}
+	// 模型判断（AP2）：规则层结果为 judge 时调用判断模型，结论映射为 放行 / 拒绝 / 转人工。
+	var judged *judgeResult
+	if decision.Outcome == gateJudge {
+		unattended, err := c.store.taskUnattended(ctx, taskID)
+		if err != nil {
+			log.Printf("webapi 审批判断：核对任务 %s 是否无人值守失败，按有人值守判断：%v", taskID, err)
+		}
+		result := c.judgeCall(ctx, c.judgeInputFor(ctx, task, policy, inv.SessionID, name, arguments, decision, unattended))
+		judged = &result
+		modelDecision := decision
+		modelDecision.Reason = decision.Reason + "；" + result.text()
+		switch result.Decision {
+		case gateAllow:
+			record := c.newGateRecord(ctx, inv, task, parent, name, arguments, modelDecision, gateAllow, gateDecidedModel)
+			record.ModelJSON = result.modelJSON()
+			c.recordGate(ctx, record)
+			// 模型放行等同本调用获批：发送前复核与 command.before 兜底不再要求人工（Completed 时清除）。
+			c.approvals.markApproved(inv)
+			return toolhooks.Admission{}, nil
+		case gateDeny:
+			record := c.newGateRecord(ctx, inv, task, parent, name, arguments, modelDecision, gateDeny, gateDecidedModel)
+			record.ModelJSON = result.modelJSON()
+			c.recordGate(ctx, record)
+			text := "审批判断模型拒绝，未执行。" + result.text() + "（触发：" + decision.Reason + "）"
+			if pendingHTTP != nil {
+				text = c.recordUnsentHTTP(ctx, inv, pendingHTTP, "denied", "审批判断模型拒绝："+result.Reason+"（触发："+decision.Reason+"）")
+				return toolhooks.Admission{Deny: fmt.Errorf("%w: 审批判断模型拒绝，未执行。%s", operation.ErrDenied, text)}, nil
+			}
+			return toolhooks.Admission{Deny: fmt.Errorf("%w: %s", operation.ErrDenied, text)}, nil
+		}
+		decision = modelDecision // 转人工：审批原因带“模型：<理由>”
 	}
 	switch decision.Outcome {
 	case gateAllow:
@@ -404,7 +446,7 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 		}
 		return toolhooks.Admission{Deny: fmt.Errorf("%w: 按审批规则拒绝，未执行。%s", operation.ErrDenied, decision.Reason)}, nil
 	}
-	// 需人工（AP2 前 judge 同人工）。
+	// 需人工（含模型转人工、模型不可用按 on_error=review）。
 	reason := decision.Reason
 	if task != nil {
 		reason += fmt.Sprintf("（任务 %s 测试策略 approval=%s）", task.ID, policy.Approval)
@@ -420,7 +462,14 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 	if unattended {
 		rejected := decision
 		rejected.Reason = reason
-		c.recordAutoReject(ctx, c.newGateRecord(ctx, inv, task, parent, name, arguments, rejected, gateDeny, gateDecidedUnattended))
+		if judged != nil {
+			rejected.Outcome = gateReview // 模型转人工 → 无人值守自动拒绝（would_be=review）
+		}
+		record := c.newGateRecord(ctx, inv, task, parent, name, arguments, rejected, gateDeny, gateDecidedUnattended)
+		if judged != nil {
+			record.ModelJSON = judged.modelJSON()
+		}
+		c.recordAutoReject(ctx, record)
 		text := unattendedDenyText + "原因：" + reason
 		if pendingHTTP != nil {
 			text = c.recordUnsentHTTP(ctx, inv, pendingHTTP, requestReviewDenied, "无人值守自动拒绝（需人工审批）："+reason) + "\n" + unattendedDenyText
@@ -432,6 +481,9 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 	draft.gate = &gateDecisionModel{ID: newGateDecisionID(), TaskID: draft.record.TaskID, SessionID: inv.SessionID, ParentSessionID: parent, TurnID: inv.TurnID, CallID: inv.CallID,
 		Tool: name, Summary: draft.record.Summary, Outcome: gateReview, DecidedBy: gateDecidedBy(decision.Source), RuleID: decision.RuleID, RuleName: decision.RuleName,
 		Reason: draft.record.Reason, ApprovalID: draft.record.ID, CreatedAt: notifyTime(time.Now())}
+	if judged != nil {
+		draft.gate.DecidedBy, draft.gate.ModelJSON = gateDecidedModel, judged.modelJSON()
+	}
 	state, note := c.approvals.review(ctx, lifetime, stream, event.Call, event.Operation, reason, func(attempt context.Context, review *guardrail.Review) error {
 		return c.persistApproval(attempt, draft, review)
 	})

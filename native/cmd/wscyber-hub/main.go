@@ -326,6 +326,7 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	}
 	if opts.modelConfig {
 		store := newModelConfigStore(stateDir)
+		webapiCapability.SetResearchModelReader(researchModelReader(store))
 		config.Management.ConfigStore = store
 		config.Management.ConfigAPI.Sections = store.native.Codec.Sections
 		config.Management.RuntimeLLM = store.native.RuntimeLLM

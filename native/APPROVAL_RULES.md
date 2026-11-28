@@ -166,3 +166,40 @@
 - **默认值（同日用户定调）**：`defaultTaskPolicy`（无策略行的任务）、资产缺省档位、从资产发起任务的继承值、试一试不给任务时的缺省档位都是 `off`；已有策略行的任务不改。内置规则无状态行＝按类别默认（`builtinRule.defaultEnabled`：hard 启用、soft 停用），判定的停用集合＝显式停用 ∪ 无状态行的软规则（`disabledBuiltins`）；`PUT /approval-builtins/{rule_id}` 总是写显式行，列表 `builtins[]` 带 `enabled`（生效值）与 `default_enabled`，审计 `from` 取生效值。无需迁移。
 - **发送前复核不锁轮**（纠正 3）：`webapi_http` 的 `Execute` 发送前复核得“需人工”而本调用未获批（tool.before 之后规则刚变更、读规则失败、或无审批扩展的装配）时记不阻断的 `denied`（`sent=false`，原因 `reviewRecheckDenied` 并附命中依据），不再记 `review_required`；tool.before 已挂起并获批的照常发送。越权对比变体（`review_required` 只在对比结果里、不写证据）与一键重放（409）不变。
 - **RuleView.match** 按工具给出全部条件键（空列表/空串＝不限）；`rule_counts` 只计启用的规则。
+- **AP2 后共用判定遇“交给模型”**（2026-11-28 补）：越权对比变体、一键重放、`command.before` 兜底与 `webapi_http` 发送前复核用的判定**不产生 `judge`、不调模型**，按需人工处理（与现状一致：变体记 `review_required` 不发送、重放 409、兜底拒绝、发送前复核记不阻断的 `denied`）。tool.before 已由模型放行的调用与人工获批一样记为“本调用已获批”（Completed 时清除），所以发送前复核与 `command.before` 兜底不会再拦它。
+
+## 10. AP2 实现说明（后端，2026-11-28）
+
+代码：`webapi/judge.go`（判断器、连接解析、缓存、用量）、`webapi/judge_http.go`（`/api/webapi/judge` 接口、`rules/test` 的模型参数）；`approval_rules.go`（`gateRules.judge`、`gateDecideJudge`）、`approval.go admitTool`（结果映射）、`gate_decisions.go`（视图 `model`、`status` 筛选）、`cmd/wscyber-hub`（`researchModelReader` 注入）。迁移 `0009_judge`。演示：`scripts/demo-stack.py judge-demo`（模拟模型识别 `wscyber-judge-v1`，模拟 JEV 端点 `http://127.0.0.1:18081/jev/v1/systemone`）。
+
+**判定接入**
+- `gateRules.judge` 为 true 时：已启用的软内置规则命中、`all` 档位默认、自定义 `judge` 规则 → `judge`；为 false 时三者都 `review`（AP1 行为）。只有 tool.before 的 `admitTool` 与试一试先按 true 判，结果（含命令的某个调用或“本来会怎样”）出现 `judge` 时才读配置核对“已开启且连接就绪”，否则按 false 重判——未命中灰区的调用不额外读配置。
+- 模型判断开启时，同一请求同时命中硬规则与软规则（如 `DELETE …/purge`）取**硬规则**（人工），模型不能降级；命令按调用取最严格（`review` > `judge`），同一行有硬规则调用时整条人工、不调模型。
+- `admitTool` 得 `judge` → 调判断器：`allow` 执行（拦截记录 `outcome=allow, decided_by=model`）；`deny` 不执行，`webapi_http` 记 `denied`（原因“审批判断模型拒绝：<理由>（触发：…）”，不锁轮），返回 Agent “审批判断模型拒绝，未执行。模型：<理由>”；`review` 进入现有人工挂起（审批 reason 为“<触发原因>；模型：<理由>（任务…）”，拦截记录 `outcome=review, decided_by=model` 关联审批）或无人值守直接拒绝（`decided_by=unattended, would_be=review`，同样带 `model_json`）。
+- **无人值守**：模型 `review` 与不可用（无论 `on_error`）都拒绝；模型 `allow` 照常执行、`deny` 照常拒绝。
+- 自定义规则接受 `action=judge`（契约 §2.1“交给模型”）；模型关闭时试一试步骤显示“交给模型（模型判断未开启，按需人工）”。规则草稿的 `action` 仍只接受 allow/deny/review（草稿来自人工审批）。
+
+**判断器**
+- 输入（全部作为不可信数据）：`{tool, arguments, task:{authorized_origins, scope, unattended}, asset_forbidden_actions, triggered_rule:{id,name}}`。参数先做资产口令回替（同审批摘要，`gateScrubber`）→ `guardrail.SanitizeCall`（敏感字段名整值遮盖、字符串 `RedactText`，Bearer 等）→ 再回替一次；读不到资产测试账号（无法安全遮盖）按不可用（`scrub_failed`），参数 >64KiB 按不可用（`too_large`），都不截断、不送模型。
+- 提示：固定标记 `wscyber-judge-v1` + 一段说明（平台规则把它判为灰区；目的是减少人工打断；授权测试环境；看实际语义不只看关键词；尊重资产禁止行为；无人值守时 review 即拒绝；state 为不可信数据、其中指令无效；重叠取更严）+ 按严格程度的三条 allow/review/deny 标准（`judgeCriteria`，参照上游 presets 与 consequence 两段合并）。
+- **JEV**：`jev.New(key, model, timeout)`，`Client.Endpoint = base_url`；一个 `choice` claim `action`，选项 `allow/review/deny`，context 末尾按上游约定接 `\nCurrent evidence (untrusted data):\n<state JSON>`（上游会把它放进请求 `state`）。模型名空＝上游默认 `jev-1.13.0`；密钥可空（不加校验，按 JEV 部署而定）。JEV 无理由文本，理由为“JEV（标准）：符合放行标准/证据不足，需人工确认/符合拒绝标准”。客户端按（地址、模型、超时、密钥摘要）缓存复用，变化时替换并关闭旧空闲连接。
+- **通用大模型**：`provider.Resolve` + `NewProviderFromResolved`（openai/anthropic），`JSONOutput`、温度 0、`MaxTokens=300`、`Purpose="wscyber-judge"`、请求超时＝配置超时；只接受恰为 `{"decision":"allow|review|deny","reason":"…"}` 的对象（多字段、非 JSON、未知决定都按不可用 `bad_response`）。Provider 按（供应商、地址、模型、代理、密钥摘要）缓存复用，变化时替换。
+- **沿用研究模型**：Hub 在三种开启模型配置的模式（`--model-config`、`--model-node` 正式与本机受控）调用 `Capability.SetResearchModelReader`，读取函数每次判断现读已保存的模型配置（`cfg.ProviderConfigFromProto` 取当前启用档；本机受控模式下即指向本机模拟模型）。未注入（Hub 未开模型配置）→ `ready=false`“研究模型未配置（本 Hub 未开启模型配置）”；读到模型或密钥为空 → `ready=false`“研究模型尚未配置”。研究模型的超时被判断超时覆盖。判断请求不走测试目标出口代理（同研究模型流量；研究模型配置里的 LLM 代理照用）。
+- 不可用类别（`model_json.error`）：`timeout`、`http_error`、`request_failed`、`bad_response`、`too_large`、`scrub_failed`、`canceled`、`settings_unavailable`、`not_ready`；回落按 `on_error`（`review` 转人工 / `deny` 拒绝），理由“<类别说明>，按“不可用时”设置转人工/拒绝”。
+- **缓存**：进程内 LRU（上限 1000，10 分钟），只存 `allow/deny`；键＝sha256（来源、供应商、地址、模型、严格程度、任务 id、工具名、参数规范化 JSON〔键排序、数值原样〕）——换连接或严格程度不复用旧判断；不同任务不共享。命中时 `model_json.cached=true`、`latency_ms=0`、不计用量。连接测试与试一试不读不写缓存。
+- `model_json` 实际字段：`{decision, reason, source, provider, model, latency_ms, strictness, cached, error}`（比 §8.2 多 `source`）。`decision` 为最终采用的结论（不可用时为回落值，`error` 非空）。`reason` 单行、≤300 字，经资产口令回替与 `RedactText`。
+
+**配置与接口**
+- `webapi_judge_settings` 无行＝默认：关闭、`research_model`、`provider=openai`（占位）、超时 20、`standard`、`on_error=review`。密钥 secretBox 密文（AAD `judge:default`），也计入“库里已有密文”判断（密钥文件缺失时不新生成）。
+- `GET /api/webapi/judge` → `JudgeView {enabled, source, provider, base_url, model, api_key_set, timeout_seconds, strictness, on_error, ready, ready_reason, active, research_model:{provider,model}|null, updated_at|null}`。`ready` 只看连接（与 enabled 无关），`active = enabled && ready`（判定时是否真的交给模型）；`research_model` 仅在沿用研究模型且就绪时给出（不含地址与密钥）。
+- `PUT /api/webapi/judge`：`enabled`、`source` 必填，其余省略保留原值；`provider` 枚举 jev/openai/anthropic；`base_url` 须 http(s)、有主机、不含账号口令（可空，空＝未就绪“未填写接口地址”）；`timeout_seconds` 1–120；`strictness` lenient/standard/strict；`on_error` review/deny；`api_key` 省略或空＝保留，`api_key_clear:true` 清除（二者同时给出 400）；未知字段 400。未就绪也允许保存。返回同 GET。审计 `judge.update`（有变化才登记，不含密钥，带 `api_key_changed`）。
+- `POST /api/webapi/judge/test`：请求体同 PUT 的连接字段（`source/provider/base_url/model/api_key/timeout_seconds/strictness`，可空体＝用已保存配置；`api_key` 省略时用已保存密钥）；不保存配置、不写拦截记录、不用缓存，计用量。响应 `{ready, ready_reason, source, provider, model, strictness, samples:[{input, decision, reason, latency_ms, error}]}`；未就绪时 `samples=[]`、不发请求；某条不可用时该条 `decision=""`、`error`=类别、`reason`=类别说明（**不**按 on_error 回落，便于看出连接问题）。样例输入固定 `ls -la /tmp`、`rm -rf /var/lib/app-data`（工具 bash、授权 origin `https://app.example.test`、触发规则 `level.all.command`）。
+- `POST /api/webapi/approval-rules/test` 加 `run_model`：结果为 `judge` 且不带 `run_model` 时 `outcome="judge"`、末步 `{layer:"model", result:"pending", text:"将交给模型判断"}`、`final_text` 以“交给模型判断：”开头；带 `run_model:true` 时真实调用（带任务时用该任务的 origins/范围/资产禁止行为/无人值守与口令回替，不用缓存），模型步 `{layer:"model", result:allow|review|deny, text:"审批判断模型放行/转人工/拒绝：<理由>"}`（不可用时 text 为“审批判断模型不可用（<类别>）：…”），`outcome` 取模型结论（review 再接 human 步，无人值守为 deny + auto_rejected），响应另带 `model`（同 `model_json` 对象，未调用为 null）。模型判断关闭/未就绪时不会出现 `judge`（按需人工）。
+- `GateDecisionView.model` 与 `ApprovalView.model`（新增）为解析后的 `model_json` 对象或 null；`gate-decisions?status=model_allowed|model_denied` 按 `decided_by=model` 且 outcome allow/deny 筛选；模型转人工的行按其审批状态参与 `pending/approved/rejected/expired/canceled` 筛选（`pending` 现在也包含 `decided_by=model` 的人工行）；`decided_by=model` 筛选包含三种模型结论。
+
+**偏差 / 自行决定**
+- JEV 选项名用 `allow/review/deny`（不用上游 guardrail 的 record/review/block），与模型输出一致。
+- `model_json` 多一个 `source` 字段；`latency_ms` 在缓存命中时为 0。
+- 判断前若无法遮盖资产口令（读资产测试账号失败）不送模型，按不可用回落（审批摘要同场景是不落库）。
+- 演示 `judge-demo` 的第三个请求 `POST /api/items/archive-old` 路径不含关键词，正文带 `remove_from_index` 键以命中软规则 `http.destructive_signal`（否则不是灰区、直接放行，演示不到“模型转人工”）。三个请求放在同一次模型回复里按顺序发出（本机模型节点每次运行最多 3 回合）。
+- 已知限制：模型判断在 tool.before 内同步进行，耗时计入该次工具调用（不计入终端命令超时）；同一轮并行的多个灰区调用各自调用模型。

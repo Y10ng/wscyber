@@ -298,7 +298,7 @@ func TestApprovalRulesAPI(t *testing.T) {
 	bad := []string{
 		`{"scope":"global","tool":"command","action":"deny","match":{"programs":["rm"]}}`,
 		`{"name":"x","scope":"global","tool":"ftp","action":"deny","match":{"programs":["rm"]}}`,
-		`{"name":"x","scope":"global","tool":"command","action":"judge","match":{"programs":["rm"]}}`,
+		`{"name":"x","scope":"global","tool":"command","action":"maybe","match":{"programs":["rm"]}}`,
 		`{"name":"x","scope":"global","tool":"command","action":"deny","match":{}}`,
 		`{"name":"x","scope":"global","tool":"command","action":"deny","match":{"host":"a.example.test"}}`,
 		`{"name":"x","scope":"global","tool":"command","action":"deny","match":{"regex":"("}}`,
