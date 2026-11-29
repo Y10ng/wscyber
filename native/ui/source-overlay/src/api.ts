@@ -2,6 +2,8 @@ import type { SCONode } from '@cyber/cstx-easm';
 import { Code, ConnectError } from '@connectrpc/connect'
 import { requireAuth, requireConnection, aopClient } from './runtime/api-bridge'
 import { AuthError } from './runtime/auth'
+import { useObservable } from './runtime/react'
+import i18n from './i18n'
 import { create, type MessageInitShape } from '@bufbuild/protobuf'
 import { anyPack } from '@bufbuild/protobuf/wkt'
 import {
@@ -82,12 +84,25 @@ export class APIError extends Error {
   }
 }
 
+export type { AuthSession, AuthTenantOption, AuthTenantRef, AuthUser } from './runtime/auth'
 export async function getAuthSession(): Promise<boolean> { return requireAuth().check() }
-export async function login(token: string): Promise<void> {
-  try { await requireAuth().login(token) }
+export async function login(username: string, password: string): Promise<void> {
+  try { await requireAuth().login(username, password) }
   catch (error) { if (error instanceof AuthError) throw new APIError(error.message, error.status); throw error }
 }
 export async function logout(): Promise<void> { await requireAuth().logout() }
+/** 当前登录会话（角色/租户/可切换租户）；未登录为 null。侧栏与页面据此渲染。 */
+export function useAuthSession(): import('./runtime/auth').AuthSession | null {
+  return useObservable(requireAuth()).session
+}
+export async function changePassword(currentPassword: string, newPassword: string): Promise<void> {
+  try { await requireAuth().changePassword(currentPassword, newPassword) }
+  catch (error) { if (error instanceof AuthError) throw new APIError(error.message, error.status); throw error }
+}
+export async function switchTenant(tenantId: string): Promise<void> {
+  try { await requireAuth().switchTenant(tenantId) }
+  catch (error) { if (error instanceof AuthError) throw new APIError(error.message, error.status); throw error }
+}
 
 export async function getAgentConnectToken(): Promise<string> {
   const body = await apiJSON<{ token?: string }>(
@@ -541,14 +556,47 @@ async function apiJSON<T>(path: string, fallbackMessage: string, init?: RequestI
 }
 
 async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit): Promise<Response> {
-  return requireConnection().fetch(input, init)
+  const auth = requireAuth()
+  const session = auth.getSnapshot().session
+  const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
+  let request = init
+  // P6b 多标签保护：写请求带上本页看到的租户（全部租户视图为 "*"），
+  // 后端不符会回 409 tenant_changed（TENANCY §6.5）。
+  if (session && method !== 'GET' && method !== 'HEAD') {
+    const headers = new Headers(init?.headers)
+    headers.set('X-WSCyber-Expect-Tenant', session.tenant?.id ?? '*')
+    request = { ...init, headers }
+  }
+  const response = await requireConnection().fetch(input, request)
+  if (response.status === 409) {
+    try {
+      const body = await response.clone().json() as { error?: unknown }
+      if (body?.error === 'tenant_changed') handleTenantChanged()
+    } catch { /* 非 JSON 的 409 交给常规错误处理 */ }
+  }
+  return response
 }
 
+// tenant_changed：当前页面的租户视图已过期（其它标签页切换过租户）。
+// 每个页面只提示一次（App 顶层的确认提示），避免多个并发写请求叠加。
+let tenantChangedHandled = false
+const tenantChangedListeners = new Set<() => void>()
+export function subscribeTenantChanged(listener: () => void): () => void {
+  tenantChangedListeners.add(listener)
+  return () => { tenantChangedListeners.delete(listener) }
+}
+function handleTenantChanged() {
+  if (tenantChangedHandled) return
+  tenantChangedHandled = true
+  for (const listener of [...tenantChangedListeners]) listener()
+}
 
 async function errorMessage(res: Response, fallback: string) {
   try {
     const body = await res.json();
-    return body?.error || fallback;
+    // 全部租户视图下新建/租户设置后端只回错误码：换成可直接展示的提示。
+    if (body?.error === 'tenant_required') return i18n.t('app:tenantRequired')
+    return body?.message || body?.error || fallback;
   } catch {
     return fallback;
   }

@@ -43,7 +43,7 @@ import MentionPicker from './components/MentionPicker'
 import { useObservations } from '@/viewer'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@cyber/ui'
 import { ThemeProvider } from '@cyber/theme'
-import { activateLLMProfile, APIError, getConfigStatus, getIOAOverview, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals } from './api'
+import { activateLLMProfile, APIError, getConfigStatus, getIOAOverview, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals, subscribeTenantChanged, useAuthSession } from './api'
 import type { IOAMessage, IOANode, LLMProviderView, ServerStatus, WebApiApproval, WebApiReportDetail, WebApiRetestDetail, WebApiTask, WebApiVerificationDetail } from './api'
 import type { SCONode } from '@cyber/cstx-easm'
 import type { MentionPopupApi } from './viewer'
@@ -114,6 +114,12 @@ function getInitialSidebarCollapsed(): boolean {
 export default function App({ services }: { services: HubServices }) {
   const { t } = useTranslation('app')
   const { t: tc } = useTranslation('chat')
+  const authSession = useAuthSession()
+  // 全部租户视图＝管理员且未选租户；主区域顶部细横条只读提示（TENANCY §8）。
+  const allTenantsView = authSession?.user.role === 'admin' && authSession.tenant === null
+  // 写请求的期望租户与本页不符（其它标签页切换过租户）：一次性确认提示后刷新。
+  const [tenantChanged, setTenantChanged] = useState(false)
+  useEffect(() => subscribeTenantChanged(() => setTenantChanged(true)), [])
   const chat = useChatSession()
   const observations = useObservations(chat.aopEvents)
   const guardrailSessions = useMemo(() => {
@@ -960,6 +966,21 @@ export default function App({ services }: { services: HubServices }) {
         <main className={chat.activeSessionID
           ? 'workspace-surface flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'
           : 'flex min-h-0 min-w-0 flex-1 flex-col overflow-hidden'}>
+          {allTenantsView && (
+            <div className="flex h-8 shrink-0 items-center gap-2 border-b border-border bg-muted/60 px-3 text-[12px] leading-4 text-muted-foreground">
+              <span className="min-w-0 flex-1 truncate">{tc('shell.tenantViewBanner')}</span>
+              <button
+                type="button"
+                onClick={() => {
+                  setSidebarOpen(true)
+                  window.setTimeout(() => window.dispatchEvent(new Event('wscyber:focus-tenant')), 0)
+                }}
+                className="shrink-0 font-medium text-[var(--brand-primary)] transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {tc('shell.tenantViewChoose')}
+              </button>
+            </div>
+          )}
           {chat.activeSessionID ? (
             webapiEnabled && sessionResolving ? (
               <div className="flex flex-1 items-center justify-center">
@@ -1515,6 +1536,18 @@ export default function App({ services }: { services: HubServices }) {
 
       {webapiEnabled && (
         <WebApiUsageDialog open={usageDialogOpen} onClose={() => setUsageDialogOpen(false)} onOpenTask={handleOpenUsageTask} />
+      )}
+
+      {tenantChanged && (
+        <div className="fixed inset-0 z-[100] flex items-center justify-center bg-black/50 p-4" role="alertdialog" aria-modal="true" aria-labelledby="tenant-changed-title">
+          <div className="w-full max-w-[380px] rounded-lg border border-border bg-card p-5 shadow-elevated">
+            <h2 id="tenant-changed-title" className="text-[16px] font-semibold text-foreground">{t('tenantChangedTitle')}</h2>
+            <p className="mt-1.5 text-[13px] leading-6 text-muted-foreground">{t('tenantChangedReload')}</p>
+            <div className="mt-4 flex justify-end">
+              <Button type="button" onClick={() => window.location.reload()}>{t('tenantChangedReloadAction')}</Button>
+            </div>
+          </div>
+        </div>
       )}
 
       <WorkbenchSlots services={services} name="shell.panels" />

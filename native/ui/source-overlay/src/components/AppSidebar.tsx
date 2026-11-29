@@ -1,20 +1,25 @@
-import { useCallback, useEffect, useState } from 'react'
+import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
-  Boxes, Cpu, FileText, Gauge, LayoutDashboard, ListChecks, LogOut, MessagesSquare, Network,
+  Boxes, Building2, ChevronsUpDown, Cpu, FileText, Gauge, KeyRound, LayoutDashboard, ListChecks, LogOut, MessagesSquare, Network,
   PanelLeftClose, PanelLeftOpen, ScrollText, Server, ShieldAlert, ShieldCheck, Webhook,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
-  Button, Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Button, Dialog, DialogContent, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
+  DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
+  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
   ThemeToggle, Tooltip, TooltipContent, TooltipTrigger,
 } from '@cyber/ui'
 import { cn, useTheme } from '@cyber/theme'
+import { showToast, useToastMessage } from '../lib/toast'
 // 品牌区按设计稿使用蓝底盾牌图标；BrandLogo 组件保留给原生会话页，品牌位置不再出现 “Cyber” 字样。
 import LanguageToggle from './LanguageToggle'
 import QuickConnect from './QuickConnect'
+import ChangePasswordForm from './ChangePasswordForm'
 import { PendingApprovalsButton, type PendingItem } from './WebApiPendingApprovals'
-import { listWebApiAssets, listWebApiGlobalVulns, listWebApiTaskList, logout, type AgentView, type LLMProviderView } from '../api'
+import { listWebApiAssets, listWebApiGlobalVulns, listWebApiTaskList, logout, switchTenant, useAuthSession, type AgentView, type LLMProviderView } from '../api'
+import type { AuthSession } from '../runtime/auth'
 import { WorkbenchSlots } from '../runtime/react'
 import type { HubServices } from '../runtime/services'
 import type { AppPage } from '../App'
@@ -103,12 +108,14 @@ export default function AppSidebar({
   onNavigate, onToggleCollapsed, onCloseDrawer, onOpenUsage,
 }: AppSidebarProps) {
   const { t } = useTranslation('chat')
-  const { t: ta } = useTranslation('app')
   const { t: ts } = useTranslation('sidebar')
   const { isDark, toggle } = useTheme()
+  const authSession = useAuthSession()
+  const isAdmin = authSession?.user.role === 'admin'
   const [taskCount, setTaskCount] = useState<number | null>(null)
   const [assetCount, setAssetCount] = useState<number | null>(null)
   const [vulnCounts, setVulnCounts] = useState<{ total: number; new: number } | null>(null)
+  const toast = useToastMessage()
   // 移动端是抽屉（不受折叠状态影响），桌面是固定栏（折叠为 56px 图标栏）。
   const mobile = useIsMobile()
   const rail = !mobile && collapsed
@@ -155,7 +162,9 @@ export default function AppSidebar({
   }
   // 漏洞计数在有新发现时用红色圆形徽章（NavGroup 内渲染）。
   // 集成（企业微信推送）与审计依赖 webapi capability；未启用时不显示入口。
-  const configNav = webapiEnabled ? CONFIG_NAV : CONFIG_NAV.filter(item => item.key !== 'proxies' && item.key !== 'integrations' && item.key !== 'audit')
+  // P6b：普通用户不显示“节点”与“模型”（模型待 P6d 改为“我的模型”后放开）；管理员不变。
+  const configNav = (webapiEnabled ? CONFIG_NAV : CONFIG_NAV.filter(item => item.key !== 'proxies' && item.key !== 'integrations' && item.key !== 'audit'))
+    .filter(item => isAdmin || (item.key !== 'nodes' && item.key !== 'models'))
   // 漏洞 / 报告 / 对话依赖 webapi capability；未启用时不显示入口。
   const operationsNav = webapiEnabled
     ? OPERATIONS_NAV
@@ -209,6 +218,11 @@ export default function AppSidebar({
           </Tooltip>
         </div>
 
+        {/* 租户区（品牌下方、模型选择器上方）：管理员下拉切换，普通用户只读展示。 */}
+        <div className={cn('shrink-0', rail ? 'flex justify-center px-2 pt-2' : 'px-2 pt-2')}>
+          <TenantSwitcher session={authSession} rail={rail} />
+        </div>
+
         {/* 模型配置切换（整行，带状态圆点） */}
         {!rail && (
           <div className="shrink-0 px-2 pt-3">
@@ -229,11 +243,12 @@ export default function AppSidebar({
             activePage={activePage ?? page} countOf={countOf} vulnNew={vulnCounts?.new ?? 0} onNavigate={onNavigate} />
         </nav>
 
-        {/* 底部：原生工具图标行（弱化）→ 待审批整行警示卡 → 主题 · 中/EN · 退出 */}
+        {/* 底部：原生工具图标行（弱化）→ 待审批整行警示卡 → 账户区 → 主题 · 中/EN */}
         <div className="mt-auto shrink-0 border-t border-border pt-2">
           <div className={cn('flex gap-0.5 px-2 pb-1 opacity-70', rail ? 'flex-col items-center [&_button]:!w-9 [&_button]:!px-0 [&_button>span]:hidden' : 'flex-row flex-wrap items-center')}>
             <WorkbenchSlots services={services} name="shell.header.actions" />
-            <QuickConnect serverURL={serverURL} version={version} profiles={connectionProfiles} />
+            {/* P6b：QuickConnect 会取 agent-token（system 能力），仅管理员可见。 */}
+            {isAdmin && <QuickConnect serverURL={serverURL} version={version} profiles={connectionProfiles} />}
           </div>
           <div className={cn('px-2 pb-2', rail && 'flex flex-col items-center')}>
             <div className={cn(rail && '[&_button]:w-9 [&_button]:justify-center [&_button]:px-0 [&_button>span]:hidden')}>
@@ -241,6 +256,9 @@ export default function AppSidebar({
                 openRequested={approvalsRequested} onOpenRequestedConsumed={onApprovalsRequestedConsumed}
                 onOpenPage={() => onNavigate('approvals')} />
             </div>
+          </div>
+          <div className={cn('px-2 pb-1', rail && 'flex justify-center')}>
+            <AccountMenu session={authSession} rail={rail} onPasswordChanged={() => showToast(t('shell.accountPasswordChanged'))} />
           </div>
           <div className={cn(
             'flex items-center justify-between gap-0.5 px-2 py-1 pb-[max(0.5rem,env(safe-area-inset-bottom))]',
@@ -261,17 +279,14 @@ export default function AppSidebar({
                   <TooltipContent>{t('shell.usage')}</TooltipContent>
                 </Tooltip>
               )}
-              <Tooltip>
-                <TooltipTrigger asChild>
-                  <Button type="button" variant="ghost" size="icon-xs" aria-label={ta('logout')} onClick={() => { void logout() }} className="text-muted-foreground hover:text-foreground">
-                    <LogOut className="h-3.5 w-3.5" />
-                  </Button>
-                </TooltipTrigger>
-                <TooltipContent>{ta('logout')}</TooltipContent>
-              </Tooltip>
             </div>
           </div>
         </div>
+        {toast && (
+          <div role="status" className="fixed bottom-4 right-4 z-[60] rounded-md border border-border bg-card px-3 py-2 text-[13px] text-foreground shadow-elevated">
+            {toast}
+          </div>
+        )}
       </aside>
     </>
   )
@@ -382,5 +397,166 @@ export function LLMProfileSwitcher({
         ))}
       </SelectContent>
     </Select>
+  )
+}
+/**
+ * 租户区（TENANCY §8）：管理员可切“全部租户”或任一租户（归档灰显）；
+ * 普通用户只读展示自己的租户。折叠态只显示图标，tooltip 为租户名。
+ */
+function TenantSwitcher({ session, rail }: { session: AuthSession | null; rail: boolean }) {
+  const { t } = useTranslation('chat')
+  const [error, setError] = useState('')
+  const triggerRef = useRef<HTMLButtonElement>(null)
+  // 全部租户视图横条里的“选择租户”：聚焦本下拉（App 用窗口事件解耦侧栏）。
+  useEffect(() => {
+    const focus = () => triggerRef.current?.focus()
+    window.addEventListener('wscyber:focus-tenant', focus)
+    return () => window.removeEventListener('wscyber:focus-tenant', focus)
+  }, [])
+
+  if (!session) return null
+  const tenants = session.tenants ?? []
+  if (session.user.role !== 'admin') {
+    const label = session.tenant?.name ?? tenants[0]?.name ?? ''
+    const body = (
+      <div className={cn('flex h-9 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground', rail && 'w-9 justify-center px-0')}>
+        <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+        {!rail && <span className="min-w-0 truncate">{label}</span>}
+      </div>
+    )
+    return rail ? (
+      <Tooltip>
+        <TooltipTrigger asChild>{body}</TooltipTrigger>
+        <TooltipContent side="right">{label}</TooltipContent>
+      </Tooltip>
+    ) : body
+  }
+
+  async function changeTenant(value: string) {
+    setError('')
+    const target = value === '*' ? '' : value
+    if (target === (session?.tenant?.id ?? '')) return
+    try {
+      await switchTenant(target)
+    } catch (err) {
+      setError(err instanceof Error ? err.message : t('shell.tenantSwitchFailed'))
+    }
+  }
+
+  return (
+    <div>
+      <Select value={session.tenant?.id ?? '*'} onValueChange={(value) => { void changeTenant(value) }}>
+        <SelectTrigger
+          ref={triggerRef}
+          aria-label={t('shell.tenantSwitch')}
+          className={cn(
+            'h-9 w-full gap-2 rounded-md border-border bg-muted/60 px-2 text-[13px] text-foreground shadow-none transition-colors hover:border-primary/50',
+            rail && 'w-9 justify-center px-0 [&>span]:hidden',
+          )}
+        >
+          <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
+          <SelectValue className="min-w-0 flex-1 truncate text-left font-medium" />
+        </SelectTrigger>
+        <SelectContent align="start">
+          <SelectItem value="*">{t('shell.tenantAll')}</SelectItem>
+          {tenants.map((tenant) => (
+            <SelectItem key={tenant.id} value={tenant.id} disabled={tenant.archived}>
+              <span className="flex items-center gap-2">
+                <span>{tenant.name}</span>
+                {tenant.archived && <span className="text-[11px] text-muted-foreground">{t('shell.tenantArchived')}</span>}
+              </span>
+            </SelectItem>
+          ))}
+        </SelectContent>
+      </Select>
+      {error && !rail && <p className="mt-1 px-1 text-[11px] leading-4 text-destructive">{error}</p>}
+    </div>
+  )
+}
+
+/**
+ * 账户区（TENANCY §8）：头像 + 显示名 + 角色/租户；菜单含修改口令与登出。
+ * 折叠态只显示头像，tooltip 为显示名。
+ */
+function AccountMenu({ session, rail, onPasswordChanged }: {
+  session: AuthSession | null
+  rail: boolean
+  onPasswordChanged: () => void
+}) {
+  const { t } = useTranslation('chat')
+  const [dialogOpen, setDialogOpen] = useState(false)
+  if (!session) return null
+  const displayName = session.user.display_name || session.user.username
+  const initial = Array.from(displayName.trim())[0] ?? '?'
+  const subtitle = session.user.role === 'admin' ? t('shell.accountAdmin') : (session.tenant?.name ?? '')
+  const avatar = (
+    <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[13px] font-semibold text-primary">
+      {initial}
+    </span>
+  )
+
+  return (
+    <>
+      <DropdownMenu>
+        <DropdownMenuTrigger asChild>
+          {rail ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <button type="button" aria-label={t('shell.accountMenu')} className="flex h-9 w-9 items-center justify-center rounded-md text-muted-foreground transition-colors hover:bg-muted/60 hover:text-foreground">
+                  {avatar}
+                </button>
+              </TooltipTrigger>
+              <TooltipContent side="right">{subtitle ? `${displayName} · ${subtitle}` : displayName}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <button
+              type="button"
+              className="flex w-full items-center gap-2 rounded-md px-1.5 py-1 text-left transition-colors hover:bg-muted/60 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+            >
+              {avatar}
+              <span className="min-w-0 flex-1">
+                <span className="block truncate text-[13px] font-medium leading-tight text-foreground">{displayName}</span>
+                <span className="block truncate text-[11px] leading-4 text-muted-foreground">{subtitle}</span>
+              </span>
+              <ChevronsUpDown className="h-3.5 w-3.5 shrink-0 text-muted-foreground" aria-hidden="true" />
+            </button>
+          )}
+        </DropdownMenuTrigger>
+        <DropdownMenuContent side={rail ? 'right' : 'top'} align={rail ? 'start' : 'start'} className="w-56">
+          <DropdownMenuLabel className="font-normal">
+            <span className="block truncate text-[13px] font-medium text-foreground">{displayName}</span>
+            <span className="block truncate text-[11px] text-muted-foreground">
+              {session.user.username}{subtitle ? ` · ${subtitle}` : ''}
+            </span>
+          </DropdownMenuLabel>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => setDialogOpen(true)}>
+            <KeyRound className="mr-2 h-4 w-4" aria-hidden="true" />
+            {t('shell.accountChangePassword')}
+          </DropdownMenuItem>
+          <DropdownMenuSeparator />
+          <DropdownMenuItem onSelect={() => { void logout() }} className="text-destructive focus:text-destructive">
+            <LogOut className="mr-2 h-4 w-4" aria-hidden="true" />
+            {t('shell.accountLogout')}
+          </DropdownMenuItem>
+        </DropdownMenuContent>
+      </DropdownMenu>
+
+      <Dialog open={dialogOpen} onOpenChange={setDialogOpen}>
+        <DialogContent className="max-w-[420px] gap-0 p-0">
+          <div className="border-b border-border px-5 py-4 pr-12">
+            <DialogTitle className="text-[16px] font-semibold leading-6">{t('shell.accountChangePassword')}</DialogTitle>
+            <p className="mt-0.5 text-[12px] leading-5 text-muted-foreground">{t('shell.accountChangePasswordHint')}</p>
+          </div>
+          <div className="px-5 py-5">
+            <ChangePasswordForm
+              username={session.user.username}
+              autoFocus
+              onSuccess={() => { setDialogOpen(false); onPasswordChanged() }}
+            />
+          </div>
+        </DialogContent>
+      </Dialog>
+    </>
   )
 }
