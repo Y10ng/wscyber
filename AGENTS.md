@@ -38,7 +38,7 @@
 | 后端执行·一般 | `wangsu-kimi-latest` | Bug 修复、调试、测试补充、脚本/文档小改等低复杂度任务（主会话按任务包与验收严格监督） |
 | 前端执行 | `wangsu-chat-gemini-flash`（不可用时 `wangsu-ds-flash-latest`） | 全部前端（含设计类改版与修复，`native/ui/source-overlay`）；主会话负责把设计规范写到尺寸/断点级 |
 
-`wangsu-o-latest` 自 2026-11-23 起使用用户指定的专用网关与凭据，本机配置在 `~/.config/wscyber/wangsu-o-latest.settings.json`（0600，不入库），由执行脚本按型号自动加载；不要改回全局默认网关，也不要连带修改其它型号。
+**网关（2026-11-28 用户定）：执行会话一律走全局 settings 的 Wangsu 网关（`uag.wangsu.com`，不入库）。** 原 `wangsu-o-latest`/`wangsu-kimi-latest` 专用网关配置已改名为 `~/.config/wscyber/*.settings.json.devops` 停用（该网关当日额度用尽）；`claude-exec-loop.py` 只在存在 `~/.config/wscyber/<型号>.settings.json` 时按型号加载，需恢复专用网关时改回文件名即可。
 
 启动执行会话：在项目根目录、新的可见终端中运行
 `scripts/claude-exec-loop.py <型号> <短名> var/<片名>`。它以 headless 方式运行 claude（空 MCP、禁用 Agent/Workflow），中断后自动 resume 续跑，直到 `var/<片名>/result.md` 出现；日志在同目录 `exec.log`，需要手动接管时用脚本打印的 `claude --resume <id>`。
