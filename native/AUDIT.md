@@ -10,7 +10,9 @@
 |---|---|
 | `id` TEXT PK | `au_<UTC 纳秒>_<随机>`；`schedule.run` 为确定性 `au_run_<UUIDv5(asset_id, scheduled_for)>` |
 | `at` TEXT | 定宽 UTC 毫秒 `2006-01-02T15:04:05.000Z`（同 D2 `notifyTime`，字符串序即时间序） |
-| `actor` | `user`（经原生鉴权的 HTTP 请求，单访问密钥，无用户名）/ `system`（调度器、计划后续、推送 goroutine、审批超时） |
+| `actor` | `user`（登录用户的操作）/ `system`（调度器、计划后续、推送 goroutine、审批超时、访问密钥 bearer、命令行） |
+| `actor_user_id`（0011） | 操作者用户 ID；系统写入与访问密钥为空串 |
+| `actor_name`（0011） | 写入时快照的展示名：用户为“显示名（用户名）”（显示名与用户名相同时只写用户名），用户改名不改历史；系统写入为固定文案：`计划任务`（计划发起/计划后续/`schedule.run`）、`自动验证`、`访问密钥`（bearer 脚本的人用操作，`actor` 记 `system`）、`命令行`（`wscyber-hub user/tenant`）、`登录限速`（`auth.login_locked`）、其它后台为 `系统`。0011 之前的旧行为空串 |
 | `action`、`target_kind`、`target_id` | 见下表 |
 | `task_id`、`asset_id` | 关联任务/资产；无则空串（登记时按 `webapi_asset_tasks` 补资产） |
 | `summary` | 一行中文，前端直接显示（≤300 字） |
@@ -64,6 +66,24 @@
 
 审批操作摘要 `operation` 即审批记录的 `summary`：`webapi_http` 为 `方法 + URL`（去 userinfo）；`bash` 为命令单行前 200 字；`write` 为路径；先按任务资产测试账号回替口令占位符，再经上游 `guardrail.RedactText` 脱敏 `token=` 等赋值。请求头/请求体不入审计。
 
+## 账号与租户（P6a，`native/auth`；`native/TENANCY.md` §6、§8）
+
+由认证组件与 `wscyber-hub user|tenant` 命令行在同一事务内追加（与登录会话/用户表写入一起提交）。`tenant_id`：普通用户的事件落其租户；管理员、租户管理与未知用户名的锁定为平台级（NULL，仅管理员全部租户视图可见）。不记口令、哈希、会话 token。
+
+| action | 触发 | actor / actor_name | detail |
+|---|---|---|---|
+| `auth.login` | 用户名口令登录成功 | user / 该用户 | `username`、`remote`（来源地址） |
+| `auth.logout` | 登出（会话仍有效时） | user / 该用户 | `username` |
+| `auth.login_locked` | 同一用户名连续第 5 次失败、开始锁 15 分钟 | system / `登录限速` | `username`、`remote`、`failures`、`lock_minutes`；target_id = 用户 ID（未知用户名为输入的用户名，平台级） |
+| `auth.password_change` | 本人改口令成功（同时删除其它会话） | user / 该用户 | `username` |
+| `user.create` | `wscyber-hub user add`（P7a 管理接口同） | system / `命令行` | `username`、`display_name`、`role`、`tenant_id`、`must_change_password`；平台级 |
+| `user.reset_password` | `wscyber-hub user set-password` | system / `命令行` | `username`、`must_change_password` |
+| `user.disable` / `user.enable` | `wscyber-hub user disable|enable`（停用同事务删除其全部会话） | system / `命令行` | `username` |
+| `tenant.create` | `wscyber-hub tenant add` | system / `命令行` | `id`、`name`；平台级 |
+| `model_config.update` / `model_config.activate` | 管理员经原生 ConfigService 保存研究模型配置 / 切换当前档（提交成功后，`cmd/wscyber-hub/model_config.go`） | user / 该管理员 | `procedure`（Connect 过程名）；不记请求体与密钥；平台级 |
+
+审批人工决定（`approval.approve`/`approval.deny`，经 `POST /approvals/{id}/resolve`）记决定人；经 Hub 控制通道（guardrail Resolve）转发的决定拿不到 HTTP 身份，`actor_name` 为空。
+
 ## 查询 `GET /api/webapi/audit?action=&actor=&task_id=&asset_id=&q=&from=&to=&limit=&cursor=`
 
 - 按 `at` 倒序，同时间按 `id` 倒序；键游标 = base64url(`at`\n`id`)（同 OVERVIEW `task-list`）。
@@ -72,7 +92,7 @@
 - `from`/`to`：本地日期 `YYYY-MM-DD`，含两端，Hub 本地时区（同 USAGE `parseUsageDay`）；`from > to` 400。
 - `q`：去首尾空白、≤200 字、不区分大小写子串，匹配 `summary` / `target_id`。
 - `limit` 1..200（默认 50），`cursor` 非法 400；错误体 `{error}`（同 OVERVIEW 通用约定）。
-- 响应 `{items:[{id,at,actor,action,target_kind,target_id,task_id,asset_id,summary,detail}], has_more, next_cursor}`；`detail` 为对象，末页 `next_cursor` 为 null。
+- 响应 `{items:[{id,at,actor,actor_user_id,actor_name,action,target_kind,target_id,task_id,asset_id,summary,detail}], has_more, next_cursor}`；`detail` 为对象，末页 `next_cursor` 为 null。
 
 ## 旧库
 
@@ -82,8 +102,8 @@
 
 ## 未覆盖（如实说明）
 
-- 原生操作不经本能力、无法拦截，本片不登记：会话归档/取消归档/重命名/删除、原生 LLM/模型配置保存、原生 GuardrailToggle 等原生页面操作。
+- 原生操作不经本能力、无法拦截，本片不登记：会话归档/取消归档/重命名/删除、原生 GuardrailToggle 等原生页面操作（研究模型配置保存 P6a 起登记 `model_config.*`）。
 - 研究会话首条消息由前端经原生 Open/Run 发起（非资产任务），本片只登记 `task.create`，不登记原生 Run。
 - 审批取消（会话/轮次被取消）不是人工决定，不登记（审批记录里仍有 `canceled` 终态）；审批决定的登记点在工具边界拿到终态之后，若 Hub 在批准后、工具边界返回前退出，该次决定不登记，下次启动该审批按 `approval.cancel`（Hub 重启中断）登记。
-- `actor` 只能区分 user/system：单访问密钥，无用户名与来源 IP。
+- 只有登录与锁定记来源地址（反向代理后为代理地址）；其它事件不记来源 IP。
 - 无保留期/清理；数据量增大后再考虑归档策略（仍保持不改写已有行）。

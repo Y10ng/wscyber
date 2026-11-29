@@ -487,6 +487,7 @@ func serveModelNode(ctx context.Context, config host.Config, stateDir, key, endp
 		resultErr = errors.Join(resultErr, err)
 	}()
 	store := newModelNodeConfigStore(stateDir, endpoint)
+	store.committed = auditModelConfigCommit(capability)
 	capability.SetResearchModelReader(researchModelReader(store))
 	config.Management.ConfigStore = store
 	config.Management.ConfigAPI.Sections = store.native.Codec.Sections

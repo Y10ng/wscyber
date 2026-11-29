@@ -42,7 +42,7 @@ env -i PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8 \
 ```
 
 - `DB_URL_FILE`：属主私有（0600/0400）普通文件，单行 PostgreSQL 连接串（如 `~/.config/wscyber/pg-dev.url`，前提见 §0）。也可用环境变量 `WSCYBER_DATABASE_URL_FILE`（文件路径）或 `WSCYBER_DATABASE_URL`（连接串，读后即从进程环境删除）；优先级旗标 > 前者 > 后者，三者都没有则启动失败。连接串与口令不进日志/ready，ready 事件只给 `database` 的 host/port/database/user 与 `schema` 版本。
-- `KEY_FILE`：0600 普通文件，内容为页面登录 key；`STATE_DIR` 首次须不存在，之后用同一目录重开（state-dir 只放凭据密钥、出口 CA、模型配置等文件，数据在库里；重开时库与 state-dir 要配套）。key 不放在 state/UI 目录内。
+- `KEY_FILE`：0600 普通文件，内容为访问密钥（节点与脚本 bearer 用，P6a 起不能用于浏览器登录）；`STATE_DIR` 首次须不存在，之后用同一目录重开（state-dir 只放凭据密钥、出口 CA、模型配置等文件，数据在库里；重开时库与 state-dir 要配套）。key 不放在 state/UI 目录内。
 - 不传 `--model-endpoint` 即正式模型节点；模型在页面“设置”中配置，保存不自动探测，“测试连接”才联网。
 - 停止：对 Hub PID 发 SIGTERM，等待 `stopped` 输出。不要两个进程共用一个 state 目录；同一个库第二个 Hub 会因单实例锁启动失败。
 
@@ -60,7 +60,7 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 
 未放入前端时照常可编译，`serve` 只提供 API 并在 stderr 提示。嵌入内容按 `.wscyber-ui.json` 做与 `--ui-dir` 相同的固定来源/逐文件哈希校验，不符即启动失败。
 
-最短运行：`./wscyber-hub serve --database-url-file DB_URL_FILE`（PG 前提见 §0），看到 `"event":"ready"` 后打开 `http://127.0.0.1:8080/`，登录 key 为 `access.key` 文件内容（路径见 ready 事件 `access_key_file`）。
+最短运行：`./wscyber-hub serve --database-url-file DB_URL_FILE`（PG 前提见 §0），先用 `wscyber-hub user add --admin …` 建首个管理员（§3.2），看到 `"event":"ready"` 后用户名口令登录（浏览器登录页 P6b）。`access.key`（路径见 ready 事件 `access_key_file`）只给节点与脚本 bearer。
 
 | 项 | 旗标 | 环境变量 | 默认 |
 |---|---|---|---|
@@ -73,16 +73,44 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 
 优先级：旗标 > 环境变量 > 默认值。密钥/连接串文件须为非符号链接的普通文件，权限 0600 或 0400（旧旗标形式仍只接受 0600）。监听通配地址时进程内节点改连 `127.0.0.1:<port>`。
 
-其它子命令：
+其它子命令（另见 §3.2 的 `user`、`tenant`）：
 
-- `wscyber-hub version [--json]`：版本、提交、构建时间、上游提交、UI 提交与嵌入清单哈希、schema（内嵌迁移最大版本，当前 1）、Go 版本。登录后 `GET /api/wscyber/version` 返回同 JSON（两种启动形式都有）。
+- `wscyber-hub version [--json]`：版本、提交、构建时间、上游提交、UI 提交与嵌入清单哈希、schema（内嵌迁移最大版本，当前 11）、Go 版本。登录后 `GET /api/wscyber/version` 返回同 JSON（两种启动形式都有）。
 - `wscyber-hub healthcheck [--url http://127.0.0.1:8080]`：GET `/readyz`（404 时退回 `/health`），2 s 超时，健康退出 0，否则 1；默认地址取 `WSCYBER_LISTEN` 或 `127.0.0.1:8080`。
 
 无子命令（首参以 `-` 开头）时仍是上面 §3 的旧旗标形式，行为不变（不使用嵌入前端、只许 loopback）；演示栈与测试照旧。
 
-## 3.2 脚本访问与租户头（P5b，`native/TENANCY.md` §3.2）
+## 3.2 登录、账号与脚本访问（P6a，`native/TENANCY.md` §6）
 
-浏览器用访问密钥登录（cookie）＝占位管理员，固定在默认租户 `default`（P6 换成用户名口令登录）。脚本/自动化用访问密钥 bearer，并用请求头 `X-WSCyber-Tenant` 选租户：
+**浏览器**只用用户名口令登录（会话 cookie `cyber_session`：HttpOnly、SameSite=Strict、HTTPS 时 Secure；绝对 7 天、空闲 12 小时）。**访问密钥不能再用于浏览器登录**（`POST /api/auth/login {"token":…}` → 400 `access_key_login_disabled`），只给节点与脚本（bearer）。登录页是 P6b：在它完成之前，浏览器打开 Hub 会停在旧的访问密钥登录框且无法登录——这是预期，脚本与 curl 不受影响。
+
+**首个管理员**（升级或新装后、Hub 停止或运行中均可）：
+
+```bash
+# 连库方式与 serve 相同；库上没有运行中的 Hub 时先迁移，Hub 运行中只校验 schema 版本
+./wscyber-hub user add --admin --username admin --display-name 管理员 --database-url-file DB_URL_FILE   # 终端输入两次口令
+printf '%s\n' "$PASS" | ./wscyber-hub user add --tenant default --username alice --password-stdin --database-url-file DB_URL_FILE
+./wscyber-hub user set-password --username admin --database-url-file DB_URL_FILE   # 应急重置：删除其全部会话，下次登录须改口令
+./wscyber-hub user disable --username alice --database-url-file DB_URL_FILE        # 停用即删除其会话；运行中的 Hub 15 秒内断开其在线连接
+./wscyber-hub user enable --username alice --database-url-file DB_URL_FILE
+./wscyber-hub tenant add --id t-beta --name 租户乙 --database-url-file DB_URL_FILE
+```
+
+口令 8–128 字符、不能与用户名相同（argon2id m=64MiB t=3 p=2）。CLI 为他人建的普通用户、`set-password` 重置后的用户首次登录须先改口令（此前业务接口 403 `password_change_required`）；首个管理员由操作者自己设口令，不强制改。同用户名连续 5 次失败锁 15 分钟（429 + `Retry-After`）。重复用户名报“用户名已存在”。
+
+**curl 登录与租户切换**（接口契约见 `native/TENANCY.md` §6.6）：
+
+```bash
+curl -sS -c jar -H 'Content-Type: application/json' -d '{"username":"admin","password":"…"}' http://127.0.0.1:8080/api/auth/login
+curl -sS -b jar http://127.0.0.1:8080/api/auth/session
+curl -sS -b jar -H 'Content-Type: application/json' -d '{"tenant_id":"t-beta"}' http://127.0.0.1:8080/api/auth/tenant   # 仅管理员；"" = 全部租户视图
+curl -sS -b jar -H 'Content-Type: application/json' -d '{"current_password":"…","new_password":"…"}' http://127.0.0.1:8080/api/auth/password
+curl -sS -b jar -X POST http://127.0.0.1:8080/api/auth/logout
+```
+
+管理员的当前租户保存在服务端会话里（切换后该会话已连的 WebSocket 断开、重连即带新租户）；普通用户固定在自己的租户，带 `X-WSCyber-Tenant` 指向他租户 → 403 `tenant_header_not_allowed`。仅管理员：研究模型配置写入与探测（`ConfigService/UpdateConfig|ActivateProfile|TestLLM|ListModels|TestConnection`）、`/api/auth/agent-token`、节点 PTY、`/api/webapi/admin/*`；节点 WS 只认访问密钥。
+
+**脚本/自动化**用访问密钥 bearer，并用请求头 `X-WSCyber-Tenant` 选租户：
 
 ```bash
 KEY=$(cat var/demo/access.key)
@@ -100,11 +128,12 @@ curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
 - 已鉴权的 `/api/` 响应回显 `X-WSCyber-Tenant`（全部租户视图为 `*`）；写请求可带 `X-WSCyber-Expect-Tenant`，与当前租户不符 → 409 `tenant_changed`。
 - WebSocket（`/api/aop/application/ws`）在升级请求上带同一请求头，整条连接都按该租户；`/api/aop/node/ws` 一律跨租户 system。
 - 客户端指定 ID（任务、资产、凭据、验证/复测/报告、资产发起的任务 ID）被他租户占用 → 409 `{"error":"id_taken"}`；原生 OpenSession 的 `session_id` 撞库表现为 `OPEN_SESSION_FAILED`。
-- `/api/` 与 `/cyber.rpc.` 下无凭据一律 401（Connect 路由 P5b 起也经同一门禁）。
+- `/api/` 与 `/cyber.rpc.` 下无凭据一律 401。
+- 审计操作者：用户操作记 `actor_user_id` 与“显示名（用户名）”；访问密钥记 `system`/“访问密钥”；CLI 记“命令行”（见 `native/AUDIT.md`）。
 
 ## 4. 演示环境（全部测试数据）
 
-`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。登录 key 在 `var/demo/access.key`（0600）。在页面新建任务时 origin 填 `http://127.0.0.1:18080`。
+`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。访问密钥在 `var/demo/access.key`（0600，脚本 bearer 用）。**演示用户（P6a）**：`up` 用 Hub CLI 建 `admin`（管理员）、`alice`（`default`）、`bob`（`t-beta`），随机口令写 `var/demo/users.json`（0600，不打印到日志；`status` 打印该路径）；演示库里清掉了两名普通用户的“首次须改口令”标记，口令文件一直可用。**P6b 登录页完成前浏览器登不进演示环境（预期）**，用 curl 以演示用户登录（见 §3.2）。新建任务时 origin 填 `http://127.0.0.1:18080`。
 
 - Hub 二进制默认用 `var/demo/wscyber-hub`，不存在时用 `var/wscyber-hub`，也可用 `--hub` 指定。日志在 `var/demo/{target,model,hub,proxy-socks5,proxy-http}.log`（代理连接记录另见 `proxy.log`），pid 在 `var/demo/pids.json`。
 - `status`；`fix on|off` 切换目标“已修复”模式（`/api/admin/config` 返回 401 或 200，供复测得出两种结论）；`down` 停止全部进程并释放端口。

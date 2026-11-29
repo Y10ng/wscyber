@@ -17,6 +17,8 @@ import (
 	"github.com/chainreactors/cyber/core/operation"
 	coretool "github.com/chainreactors/cyber/core/tool"
 	"github.com/chainreactors/cyber/exts/guardrail"
+
+	"wscyber/native/auth"
 )
 
 // 审批记录（R2）：挂起落 pending 行、决定/超时/取消写终态、Hub 启动清理遗留、查询接口。契约见 native/POLICY.md「审批记录」。
@@ -38,6 +40,7 @@ type approvalDraft struct {
 	notify bool               // 读到资产测试账号、能安全遮盖时才登记待审批运营通知
 	gate   *gateDecisionModel // 拦截记录（AP1，人工那行，approval_id 关联本记录）；与 pending 行同事务写入
 	note   string             // 人工决定时填写的说明（终态同事务存 webapi_approval_notes）
+	actor  auth.Actor         // 人工决定的操作者（审计 actor_user_id/actor_name）
 }
 
 // approvalFinish 是一次写库失败、待重试的终态（进程内；见 retryApprovalBacklog）。
@@ -161,6 +164,8 @@ func (c *Capability) finishApprovalRecord(ctx context.Context, draft *approvalDr
 		var err error
 		if audit, err = newAuditModel(*entry, c.scheduleClock()); err != nil {
 			log.Printf("webapi 审计：生成 %s 失败：%v", entry.Action, err)
+		} else if entry.Actor == auditActorUser && draft.actor.Kind != "" {
+			stampAuditActor(auth.WithActor(ctx, draft.actor), audit)
 		}
 	}
 	extras := approvalFinishExtras{gate: draft.gate, note: draft.note}

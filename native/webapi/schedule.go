@@ -273,7 +273,7 @@ func (c *Capability) processDueSchedule(ctx context.Context, item assetScheduleM
 		return false, nil // 并发已满：保持到期，下轮再试，不记 run
 	}
 	taskID := scheduleTaskID(item.AssetID, scheduledFor)
-	_, err = c.LaunchAssetTask(withAuditActor(ctx, auditActorSystem), item.AssetID, taskID, AssetLaunchOptions{})
+	_, err = c.LaunchAssetTask(withSystemActor(ctx, auditNameSchedule), item.AssetID, taskID, AssetLaunchOptions{})
 	if err != nil {
 		if ctx.Err() != nil {
 			return false, ctx.Err() // Hub 关闭中断：不记失败，重启后同 task_id 续完

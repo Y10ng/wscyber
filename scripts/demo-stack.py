@@ -75,6 +75,10 @@ DEMO_MODEL_NAME = 'demo-scripted-model'
 PG_DEV_URL = Path.home() / '.config' / 'wscyber' / 'pg-dev.url'
 DEMO_DATABASE = 'wscyber_demo'
 DATABASE_URL_FILE = DEMO / 'database.url'
+# P6a 登录（native/TENANCY.md §6）：up 用 Hub CLI 建演示用户（admin 管理员、alice@default、bob@t-beta），随机口令写此文件（0600），
+# 不打印到日志。浏览器在 P6b 登录页完成前登不进演示环境（访问密钥不能用于浏览器登录）；剧本照旧走 bearer 访问密钥。
+USERS_FILE = DEMO / 'users.json'
+DEMO_USERS = (('admin', '演示管理员', None), ('alice', 'Alice（演示）', 'default'), ('bob', 'Bob（演示）', 't-beta'))
 # P5b 多租户（native/TENANCY.md §3.2）：访问密钥 bearer 请求用 X-WSCyber-Tenant 选租户；不带＝system("")（全部租户视图，
 # 不能新建任务/会话）。既有剧本都在默认租户 default 里跑；第二个演示租户由 up 以 system 身份直接插库（P7 才有管理接口）。
 DEMO_TENANT = 'default'
@@ -1684,6 +1688,29 @@ def ensure_beta_tenant(pg_env):
     log(f'演示租户：{DEMO_TENANT}（默认）、{BETA_TENANT}（{BETA_TENANT_NAME}）；脚本请求头 X-WSCyber-Tenant 选租户')
 
 
+def ensure_demo_users(hub):
+    """以 Hub CLI（user add，口令经标准输入）建演示用户，口令写 USERS_FILE（0600）。
+    CLI 为他人建的普通用户首次登录须改口令；演示环境为了让口令文件一直可用，建号后以 system 身份清掉该标记（只在演示库）。"""
+    env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8'}
+    users = []
+    for username, display, tenant in DEMO_USERS:
+        password = secrets.token_urlsafe(12)
+        args = [str(hub), 'user', 'add', '--username', username, '--display-name', display, '--password-stdin',
+                '--database-url-file', str(DATABASE_URL_FILE)]
+        args += ['--admin'] if tenant is None else ['--tenant', tenant]
+        result = subprocess.run(args, input=password + '\n', env=env, capture_output=True, text=True, cwd=DEMO)
+        if result.returncode != 0:
+            sys.exit(f'建演示用户 {username} 失败：{result.stderr.strip()}')
+        users.append({'username': username, 'password': password, 'role': 'admin' if tenant is None else 'user', 'tenant': tenant or ''})
+    demo_sql("UPDATE users SET must_change_password = false WHERE username IN ('alice', 'bob')")
+    USERS_FILE.unlink(missing_ok=True)
+    fd = os.open(USERS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
+    with os.fdopen(fd, 'w') as handle:
+        json.dump({'hub': HUB_URL, 'users': users}, handle, ensure_ascii=False, indent=2)
+        handle.write('\n')
+    log(f'演示用户：admin（管理员）、alice（{DEMO_TENANT}）、bob（{BETA_TENANT}）；口令在 {USERS_FILE.relative_to(ROOT)}（0600）')
+
+
 def write_database_url_file(dsn):
     DATABASE_URL_FILE.unlink(missing_ok=True)
     fd = os.open(DATABASE_URL_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
@@ -1763,13 +1790,15 @@ def cmd_up(args):
         sys.exit('Hub 未输出 ready，见 var/demo/hub.log')
     log(f'Hub ready：{HUB_URL}/  state={state.relative_to(ROOT)}')
     ensure_beta_tenant(pg_env)
+    ensure_demo_users(hub)
     configure_model()
     node = wait_for(demo_node, 30, 0.5)
     if not node:
         log('警告：30 秒内未看到已应用模型配置且提供 webapi_http 的节点；见 status')
     else:
         log(f'模型节点就绪：{node["hello"]["nodeId"]} provider={node["status"]["provider"]} model={node["status"]["model"]}')
-    log(f'登录 key 在 {KEY_FILE.relative_to(ROOT)}（0600）；新建任务 origin 填 {ORIGIN}')
+    log(f'访问密钥（脚本 bearer 用，不能用于浏览器登录）在 {KEY_FILE.relative_to(ROOT)}（0600）；新建任务 origin 填 {ORIGIN}')
+    log('浏览器：P6b 登录页完成前无法登录演示环境（预期）；curl 可用 POST /api/auth/login 以演示用户登录')
     log(f'演示代理：socks5 {HOST}:{PROXY_SOCKS_PORT}、http {HOST}:{PROXY_HTTP_PORT}（账号 {DEMO_PROXY_USER}，'
         f'演示口令见脚本常量），只放行 {LAB_ORIGIN}；日志 {PROXY_LOG.relative_to(ROOT)}')
 
@@ -1839,6 +1868,7 @@ def cmd_status(_args):
     for name, port in (('target', TARGET_PORT), ('target_tls', TLS_TARGET_PORT), ('model', MODEL_PORT), ('wecom', WECOM_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
         log(f'{name:12} port {port} listening={port_open(port)}')
     log(f'fixed mode={FIX_FLAG.exists()}  state={pids.get("state_dir")}  database={pids.get("database")}')
+    log(f'演示用户口令文件：{USERS_FILE.relative_to(ROOT)}（{"存在" if USERS_FILE.exists() else "不存在"}，0600）；访问密钥：{KEY_FILE.relative_to(ROOT)}')
     if port_open(HUB_PORT) and KEY_FILE.exists():
         try:
             for agent in rpc('cyber.rpc.agent.AgentService/ListAgents', {}).get('agents', []):

@@ -22,6 +22,8 @@ import (
 // 本模式不创建 Provider/Profile/节点，不验证模型端点，也不发送模型请求。
 type modelConfigStore struct {
 	native *host.FileConfigStore
+	// committed（可为 nil）在配置提交成功后调用（审计 model_config.*，TENANCY §8）。
+	committed func(ctx context.Context)
 }
 
 var _ webservice.ConfigStore = (*modelConfigStore)(nil)
@@ -95,6 +97,9 @@ func (s *modelConfigStore) CommitDistributeConfig(ctx context.Context, prepared 
 	if err := s.native.CommitDistributeConfig(ctx, prepared); err != nil {
 		return modelStoreError(ctx, "无法提交私有模型配置")
 	}
+	if s.committed != nil {
+		s.committed(ctx)
+	}
 	return nil
 }
 
@@ -107,6 +112,23 @@ func modelStoreError(ctx context.Context, message string) error {
 		return err
 	}
 	return webapi.Errorf(webapi.CodeFailedPrecondition, "%s", message)
+}
+
+// auditModelConfigCommit 返回提交回调：按 Connect 过程名区分保存/切换当前档，登记平台级审计。
+func auditModelConfigCommit(capability interface {
+	AuditModelConfig(context.Context, string, string)
+}) func(context.Context) {
+	return func(ctx context.Context) {
+		procedure := ""
+		if info, ok := connect.CallInfoForHandlerContext(ctx); ok {
+			procedure = info.Spec().Procedure
+		}
+		action := "model_config.update"
+		if procedure == rpc.ConfigServiceActivateProfileProcedure {
+			action = "model_config.activate"
+		}
+		capability.AuditModelConfig(ctx, action, procedure)
+	}
 }
 
 // 原生Config API的独立probe可自带base_url/proxy并借用已存key，不能仅约束存储。

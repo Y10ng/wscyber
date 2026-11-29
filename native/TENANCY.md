@@ -955,6 +955,32 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 15 | 测试 | `webapi/tenant_background_test.go`（`strictIdentity` 下直接调用后台入口，生产路径不依赖测试回退身份）：计划调度两租户 + 轮转出队 + 归档跳过 + 计划后续落各自租户；自动验证两租户发起与按记录租户收尾 + 归档跳过；推送/周报两租户各发各的 Webhook、周报键按租户、频率窗口按租户（A 用尽 B 照发）、计划失败运营通知待登记/登记/投递都只在 B；启动恢复两租户（含无任务审批）；AIA 迟到审计（会话推断/平台级 NULL）与用量身份（认领/平台级）；判断缓存不跨租户、客户端 LRU；全部租户视图 SLA 按条目租户。既有测试仅机械跟随：`digestKey` 多一个参数、`digestNext` 改 map、无令牌拒绝断言改为平台级审计。全包 `test-fallback` 日志 0 次、“存储无身份” 0 次 |
 | 16 | 演示 | `scripts/demo-stack.py`：`up` 另起本机模拟企业微信接收端（HTTPS 18084，自签 `127.0.0.1`，只有演示 Hub 进程经 `SSL_CERT_FILE` 信任它；Webhook 仍须 https，生产校验未放宽），按租户路径记录到 `var/demo/wecom/<租户>.jsonl`；新剧本 `tenant-demo`（见 `RUNNING.md` §4）。§10“演示环境两租户数据”中 `tenant-demo` 的原设想（同名代理档、A 的“全局”审批规则、只有 B 配 Webhook、SLA 不同）按 P5c 任务包改为“两租户各配 Webhook + 计划 + 自动验证 + 周报、归档租户计划跳过”；代理档/审批规则/SLA 等单行设置的租户隔离已由 P5b 路由表驱动测试（`tenant_routes_test.go` 单行设置两租户）覆盖，SLA 按条目租户由本片 #13 测试覆盖，未在剧本里重复 |
 
+### 14.3 P6a 实现说明（11-28）
+
+实现 §10 P6a 行：§6（6.2 新包 `native/auth`、6.3 每请求身份、6.4 CLI、6.5 管理员租户切换、6.6 `/api/auth/*`）、§2.3 迁移 0011、§7.1 “仅管理员”校验、§8 审计 actor。所有者隔离（P6a2）未做；身份已带 `UserID`（用户会话），`OwnerID` 仍空。
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | 0011 | `users` 加 `must_change_password`/`password_changed_at`/`last_login_at`；`user_sessions` 加 `active_tenant_id`（引用 tenants）、`idle_expires_at`（NOT NULL，默认 `''`＝已过期；组件写入总给值）与索引 `user_sessions_active_tenant`；`tenants.updated_at`（§2.3 允许并入 0011，P7a 用）；`webapi_audit_events` 加 `actor_user_id`/`actor_name`（默认 `''`）。只增，不改策略与数据 |
+| 2 | 组件位置 | `native/auth`：`password.go`（argon2id PHC、并发闸门 2、等时假哈希、规则 8–128 字符且≠用户名）、`store.go`（每事务 `system("")`；用户/租户/会话/审计追加）、`limiter.go`、`service.go`（`RequestAuthenticator` 实现、缓存、在线登记、复核）、`routes.go`（§6.6）、`actor.go`（审计操作者经 ctx 传给 webapi）。扩展点 `PasswordVerifier`（`SetPasswordVerifier`）。webapi 只经 `Capability.AuthService(key)` 与 webapi 共用连接池构造；`webapi/auth_placeholder.go` 删除 |
+| 3 | overlay `auth.go` | 装入认证器时 `/api/auth/{session,login,logout,password,tenant}` 全由认证器注册，Auth 只保留 `agent-token`（返回密钥，仍仅 admin/system）；未装入时内置策略只认 bearer，`POST /api/auth/login` 恒 400 `access_key_login_disabled`。cookie 不再接受访问密钥派生值（`SessionValue`/`SessionMatches` 只保留导出名）。`AccessKeyIdentity` 签名改为 `(identity, present, ok)`：显式 bearer 无效不回落 cookie。新增导出 `ClearSessionCookie` |
+| 4 | 错误语义 | 401 `invalid_credentials`（不存在/口令错同文案，不存在也跑一次假哈希）；403 `account_disabled`（口令对才判）、`tenant_archived`；429 `too_many_attempts` + `Retry-After`；400 `access_key_login_disabled`/`password_rule`/`invalid_request`；404 `tenant_not_found`。响应体 `{"error":码,"message":中文}`（多一个 `message` 字段，前端可直接显示）。未认证门禁的 401 文本沿用上游 `invalid or missing access key` |
+| 5 | 会话载荷（偏差，补充） | 与 §6.6 一致；未登录为 `{"authenticated":false,"tenant":null,"must_change_password":false,"expires_at":null}`（字段恒在，便于前端解构）。访问密钥 bearer 调 `GET /session` 返回 `auth_kind:"access_key"`、`tenant`＝租户头、`tenants`＝全部，无 `user` |
+| 6 | 须先改口令（补充） | `must_change_password=true` 时除 `/api/auth/{session,logout,password}` 外的 `/api/` 与 `/cyber.rpc.` 一律 403 `password_change_required`（§12 Q9“强制”在服务端执行，不只靠前端）。CLI 为他人建的普通用户与 `set-password` 重置后为 true；`user add --admin`（操作者自己设口令）为 false |
+| 7 | 普通用户的 `X-WSCyber-Tenant`（补充） | 用户会话请求带了与会话租户不同的 `X-WSCyber-Tenant` → 403 `tenant_header_not_allowed`（§6.5：该头只对访问密钥生效；显式拒绝而不是静默忽略，越权尝试可见） |
+| 8 | 路径策略 | `Service.Authorize`：admin/system 放行；普通用户拒 `ConfigService/{UpdateConfig,ActivateProfile,TestLLM,ListModels,TestConnection}`、`/api/auth/agent-token`、`/api/webapi/admin/*`；节点 WS 只给访问密钥（admin 会话亦 403）；PTY 仍在 P5b dispatch 守卫 |
+| 9 | 缓存与 Connect 双查 | 会话按 `sha256(token)` 缓存 30s（行快照），登出/改口令/停用/切换/复核失效时显式清除；Connect 拦截器的只含头请求命中同一缓存（测试 `TestConnectInterceptorHitsCache`：3 次拦截器调用 0 次额外查库） |
+| 10 | 续期 | 请求 `Track` 时距 `last_seen_at` >5 分钟才写 `idle_expires_at=now+12h`；缓存快照同步更新，不额外查库。绝对期限不随续期延长 |
+| 11 | 踢线 | `Track` 把请求 ctx 换成可取消 ctx 并按会话登记；登出、改口令（其它会话）、Hub 内停用（`Service.DisableUser`，P7a 接口复用）、管理员切换租户（本会话其它连接，含 WS）在提交后立即取消。**Hub 外改库（CLI `disable`/`set-password`、归档）**：认证组件每 15s 复核在线连接与缓存中的会话，失效即清缓存并断线（演示实测停用 → 已连 WS 断开约 10 秒）。§6.4 写的“缓存 30s 过期、下次请求 401”仍成立，复核使其更快且覆盖长连接 |
+| 12 | 在线续期（补充） | 长连接（WS）期间没有新 HTTP 请求，复核时对仍在线的会话按同一 5 分钟节流续期空闲期限——否则打开页面挂着 WebSocket 12 小时后被判空闲过期。绝对 7 天不变 |
+| 13 | 过期清理 | 认证组件 `Run`：启动一次 + 每小时 `DELETE … WHERE expires_at < now OR idle_expires_at < now`（§5 末行）；随 Hub 生命周期，在连接池关闭前停止 |
+| 14 | 限速 | 进程内：同用户名连续 5 次失败锁 15 分钟（锁内正确口令也 429）、成功清零；来源（`RemoteAddr` 主机部分）15 分钟 50 次失败即拒；改口令的“当前口令错”同样计入。锁定时登记 `auth.login_locked`（未知用户名为平台级） |
+| 15 | CLI | `user add --admin|--tenant T`、`user set-password`、`user disable|enable`（§6.4 只列 add/set-password；停用/启用是任务包要求）、`tenant add`。口令 `--password-stdin` 或终端两次输入。连库后：取得单实例锁（无运行中 Hub）→ 迁移；锁被占用（Hub 运行中）→ 只 `RequireCurrent`。用户名规范为小写，2–64 位 `[a-z0-9._@-]`；租户 ID 规则同 §7.3。§6.4/§15.7 的“首个管理员回填”属 P6a2/P6c，本片未做 |
+| 16 | 审计 actor | webapi `insertAuditTx` 统一 `stampAuditActor`：行标 `user` 且请求是用户会话 → `actor_user_id`+“显示名（用户名）”；行标 `user` 而请求是访问密钥 → `actor` 改 `system`、`actor_name` “访问密钥”；后台 → `计划任务`/`自动验证`/`系统`。审批经 HTTP resolve 的决定把决定人随运行时带到终态审计；经 Hub 控制通道（guardrail Resolve）的决定无 HTTP 身份，`actor_name` 空。查询接口返回 `actor_user_id`、`actor_name`。`actor=user|system` 筛选不变 |
+| 17 | 模型配置审计 | 三种模型配置存储（`--model-config`、正式节点、演示 `--model-endpoint`）提交成功后登记 `model_config.update`/`model_config.activate`（按 Connect 过程名区分），平台级、只记过程名 |
+| 18 | 演示 | `demo-stack.py up` 用 Hub CLI 建 `admin`、`alice@default`、`bob@t-beta`（随机口令 → `var/demo/users.json` 0600，`status` 打印路径）；为让口令文件一直可用，演示库里以 system 清掉两名普通用户的“须先改口令”。剧本照旧走访问密钥 bearer。浏览器在 P6b 前登不进演示环境（RUNNING.md 已写） |
+| 19 | 未做 | P7a 管理接口（`/api/webapi/admin/*` 目前不存在，路径策略已先拦）；所有者（P6a2）；`last_login_at` 已写，管理列表 P7a 读 |
+
 ---
 
 ## 15. 用户内隔离（11-28 补充 2）

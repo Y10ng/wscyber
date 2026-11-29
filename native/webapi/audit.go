@@ -12,14 +12,17 @@ import (
 	"strings"
 	"time"
 
+	webservice "github.com/chainreactors/cyber/pkg/web/service"
 	"github.com/uptrace/bun"
+
+	"wscyber/native/auth"
 )
 
 // 审计记录（B3）：平台自己的写操作实际生效后追加一行；只追加，无删除代码路径；唯一的更新是任务删除时置空旧行 task_id（task_delete.go）。契约见 native/AUDIT.md。
 
 const (
-	auditActorUser   = "user"   // 经原生鉴权的 HTTP 请求（单访问密钥，无用户名）
-	auditActorSystem = "system" // 调度器、推送 goroutine、审批超时
+	auditActorUser   = "user"   // 人的操作（登录用户；P6a 起另记 actor_user_id 与展示名快照）
+	auditActorSystem = "system" // 调度器、推送 goroutine、审批超时、访问密钥 bearer
 
 	auditSummaryRunes = 300
 	auditActionMax    = 64
@@ -38,13 +41,65 @@ type auditEventModel struct {
 	AssetID    string `bun:"asset_id,notnull"`
 	Summary    string `bun:"summary,type:text,notnull"`
 	DetailJSON string `bun:"detail_json,type:text,notnull"`
+	// P6a（TENANCY §8）：操作者用户 ID 与写入时快照的展示名（“显示名（用户名）”或系统固定文案）。
+	ActorUserID string `bun:"actor_user_id,notnull"`
+	ActorName   string `bun:"actor_name,notnull"`
 }
 
 type auditActorKey struct{}
 
+// 系统写入的固定操作者文案（TENANCY §8）。
+const (
+	auditNameSchedule   = "计划任务"
+	auditNameAutoVerify = "自动验证"
+	auditNameSystem     = "系统"
+)
+
+type auditSystemNameKey struct{}
+
 // withAuditActor 标记后续登记的操作者（调度器、计划后续用 system）；未标记为 user（HTTP 请求）。
 func withAuditActor(ctx context.Context, actor string) context.Context {
 	return context.WithValue(ctx, auditActorKey{}, actor)
+}
+
+// withSystemActor 标记后续登记为系统操作并带固定文案（计划任务 / 自动验证）。
+func withSystemActor(ctx context.Context, name string) context.Context {
+	return context.WithValue(withAuditActor(ctx, auditActorSystem), auditSystemNameKey{}, name)
+}
+
+// requestActor 是请求 ctx 上的审计操作者（无则空）。
+func requestActor(ctx context.Context) auth.Actor {
+	actor, _ := auth.ActorFrom(ctx)
+	return actor
+}
+
+// stampAuditActor 按请求身份补全操作者（TENANCY §6.3、§8）：
+//   - 行标为 user 且请求带用户会话 → actor_user_id + 展示名快照；
+//   - 行标为 user 而请求是访问密钥 bearer → actor 改记 system、actor_name「访问密钥」；
+//   - 行标为 system 且未给文案 → ctx 标的固定文案（计划任务/自动验证），否则「系统」。
+//
+// 已显式给出 actor_user_id/actor_name 的行不改。
+func stampAuditActor(ctx context.Context, model *auditEventModel) {
+	if model == nil || model.ActorUserID != "" || model.ActorName != "" {
+		return
+	}
+	if model.Actor == auditActorUser {
+		if actor, ok := auth.ActorFrom(ctx); ok && actor.Kind != "" {
+			if actor.Kind == auth.ActorKindUser {
+				model.ActorUserID, model.ActorName = actor.UserID, actor.Name
+			} else {
+				model.Actor, model.ActorName = auditActorSystem, actor.Name
+			}
+		}
+		return
+	}
+	if model.Actor == auditActorSystem {
+		if name, ok := ctx.Value(auditSystemNameKey{}).(string); ok && name != "" {
+			model.ActorName = name
+		} else {
+			model.ActorName = auditNameSystem
+		}
+	}
 }
 
 func auditActorOf(ctx context.Context) string {
@@ -58,6 +113,7 @@ func auditActorOf(ctx context.Context) string {
 type auditEntry struct {
 	ID         string
 	Actor      string
+	ActorName  string // 系统写入的固定文案（空＝按 ctx 补，见 stampAuditActor）
 	Action     string
 	TargetKind string
 	TargetID   string
@@ -83,12 +139,13 @@ func newAuditModel(entry auditEntry, at time.Time) (*auditEventModel, error) {
 	if entry.ID == "" {
 		entry.ID = newAuditID()
 	}
-	return &auditEventModel{ID: entry.ID, At: notifyTime(at), Actor: entry.Actor, Action: entry.Action, TargetKind: entry.TargetKind, TargetID: entry.TargetID,
+	return &auditEventModel{ID: entry.ID, At: notifyTime(at), Actor: entry.Actor, ActorName: entry.ActorName, Action: entry.Action, TargetKind: entry.TargetKind, TargetID: entry.TargetID,
 		TaskID: entry.TaskID, AssetID: entry.AssetID, Summary: capRunes(oneLine(entry.Summary), auditSummaryRunes), DetailJSON: string(raw)}, nil
 }
 
 // insertAuditTx 在调用方的写事务里追加一条（同 id 已存在则不重复）；用于与业务状态同事务登记。
 func insertAuditTx(ctx context.Context, tx bun.Tx, model *auditEventModel) error {
+	stampAuditActor(ctx, model)
 	_, err := tx.NewInsert().Model(model).On("CONFLICT (id) DO NOTHING").Exec(ctx)
 	return err
 }
@@ -130,6 +187,9 @@ type AuditEvent struct {
 	AssetID    string          `json:"asset_id"`
 	Summary    string          `json:"summary"`
 	Detail     json.RawMessage `json:"detail"`
+	// P6a：操作者用户 ID（系统/访问密钥为空）与展示名（显示名（用户名）或系统文案；旧行为空）。
+	ActorUserID string `json:"actor_user_id"`
+	ActorName   string `json:"actor_name"`
 }
 
 type auditFilter struct {
@@ -176,7 +236,7 @@ func (s *taskStore) auditEvents(ctx context.Context, filter auditFilter) ([]Audi
 	if filter.afterAt != "" {
 		add(`(at COLLATE "C" < ? OR at = ? AND id COLLATE "C" < ?)`, filter.afterAt, filter.afterAt, filter.afterID)
 	}
-	query := `SELECT id, at, actor, action, target_kind, target_id, task_id, asset_id, summary, detail_json FROM webapi_audit_events WHERE ` +
+	query := `SELECT id, at, actor, action, target_kind, target_id, task_id, asset_id, summary, detail_json, actor_user_id, actor_name FROM webapi_audit_events WHERE ` +
 		strings.Join(where, " AND ") + ` ORDER BY at COLLATE "C" DESC, id COLLATE "C" DESC LIMIT ?`
 	return readValue(ctx, s, func(ctx context.Context, db bun.IDB) ([]AuditEvent, error) {
 		return scanAuditEvents(db.QueryContext(ctx, query, append(args, filter.limit)...))
@@ -192,7 +252,7 @@ func scanAuditEvents(rows *sql.Rows, err error) ([]AuditEvent, error) {
 	for rows.Next() {
 		var item AuditEvent
 		var detail string
-		if err := rows.Scan(&item.ID, &item.At, &item.Actor, &item.Action, &item.TargetKind, &item.TargetID, &item.TaskID, &item.AssetID, &item.Summary, &detail); err != nil {
+		if err := rows.Scan(&item.ID, &item.At, &item.Actor, &item.Action, &item.TargetKind, &item.TargetID, &item.TaskID, &item.AssetID, &item.Summary, &detail, &item.ActorUserID, &item.ActorName); err != nil {
 			return nil, err
 		}
 		item.Detail = json.RawMessage(detail)
@@ -642,7 +702,7 @@ func (c *Capability) recordRun(ctx context.Context, run scheduleRunModel, expect
 	case ScheduleRunSkipped:
 		summary = "计划跳过：资产「" + name + "」：" + run.Error
 	}
-	c.audit(ctx, auditEntry{ID: "au_run_" + scheduleUUID("audit", run.AssetID, run.ScheduledFor), Actor: auditActorSystem, Action: "schedule.run",
+	c.audit(ctx, auditEntry{ID: "au_run_" + scheduleUUID("audit", run.AssetID, run.ScheduledFor), Actor: auditActorSystem, ActorName: auditNameSchedule, Action: "schedule.run",
 		TargetKind: "schedule", TargetID: run.AssetID, TaskID: run.TaskID, AssetID: run.AssetID, Summary: summary,
 		Detail: map[string]any{"scheduled_for": run.ScheduledFor, "status": run.Status, "error": run.Error, "task_id": run.TaskID, "cron": cron, "enabled": enabled}})
 	return nil
@@ -777,4 +837,16 @@ func (c *Capability) auditNotification(ctx context.Context, actor, action, id st
 	}
 	detail["title"] = title
 	c.audit(ctx, auditEntry{Actor: actor, Action: action, TargetKind: "notification", TargetID: id, TaskID: taskID, AssetID: assetID, Summary: labels[action] + title, Detail: detail})
+}
+
+// AuditModelConfig 登记研究模型（平台默认档）配置写入（TENANCY §8：model_config.update / model_config.activate）：
+// 平台级（租户 NULL），操作者取请求身份；只记过程名，不记请求体。Hub 的配置存储在提交成功后调用。
+func (c *Capability) AuditModelConfig(ctx context.Context, action, procedure string) {
+	summary := "保存研究模型配置"
+	if action == "model_config.activate" {
+		summary = "切换研究模型当前档"
+	}
+	ctx = webservice.WithIdentity(ctx, webservice.Identity{Role: identityRoleSystem})
+	c.audit(ctx, auditEntry{Actor: auditActorUser, Action: action, TargetKind: "model_config", TargetID: "platform", Summary: summary,
+		Detail: map[string]any{"procedure": procedure}})
 }

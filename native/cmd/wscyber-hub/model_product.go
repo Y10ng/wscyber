@@ -242,6 +242,7 @@ func serveProductModelNode(ctx context.Context, config host.Config, stateDir, ke
 		resultErr = errors.Join(resultErr, err)
 	}()
 	store := newModelConfigStore(stateDir)
+	store.committed = auditModelConfigCommit(capability)
 	capability.SetResearchModelReader(researchModelReader(store))
 	config.Management.ConfigStore = store
 	config.Management.ConfigAPI.Sections = store.native.Codec.Sections

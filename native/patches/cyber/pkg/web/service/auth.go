@@ -1,21 +1,23 @@
 // wscyber overlay：整文件替换上游 pkg/web/service/auth.go（固定版本 f4b1fb2f，
 // 上游源 sha256 见 native/patches/cyber/manifest.json）。
 //
-// P5 占位版（native/TENANCY.md §3.2、§3.3）。与上游的差异：
+// P6a 正式版（native/TENANCY.md §3.2、§3.3、§6）。与上游的差异：
 //   - Middleware 对**所有路径**解析身份并挂到请求 ctx（WithIdentity），门禁覆盖
 //     /api/ 与 /cyber.rpc. 前缀（上游只鉴权 /api/，Connect 路由不经门禁、不设身份）；
 //     公开路径（/health、/api/auth/{session,login,logout}）不要求身份。
-//   - 凭据解析委托给 RequestAuthenticator（auth_hook.go）；未装入时用内置占位策略
-//     accessKeyAuthenticator：bearer 访问密钥 → system(X-WSCyber-Tenant 或 "")，
-//     /api/aop/node/ws 一律 system("")；浏览器 cookie（访问密钥派生值）→ admin("default")。
-//   - 鉴权后先调 Authorize（路径策略、租户头校验），再 Track（在线登记）。
+//   - 凭据解析委托给 RequestAuthenticator（auth_hook.go；本项目 native/auth 实现用户会话、
+//     路径策略、在线登记）。未装入时只用内置策略 accessKeyAuthenticator：bearer 访问密钥 →
+//     system(X-WSCyber-Tenant 或 "")，/api/aop/node/ws 一律 system("")。
+//   - **浏览器不再接受访问密钥登录**：cookie 不再接受访问密钥派生值（SessionValue 只保留导出名），
+//     内置 POST /api/auth/login 对 {token} 请求返回 400 access_key_login_disabled。装入认证器时
+//     /api/auth/{session,login,logout,…} 全部由认证器注册（用户名口令登录），Auth 只保留 agent-token。
+//   - 鉴权后先调 Authorize（路径策略、租户头校验），再 Track（在线登记，可取消 ctx 供踢下线）。
 //   - 已鉴权的 /api/ 响应回显 X-WSCyber-Tenant（全部租户视图为 "*"）；请求带
 //     X-WSCyber-Expect-Tenant 且与当前租户不符 → 409 tenant_changed。
 //   - /api/auth/agent-token 只给 admin/system 身份。
 //
 // 保留：Auth 类型、NewAuth、web.Auth 四方法、CookieName、BearerToken、
-// AccessKeyMatches、SessionValue、SessionMatches、RequestIsHTTPS 等导出名与行为
-// （显式 bearer 无效不回落 cookie；cookie 不含原始密钥）。
+// AccessKeyMatches、SessionValue、SessionMatches、RequestIsHTTPS 等导出名（显式 bearer 无效不回落 cookie）。
 
 package service
 
@@ -148,54 +150,35 @@ func (a *Auth) Middleware(next http.Handler) http.Handler {
 	})
 }
 
-// RegisterRoutes installs the browser session endpoints owned by Auth, then the
-// installed authenticator's extra routes.
+// RegisterRoutes installs the browser session endpoints. With an installed
+// authenticator, /api/auth/{session,login,logout,…} belong to it (username and
+// password sessions); otherwise only the access-key fallback below is served,
+// which never logs a browser in. agent-token always stays here (it returns the key).
 func (a *Auth) RegisterRoutes(mux *http.ServeMux) {
-	mux.HandleFunc("GET /api/auth/session", func(w http.ResponseWriter, r *http.Request) {
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]bool{"authenticated": a.Authenticate(r)})
-	})
-
-	mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
-		var request struct {
-			Token string `json:"token"`
-		}
-		defer r.Body.Close()
-		if err := json.NewDecoder(r.Body).Decode(&request); err != nil {
-			writeJSON(w, http.StatusBadRequest, map[string]string{"error": err.Error()})
-			return
-		}
-		if !AccessKeyMatches(a.key(), strings.TrimSpace(request.Token)) {
-			writeJSON(w, http.StatusUnauthorized, map[string]string{"error": "invalid access token"})
-			return
-		}
-
-		//nolint:gosec // Local HTTP deployments cannot use Secure cookies.
-		http.SetCookie(w, &http.Cookie{
-			Name:     CookieName,
-			Value:    SessionValue(a.key()),
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   RequestIsHTTPS(r),
-			SameSite: http.SameSiteStrictMode,
+	var custom RequestAuthenticator
+	if a != nil {
+		a.mu.RLock()
+		custom = a.custom
+		a.mu.RUnlock()
+	}
+	if custom != nil {
+		custom.RegisterRoutes(mux)
+	} else {
+		mux.HandleFunc("GET /api/auth/session", func(w http.ResponseWriter, r *http.Request) {
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]bool{"authenticated": a.Authenticate(r)})
 		})
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
-
-	mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
-		//nolint:gosec // Match the transport attributes used by the login cookie.
-		http.SetCookie(w, &http.Cookie{
-			Name:     CookieName,
-			Path:     "/",
-			HttpOnly: true,
-			Secure:   RequestIsHTTPS(r),
-			SameSite: http.SameSiteStrictMode,
-			MaxAge:   -1,
+		mux.HandleFunc("POST /api/auth/login", func(w http.ResponseWriter, r *http.Request) {
+			// 访问密钥只给节点与自动化（bearer）；浏览器登录需要用户认证器（TENANCY §6.2）。
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusBadRequest, map[string]string{"error": "access_key_login_disabled"})
 		})
-		w.Header().Set("Cache-Control", "no-store")
-		writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
-	})
+		mux.HandleFunc("POST /api/auth/logout", func(w http.ResponseWriter, r *http.Request) {
+			ClearSessionCookie(w, r)
+			w.Header().Set("Cache-Control", "no-store")
+			writeJSON(w, http.StatusOK, map[string]string{"status": "ok"})
+		})
+	}
 
 	mux.HandleFunc("GET /api/auth/agent-token", func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := IdentityFrom(r.Context())
@@ -214,15 +197,19 @@ func (a *Auth) RegisterRoutes(mux *http.ServeMux) {
 		w.Header().Set("Pragma", "no-cache")
 		writeJSON(w, http.StatusOK, map[string]string{"token": a.key()})
 	})
+}
 
-	if a != nil {
-		a.mu.RLock()
-		custom := a.custom
-		a.mu.RUnlock()
-		if custom != nil {
-			custom.RegisterRoutes(mux)
-		}
-	}
+// ClearSessionCookie expires the browser session cookie with the attributes used to set it.
+func ClearSessionCookie(w http.ResponseWriter, r *http.Request) {
+	//nolint:gosec // Match the transport attributes used by the login cookie.
+	http.SetCookie(w, &http.Cookie{
+		Name:     CookieName,
+		Path:     "/",
+		HttpOnly: true,
+		Secure:   RequestIsHTTPS(r),
+		SameSite: http.SameSiteStrictMode,
+		MaxAge:   -1,
+	})
 }
 
 func (a *Auth) key() string {
@@ -232,34 +219,33 @@ func (a *Auth) key() string {
 	return a.accessKey
 }
 
-// accessKeyAuthenticator 是内置 P5 占位策略（未装入 RequestAuthenticator 时使用）。
+// accessKeyAuthenticator 是内置策略（未装入 RequestAuthenticator 时使用）：只认 bearer 访问密钥。
 type accessKeyAuthenticator struct{ key string }
 
-// AccessKeyIdentity 是 P5 占位的身份解析，供装入的认证器复用：
-// bearer 访问密钥 → system(X-WSCyber-Tenant 或 "")（节点 WS 一律 system("")）；
-// cookie（访问密钥派生值）→ admin("default")。显式 bearer 无效不回落 cookie。
-func AccessKeyIdentity(key string, r *http.Request) (Identity, bool) {
-	if key == "" || r == nil {
-		return Identity{}, false
+// AccessKeyIdentity 解析 bearer 访问密钥，供装入的认证器复用：
+// bearer 访问密钥 → system(X-WSCyber-Tenant 或 "")（节点 WS 一律 system("")）。
+// present 表示请求带了显式 bearer（无效时 ok=false，调用方不得回落 cookie）。
+// P6a 起 cookie（访问密钥派生值）不再被接受（TENANCY §6.2）。
+func AccessKeyIdentity(key string, r *http.Request) (identity Identity, present, ok bool) {
+	if r == nil {
+		return Identity{}, false, false
 	}
-	if token, ok := BearerToken(r.Header.Get("Authorization")); ok {
-		if !AccessKeyMatches(key, token) {
-			return Identity{}, false
-		}
-		tenant := strings.TrimSpace(r.Header.Get(TenantHeader))
-		if r.URL != nil && r.URL.Path == NodeWebSocketPath {
-			tenant = ""
-		}
-		return Identity{Role: identityRoleSystem, TenantID: tenant}, true
+	token, present := BearerToken(r.Header.Get("Authorization"))
+	if !present {
+		return Identity{}, false, false
 	}
-	if cookie, err := r.Cookie(CookieName); err == nil && SessionMatches(key, cookie.Value) {
-		return Identity{Role: identityRoleAdmin, TenantID: identityDefaultTenant}, true
+	if key == "" || !AccessKeyMatches(key, token) {
+		return Identity{}, true, false
 	}
-	return Identity{}, false
+	tenant := strings.TrimSpace(r.Header.Get(TenantHeader))
+	if r.URL != nil && r.URL.Path == NodeWebSocketPath {
+		tenant = ""
+	}
+	return Identity{Role: identityRoleSystem, TenantID: tenant}, true, true
 }
 
 func (p accessKeyAuthenticator) Authenticate(r *http.Request) (Identity, AuthSession, bool) {
-	identity, ok := AccessKeyIdentity(p.key, r)
+	identity, _, ok := AccessKeyIdentity(p.key, r)
 	return identity, nil, ok
 }
 

@@ -77,8 +77,12 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 			return runVersion(args[1:], output)
 		case "healthcheck":
 			return runHealthcheck(ctx, args[1:], output)
+		case "user":
+			return runUser(ctx, args[1:], output)
+		case "tenant":
+			return runTenant(ctx, args[1:], output)
 		default:
-			return fmt.Errorf("未知子命令 %q；可用：serve、version、healthcheck（或旧旗标形式 --local-hub …）", args[0])
+			return fmt.Errorf("未知子命令 %q；可用：serve、version、healthcheck、user、tenant（或旧旗标形式 --local-hub …）", args[0])
 		}
 	}
 	var opts options
@@ -319,14 +323,22 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	// 覆盖初始化后、host 接管前的失败路径；Capability.Close 可重复调用。
 	defer func() { _ = webapiCapability.Close(context.Background()) }()
 	config.Management.Capabilities = append(config.Management.Capabilities, webapiCapability)
+	// 正式认证组件（native/TENANCY.md §6）：用户会话 + 访问密钥 bearer + 路径策略；在线复核随 Hub 生命周期运行。
+	authService := webapiCapability.AuthService(key)
+	authCtx, stopAuth := context.WithCancel(ctx)
+	authDone := make(chan struct{})
+	go func() { defer close(authDone); authService.Run(authCtx) }()
+	// 晚于 Capability.Close 的 defer 注册 → 先执行：复核协程在连接池关闭前退出。
+	defer func() { stopAuth(); <-authDone }()
 	config.Extensions = append(config.Extensions, versionExtension(currentBuildInfo(manifestSHA)),
-		authenticatorExtension(webapiCapability.AccessKeyAuthenticator(key)))
+		authenticatorExtension(authService))
 	if assets != nil {
 		config.Static = assets
 		config.Extensions = append(config.Extensions, uiFallbackExtension(assets))
 	}
 	if opts.modelConfig {
 		store := newModelConfigStore(stateDir)
+		store.committed = auditModelConfigCommit(webapiCapability)
 		webapiCapability.SetResearchModelReader(researchModelReader(store))
 		config.Management.ConfigStore = store
 		config.Management.ConfigAPI.Sections = store.native.Codec.Sections

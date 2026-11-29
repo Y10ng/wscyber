@@ -283,7 +283,7 @@ func (c *Capability) launchFollowup(ctx context.Context, item scheduleFollowupMo
 			}
 		}
 		// 与自动验证共用同一服务端启动路径（saveVerification + 同一首条消息 + startPinnedSession）。
-		return followupLaunchResult(ctx, c.startVerificationSession(withAuditActor(ctx, auditActorSystem), task, item.FindingID, item.RevisionID, item.TargetID))
+		return followupLaunchResult(ctx, c.startVerificationSession(withSystemActor(ctx, auditNameSchedule), task, item.FindingID, item.RevisionID, item.TargetID))
 	}
 	summary, isNew, conflict, err := c.store.saveRetest(ctx, item.TargetID, item.TaskID, item.FindingID, item.RevisionID)
 	if status, message, ok := pinnedSaveFailure(err, conflict); ok {
@@ -292,7 +292,7 @@ func (c *Capability) launchFollowup(ctx context.Context, item scheduleFollowupMo
 		return "", "", err
 	}
 	if isNew {
-		c.auditSessionStart(withAuditActor(ctx, auditActorSystem), "retest", item.TaskID, item.FindingID, item.TargetID, summary.SessionID)
+		c.auditSessionStart(withSystemActor(ctx, auditNameSchedule), "retest", item.TaskID, item.FindingID, item.TargetID, summary.SessionID)
 	}
 	return followupLaunchResult(ctx, c.startPinnedSession(ctx, task, item.FindingID, item.RevisionID, summary.SessionID, "复测", retestMessageVariant))
 }

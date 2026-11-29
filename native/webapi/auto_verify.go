@@ -346,7 +346,7 @@ func (c *Capability) startVerificationSession(ctx context.Context, task *Task, f
 		return errVerificationConflict
 	}
 	if isNew {
-		c.auditSessionStart(withAuditActor(ctx, auditActorSystem), "verification", task.ID, findingID, verificationID, summary.SessionID)
+		c.auditSessionStart(withSystemActor(ctx, auditNameAutoVerify), "verification", task.ID, findingID, verificationID, summary.SessionID)
 	}
 	return c.startPinnedSession(ctx, task, findingID, revisionID, summary.SessionID, "验证", verificationMessageVariant)
 }
@@ -366,7 +366,7 @@ func (c *Capability) launchAutoVerification(ctx context.Context, task *Task, can
 		log.Printf("webapi 自动验证：登记尝试失败（任务 %s 候选 %s）：%v", task.ID, candidate.FindingID, err)
 		return
 	}
-	if err := c.startVerificationSession(withAuditActor(ctx, auditActorSystem), task, candidate.FindingID, candidate.RevisionID, run.VerificationID); err != nil {
+	if err := c.startVerificationSession(withSystemActor(ctx, auditNameAutoVerify), task, candidate.FindingID, candidate.RevisionID, run.VerificationID); err != nil {
 		kind := "start"
 		var launchErr *AssetLaunchError
 		switch {

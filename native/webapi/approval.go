@@ -23,6 +23,8 @@ import (
 	"google.golang.org/protobuf/proto"
 	"google.golang.org/protobuf/types/known/anypb"
 	"google.golang.org/protobuf/types/known/timestamppb"
+
+	"wscyber/native/auth"
 )
 
 // ReviewTimeout 是危险操作等待人工审批的上限；超时＝拒绝。
@@ -55,7 +57,8 @@ type pendingReview struct {
 	review *guardrail.Review
 	ctx    context.Context
 	done   chan struct{}
-	note   string // 人工决定时填写的说明（拒绝说明回传给 Agent）
+	note   string     // 人工决定时填写的说明（拒绝说明回传给 Agent）
+	actor  auth.Actor // 人工决定的操作者（HTTP resolve 带登录用户；控制通道转发时为空）
 }
 
 // approvalRuntime 持有待审批调用与已批准调用；按 session 精确隔离。
@@ -106,11 +109,11 @@ func (r *approvalRuntime) forget(inv operation.Invocation) {
 // persist（可为 nil）在 PENDING 事件发出后同步调用以落审批记录（等待 webapi 全局写锁不阻塞 PENDING 事件）；
 // 失败时在等待决定期间每秒重试。尝试上下文脱离调用的 deadline、随调用取消而取消，单次最长 approvalPersistWait。
 // 返回终态与人工决定时填写的说明。
-func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.Stream, call *aop.ToolCall, ref *operationpb.Ref, reason string, persist func(context.Context, *guardrail.Review) error) (guardrail.ReviewState, string) {
+func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.Stream, call *aop.ToolCall, ref *operationpb.Ref, reason string, persist func(context.Context, *guardrail.Review) error) (guardrail.ReviewState, reviewOutcome) {
 	inv := operation.InvocationFromContext(ctx)
 	id := ref.GetOperationId()
 	if id == "" || call == nil || inv.SessionID == "" {
-		return guardrail.ReviewState_REVIEW_STATE_CANCELED, ""
+		return guardrail.ReviewState_REVIEW_STATE_CANCELED, reviewOutcome{}
 	}
 	ctx, cancel := context.WithCancel(ctx)
 	defer cancel()
@@ -124,7 +127,7 @@ func (r *approvalRuntime) review(ctx, lifetime context.Context, stream *events.S
 	r.mu.Lock()
 	if ctx.Err() != nil || r.pending[id] != nil {
 		r.mu.Unlock()
-		return guardrail.ReviewState_REVIEW_STATE_CANCELED, ""
+		return guardrail.ReviewState_REVIEW_STATE_CANCELED, reviewOutcome{}
 	}
 	r.pending[id] = p
 	snapshot := proto.Clone(p.review).(*guardrail.Review)
@@ -171,10 +174,16 @@ wait:
 		r.approved[callKey(inv)] = struct{}{}
 	}
 	snapshot = proto.Clone(p.review).(*guardrail.Review)
-	note := p.note
+	note, actor := p.note, p.actor
 	r.mu.Unlock()
 	emitReview(stream, inv, snapshot)
-	return state, note
+	return state, reviewOutcome{note: note, actor: actor}
+}
+
+// reviewOutcome 是人工决定附带的说明与操作者。
+type reviewOutcome struct {
+	note  string
+	actor auth.Actor
 }
 
 // finishLocked 是唯一状态迁移；解决时同样核对取消与过期，迟到的批准不能放行。
@@ -225,11 +234,11 @@ func (r *approvalRuntime) sessionOf(operationID string) string {
 
 // Resolve 只按 session+operation 精确匹配；source 记入终态事件。
 func (r *approvalRuntime) Resolve(sessionID, operationID string, approve bool, source string) error {
-	return r.ResolveNote(sessionID, operationID, approve, source, "")
+	return r.ResolveNote(sessionID, operationID, approve, source, "", auth.Actor{})
 }
 
-// ResolveNote 同 Resolve，另带人工说明（≤500 字，由调用方校验）。
-func (r *approvalRuntime) ResolveNote(sessionID, operationID string, approve bool, source, note string) error {
+// ResolveNote 同 Resolve，另带人工说明（≤500 字，由调用方校验）与操作者（审计 actor，TENANCY §8）。
+func (r *approvalRuntime) ResolveNote(sessionID, operationID string, approve bool, source, note string, actor auth.Actor) error {
 	r.mu.Lock()
 	defer r.mu.Unlock()
 	p := r.pending[operationID]
@@ -245,7 +254,7 @@ func (r *approvalRuntime) ResolveNote(sessionID, operationID string, approve boo
 		return errors.New("review is no longer pending")
 	}
 	p.review.ResolutionSource = source
-	p.note = note
+	p.note, p.actor = note, actor
 	return nil
 }
 
@@ -484,10 +493,11 @@ func (c *Capability) admitTool(ctx, lifetime context.Context, stream *events.Str
 	if judged != nil {
 		draft.gate.DecidedBy, draft.gate.ModelJSON = gateDecidedModel, judged.modelJSON()
 	}
-	state, note := c.approvals.review(ctx, lifetime, stream, event.Call, event.Operation, reason, func(attempt context.Context, review *guardrail.Review) error {
+	state, outcome := c.approvals.review(ctx, lifetime, stream, event.Call, event.Operation, reason, func(attempt context.Context, review *guardrail.Review) error {
 		return c.persistApproval(attempt, draft, review)
 	})
-	draft.note = note
+	note := outcome.note
+	draft.note, draft.actor = note, outcome.actor
 	c.finishApprovalRecord(ctx, draft, state)
 	if state == guardrail.ReviewState_REVIEW_STATE_APPROVED {
 		return toolhooks.Admission{}, nil

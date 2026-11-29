@@ -64,7 +64,7 @@ func TestMigrate0010OnPreviousWithData(t *testing.T) {
 		`INSERT INTO webapi_audit_events (id, at, actor, action, target_kind, target_id, task_id, asset_id, summary, detail_json) VALUES ('au-1', 'x', 'user', 'a', 'k', '', '', '', '', '{}')`,
 	)
 
-	if result, err := pgschema.Migrate(ctx, db); err != nil || !slices.Equal(result.Applied, []string{"0010"}) {
+	if result, err := pgschema.Migrate(ctx, db); err != nil || !slices.Equal(result.Applied, []string{"0010", "0011"}) {
 		t.Fatalf("应用 0010: %v %v", result.Applied, err)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); err != nil {
@@ -195,7 +195,7 @@ ON CONFLICT (tenant_id, id) DO UPDATE SET updated_at = EXCLUDED.updated_at`); er
 		}
 	}
 	var migrations int
-	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 10 {
+	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 11 {
 		t.Fatalf("迁移表行数 %d %v", migrations, err)
 	}
 }

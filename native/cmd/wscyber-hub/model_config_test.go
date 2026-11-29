@@ -497,11 +497,11 @@ func modelCheckProbeDenials(t *testing.T, client *http.Client, base, key, modelK
 				t.Fatalf("TestConnection denial codec=%d: unexpected code or exposed secret", i)
 			}
 		}
-		// 与原生RPC一致：自然会话Cookie可认证，错误显式Bearer不能回退Cookie。
+		// P6a（TENANCY §6.2）：访问密钥派生 cookie 不再被接受；错误显式Bearer不能回退Cookie。
 		cookieRequest := connect.NewRequest(&types.LLMProbeRequest{})
 		cookieRequest.Header().Set("Cookie", webservice.CookieName+"="+webservice.SessionValue(key))
-		if _, err := cfgClient.TestLLM(t.Context(), cookieRequest); connect.CodeOf(err) != connect.CodeFailedPrecondition {
-			t.Fatal("native session cookie not accepted by probe denial")
+		if _, err := cfgClient.TestLLM(t.Context(), cookieRequest); connect.CodeOf(err) != connect.CodeUnauthenticated {
+			t.Fatal("access-key derived cookie still accepted")
 		}
 		cookieRequest.Header().Set("Authorization", "Bearer wrong-key")
 		if _, err := cfgClient.TestLLM(t.Context(), cookieRequest); connect.CodeOf(err) != connect.CodeUnauthenticated {

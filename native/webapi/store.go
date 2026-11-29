@@ -85,7 +85,7 @@ func SchemaModule() webservice.SchemaModule {
 			"webapi_egress_flows":           {"id", "task_id", "session_id", "turn_id", "call_id", "tool", "method", "url", "host", "decision", "sent", "http_status", "error", "flow_pb", "request_bytes", "response_bytes", "preview_truncated", "created_at", "completed_at"},
 			"webapi_notify_settings":        {"id", "webhook_cipher", "enabled", "require_confirm", "base_url", "updated_at"},
 			"webapi_notifications":          {"id", "dedupe_key", "kind", "task_id", "finding_id", "verification_id", "vuln_id", "status", "attempts", "next_attempt_at", "last_error", "created_at", "sent_at"},
-			"webapi_audit_events":           {"id", "at", "actor", "action", "target_kind", "target_id", "task_id", "asset_id", "summary", "detail_json"},
+			"webapi_audit_events":           {"id", "at", "actor", "action", "target_kind", "target_id", "task_id", "asset_id", "summary", "detail_json", "actor_user_id", "actor_name"},
 			"webapi_vuln_triage":            {"vuln_key", "asset_id", "severity", "disposition", "owner", "due_date", "note", "created_at", "updated_at"},
 			"webapi_vuln_sla":               {"id", "critical_days", "high_days", "medium_days", "low_days", "updated_at"},
 			"webapi_board_endpoints":        {"id", "task_id", "endpoint_key", "method", "origin", "path", "params_json", "status_codes_json", "auth_seen", "request_count", "first_seen_at", "last_seen_at", "source", "note"},

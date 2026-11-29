@@ -516,7 +516,7 @@ func (c *Capability) handleApprovalResolve(w http.ResponseWriter, r *http.Reques
 			return
 		}
 	}
-	if err := c.approvals.ResolveNote(record.SessionID, record.OperationID, *body.Approve, "control", note); err != nil {
+	if err := c.approvals.ResolveNote(record.SessionID, record.OperationID, *body.Approve, "control", note, requestActor(ctx)); err != nil {
 		notActionable()
 		return
 	}
