@@ -63,7 +63,7 @@ const (
 // User 是用户行（不含口令哈希以外的敏感信息）。
 type User struct {
 	ID                 string
-	TenantID           string // 管理员为空
+	TenantID           string // 个人工作区（0013 起管理员也有；仅 0013 之前建、尚未回填的管理员为空）
 	Username           string
 	DisplayName        string
 	Role               string
@@ -73,11 +73,23 @@ type User struct {
 	TenantArchived     bool
 }
 
-// Tenant 是租户。
+// Tenant 是租户（界面上叫“工作区”，TENANCY §16）。
 type Tenant struct {
 	ID       string `json:"id"`
 	Name     string `json:"name"`
 	Archived bool   `json:"archived"`
+	// OwnerUser 是个人工作区的主人（tenants.workspace_user_id）；null＝不是个人工作区（CLI tenant add 建的运维/演示租户）。
+	OwnerUser *TenantOwner `json:"owner_user"`
+	// Mine：这是当前登录用户自己的工作区（users.tenant_id）。
+	Mine bool `json:"mine"`
+}
+
+// TenantOwner 是工作区主人（界面用显示名代替租户名）。
+type TenantOwner struct {
+	ID          string `json:"id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	Disabled    bool   `json:"disabled"`
 }
 
 // sessionRow 是登录会话与其用户的联合视图。
@@ -197,10 +209,16 @@ WHERE s.token_hash = ?`, hash).Scan(&row.UserID, &active, &row.ActiveName, &expi
 	return &row, nil
 }
 
-func (s *Store) insertSession(ctx context.Context, hash []byte, userID string, now, expires, idle time.Time, audit *auditRow) error {
+// insertSession 建登录会话；activeTenant 是管理员会话的初始工作区（TENANCY §16：默认进自己的工作区；"" ＝全部用户），
+// 普通用户传 ""（身份按 users.tenant_id）。
+func (s *Store) insertSession(ctx context.Context, hash []byte, userID, activeTenant string, now, expires, idle time.Time, audit *auditRow) error {
 	return s.tx(ctx, false, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.ExecContext(ctx, `INSERT INTO user_sessions (token_hash, user_id, created_at, expires_at, idle_expires_at, last_seen_at) VALUES (?, ?, ?, ?, ?, ?)`,
-			hash, userID, formatTime(now), formatTime(expires), formatTime(idle), formatTime(now)); err != nil {
+		var active any
+		if activeTenant != "" {
+			active = activeTenant
+		}
+		if _, err := tx.ExecContext(ctx, `INSERT INTO user_sessions (token_hash, user_id, created_at, expires_at, idle_expires_at, last_seen_at, active_tenant_id) VALUES (?, ?, ?, ?, ?, ?, ?)`,
+			hash, userID, formatTime(now), formatTime(expires), formatTime(idle), formatTime(now), active); err != nil {
 			return err
 		}
 		if _, err := tx.ExecContext(ctx, `UPDATE users SET last_login_at = ? WHERE id = ?`, formatTime(now), userID); err != nil {
@@ -314,82 +332,142 @@ func (s *Store) setDisabled(ctx context.Context, userID string, disabled bool, n
 
 // NewUser 是新建用户的输入。
 type NewUser struct {
-	Username           string
-	DisplayName        string
-	Role               string
+	Username    string
+	DisplayName string
+	Role        string
+	// TenantID 为空＝同事务新建个人工作区 ws-<用户名>（TENANCY §16.1；首个管理员接手 default）；
+	// 非空＝放进已有租户（只给 CLI 运维/演示用，管理接口不提供）。
 	TenantID           string
 	Password           string
 	MustChangePassword bool
 }
 
-// CreateUser 新建用户（口令按 §6.2 规则校验后哈希）；actor 为审计操作者。返回用户 ID。
-func (s *Store) CreateUser(ctx context.Context, in NewUser, actor Actor, now time.Time) (string, error) {
+// CreatedUser 是新建结果。
+type CreatedUser struct {
+	ID       string
+	TenantID string // 用户的工作区
+	// WorkspaceCreated：本次新建了 ws-* 工作区；Claimed default 时为 false 且 DefaultClaimed 为 true。
+	WorkspaceCreated bool
+	DefaultClaimed   bool
+}
+
+// normalizeNewUser 校验并规范输入（不含口令哈希）。
+func normalizeNewUser(in NewUser) (NewUser, error) {
 	in.Username = NormalizeUsername(in.Username)
 	in.DisplayName = strings.TrimSpace(in.DisplayName)
 	in.TenantID = strings.TrimSpace(in.TenantID)
 	if err := ValidateUsername(in.Username); err != nil {
-		return "", err
+		return in, err
 	}
 	if in.DisplayName == "" {
 		in.DisplayName = in.Username
 	}
-	if utf8.RuneCountInString(in.DisplayName) > 64 {
-		return "", fmt.Errorf("%w：显示名不超过 64 字", ErrInvalidInput)
+	if err := validateDisplayName(in.DisplayName); err != nil {
+		return in, err
 	}
-	switch in.Role {
-	case RoleAdmin:
-		if in.TenantID != "" {
-			return "", fmt.Errorf("%w：管理员不属于任何租户", ErrInvalidInput)
-		}
-	case RoleUser:
-		if in.TenantID == "" {
-			return "", fmt.Errorf("%w：普通用户必须指定租户", ErrInvalidInput)
-		}
-	default:
-		return "", fmt.Errorf("%w：未知角色 %q", ErrInvalidInput, in.Role)
+	if in.Role != RoleAdmin && in.Role != RoleUser {
+		return in, fmt.Errorf("%w：角色须为 admin 或 user", ErrInvalidInput)
 	}
 	if err := CheckPasswordRule(in.Username, in.Password); err != nil {
-		return "", err
+		return in, err
+	}
+	return in, nil
+}
+
+func validateDisplayName(name string) error {
+	if name == "" || utf8.RuneCountInString(name) > 64 {
+		return fmt.Errorf("%w：显示名须为 1–64 字", ErrInvalidInput)
+	}
+	return nil
+}
+
+// CreateUser 新建用户（口令按 §6.2 规则校验后哈希）并同事务建其个人工作区（TENANCY §16.1）；actor 为审计操作者。
+//
+// 工作区：in.TenantID 非空 → 放进该已有租户（CLI 运维/演示）；否则先给 0013 之前的管理员补工作区（BackfillWorkspaces，
+// 保证“最早的管理员”拿到 default），再：新用户是第一个管理员且 default 无主 → 接手 default（改名为其显示名、数据不动）；
+// 其余一律新建 ws-<用户名>（名称＝显示名）。
+func (s *Store) CreateUser(ctx context.Context, in NewUser, actor Actor, now time.Time) (CreatedUser, error) {
+	in, err := normalizeNewUser(in)
+	if err != nil {
+		return CreatedUser{}, err
 	}
 	hash, err := HashPassword(ctx, in.Password)
 	if err != nil {
-		return "", err
+		return CreatedUser{}, err
 	}
-	id := "u-" + randomHex(8)
+	out := CreatedUser{ID: "u-" + randomHex(8)}
 	err = s.tx(ctx, false, func(ctx context.Context, tx bun.Tx) error {
-		var tenant any
-		if in.TenantID != "" {
+		out = CreatedUser{ID: out.ID}
+		label := actorLabel(actor)
+		if _, err := pgschema.BackfillWorkspaces(ctx, tx, label, now); err != nil {
+			return err
+		}
+		var taken bool
+		if err := tx.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE username = ?)`, in.Username).Scan(&taken); err != nil {
+			return err
+		} else if taken {
+			return ErrUsernameTaken
+		}
+		switch {
+		case in.TenantID != "":
 			var archived bool
 			if err := tx.QueryRowContext(ctx, `SELECT archived FROM tenants WHERE id = ?`, in.TenantID).Scan(&archived); errors.Is(err, sql.ErrNoRows) {
 				return ErrNoSuchTenant
 			} else if err != nil {
 				return err
 			}
-			tenant = in.TenantID
+			out.TenantID = in.TenantID
+		default:
+			claim := false
+			if in.Role == RoleAdmin {
+				var admins int
+				if err := tx.QueryRowContext(ctx, `SELECT count(*) FROM users WHERE role = 'admin'`).Scan(&admins); err != nil {
+					return err
+				}
+				unclaimed, err := pgschema.DefaultUnclaimedTx(ctx, tx)
+				if err != nil {
+					return err
+				}
+				claim = admins == 0 && unclaimed
+			}
+			if claim {
+				out.TenantID, out.DefaultClaimed = pgschema.DefaultTenant, true
+			} else {
+				if out.TenantID, err = pgschema.NewWorkspaceTx(ctx, tx, in.Username, in.DisplayName, now); err != nil {
+					return err
+				}
+				out.WorkspaceCreated = true
+			}
 		}
 		if _, err := tx.ExecContext(ctx, `INSERT INTO users (id, tenant_id, username, display_name, role, password_hash, disabled, created_at, updated_at, must_change_password, password_changed_at)
-VALUES (?, ?, ?, ?, ?, ?, false, ?, ?, ?, ?)`, id, tenant, in.Username, in.DisplayName, in.Role, hash, formatTime(now), formatTime(now), in.MustChangePassword, formatTime(now)); err != nil {
+VALUES (?, ?, ?, ?, ?, ?, false, ?, ?, ?, ?)`, out.ID, out.TenantID, in.Username, in.DisplayName, in.Role, hash, formatTime(now), formatTime(now), in.MustChangePassword, formatTime(now)); err != nil {
 			if isUniqueViolation(err) {
 				return ErrUsernameTaken
 			}
 			return err
 		}
-		if err := insertAudit(ctx, tx, &auditRow{Actor: actor, Action: "user.create", TargetKind: "user", TargetID: id, TenantID: "",
+		if out.WorkspaceCreated || out.DefaultClaimed {
+			if err := pgschema.ClaimWorkspaceTx(ctx, tx, out.TenantID, out.ID, in.DisplayName, now); err != nil {
+				return err
+			}
+		}
+		if err := insertAudit(ctx, tx, &auditRow{Actor: actor, Action: "user.create", TargetKind: "user", TargetID: out.ID, TenantID: "",
 			Summary: fmt.Sprintf("新建%s：%s", roleLabel(in.Role), UserActorName(in.DisplayName, in.Username)),
-			Detail:  map[string]any{"username": in.Username, "display_name": in.DisplayName, "role": in.Role, "tenant_id": in.TenantID, "must_change_password": in.MustChangePassword}, At: now}); err != nil {
+			Detail: map[string]any{"username": in.Username, "display_name": in.DisplayName, "role": in.Role, "tenant_id": out.TenantID,
+				"workspace_created": out.WorkspaceCreated, "default_claimed": out.DefaultClaimed, "must_change_password": in.MustChangePassword}, At: now}); err != nil {
 			return err
 		}
 		if in.Role != RoleAdmin {
 			return nil
 		}
 		// 首个管理员（TENANCY §15.7）：同事务把升级前的无主数据回填给最早的管理员（已回填过则跳过）。
-		_, err := pgschema.BackfillOwners(ctx, tx, actorLabel(actor), now)
+		_, err := pgschema.BackfillOwners(ctx, tx, label, now)
 		return err
 	})
 	if err != nil {
-		return "", err
+		return CreatedUser{}, err
 	}
-	return id, nil
+	return out, nil
 }
 
 // BackfillOwners 在 Hub 启动时执行一次所有者回填（TENANCY §15.7：0012 应用时已有管理员的库，如预览）；
@@ -399,6 +477,17 @@ func (s *Store) BackfillOwners(ctx context.Context, now time.Time) (pgschema.Own
 	err := s.tx(ctx, false, func(ctx context.Context, tx bun.Tx) error {
 		var err error
 		result, err = pgschema.BackfillOwners(ctx, tx, ActorNameSystem, now)
+		return err
+	})
+	return result, err
+}
+
+// BackfillWorkspaces 在 Hub 启动时给 0013 之前建的管理员补个人工作区（最早的接手 default，其余新建；幂等）。
+func (s *Store) BackfillWorkspaces(ctx context.Context, now time.Time) (pgschema.WorkspaceBackfill, error) {
+	var result pgschema.WorkspaceBackfill
+	err := s.tx(ctx, false, func(ctx context.Context, tx bun.Tx) error {
+		var err error
+		result, err = pgschema.BackfillWorkspaces(ctx, tx, ActorNameSystem, now)
 		return err
 	})
 	return result, err
@@ -418,7 +507,8 @@ func roleLabel(role string) string {
 	return "用户"
 }
 
-// CreateTenant 新建租户（管理接口 P7a 前由 CLI 使用）。
+// CreateTenant 新建租户（CLI tenant add，运维/演示用；个人工作区由建用户自动建，TENANCY §16.2 不对外提供租户接口）。
+// 0013 起名称不再唯一（个人工作区名称＝显示名）。
 func (s *Store) CreateTenant(ctx context.Context, id, name string, actor Actor, now time.Time) error {
 	id, name = strings.TrimSpace(id), strings.TrimSpace(name)
 	if err := ValidateTenantID(id); err != nil {
@@ -439,17 +529,34 @@ func (s *Store) CreateTenant(ctx context.Context, id, name string, actor Actor, 
 	})
 }
 
+const tenantSelect = `SELECT t.id, t.name, t.archived, o.id, o.username, o.display_name, COALESCE(o.disabled, false)
+FROM tenants t LEFT JOIN users o ON o.id = t.workspace_user_id`
+
+func scanTenant(scan func(dest ...any) error) (Tenant, error) {
+	var t Tenant
+	var ownerID, ownerName, ownerDisplay sql.NullString
+	var ownerDisabled bool
+	if err := scan(&t.ID, &t.Name, &t.Archived, &ownerID, &ownerName, &ownerDisplay, &ownerDisabled); err != nil {
+		return t, err
+	}
+	if ownerID.Valid {
+		t.OwnerUser = &TenantOwner{ID: ownerID.String, Username: ownerName.String, DisplayName: ownerDisplay.String, Disabled: ownerDisabled}
+	}
+	return t, nil
+}
+
+// tenants 列出全部工作区：default 在前，其余按主人显示名（无主按名称）、ID。
 func (s *Store) tenants(ctx context.Context) ([]Tenant, error) {
 	out := []Tenant{}
 	err := s.tx(ctx, true, func(ctx context.Context, tx bun.Tx) error {
-		rows, err := tx.QueryContext(ctx, `SELECT id, name, archived FROM tenants ORDER BY (id <> 'default'), id COLLATE "C"`)
+		rows, err := tx.QueryContext(ctx, tenantSelect+` ORDER BY (t.id <> 'default'), COALESCE(o.display_name, t.name), t.id COLLATE "C"`)
 		if err != nil {
 			return err
 		}
 		defer rows.Close()
 		for rows.Next() {
-			var t Tenant
-			if err := rows.Scan(&t.ID, &t.Name, &t.Archived); err != nil {
+			t, err := scanTenant(rows.Scan)
+			if err != nil {
 				return err
 			}
 			out = append(out, t)
@@ -462,7 +569,9 @@ func (s *Store) tenants(ctx context.Context) ([]Tenant, error) {
 func (s *Store) tenant(ctx context.Context, id string) (*Tenant, error) {
 	var t Tenant
 	err := s.tx(ctx, true, func(ctx context.Context, tx bun.Tx) error {
-		return tx.QueryRowContext(ctx, `SELECT id, name, archived FROM tenants WHERE id = ?`, id).Scan(&t.ID, &t.Name, &t.Archived)
+		var err error
+		t, err = scanTenant(tx.QueryRowContext(ctx, tenantSelect+` WHERE t.id = ?`, id).Scan)
+		return err
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil

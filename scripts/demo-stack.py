@@ -16,8 +16,9 @@
   python3 scripts/demo-stack.py subagent-demo [--slow N]  并行探索 Oracle；可延迟子 Agent 每次回复 N 秒
   python3 scripts/demo-stack.py authz-demo        多账号登录、订单归属对比与候选（仅测试数据）
   python3 scripts/demo-stack.py browser-demo      浏览器/爬虫出口记录与 Chromium 清理断言
-  python3 scripts/demo-stack.py tenant-idem       两租户入口隔离（P5b）
-  python3 scripts/demo-stack.py tenant-demo       两租户后台：计划→研究→自动验证→企业微信（本机模拟）推送与周报各发各的（P5c）
+  python3 scripts/demo-stack.py tenant-idem       个人工作区入口隔离：alice/bob 各在自己的工作区跑研究、互相 404，管理员全部用户可见（P5b/P7a）
+  python3 scripts/demo-stack.py tenant-demo       个人工作区后台：计划→研究→自动验证→企业微信（本机模拟）推送与周报各发各的；
+                                                  用户间设置不共用、管理员全见（P5c/P6a2/P7a）
   python3 scripts/demo-stack.py down
 
 端口：模拟目标 18080（HTTPS 自签同内容 18443）、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083、
@@ -75,15 +76,22 @@ DEMO_MODEL_NAME = 'demo-scripted-model'
 PG_DEV_URL = Path.home() / '.config' / 'wscyber' / 'pg-dev.url'
 DEMO_DATABASE = 'wscyber_demo'
 DATABASE_URL_FILE = DEMO / 'database.url'
-# P6a 登录（native/TENANCY.md §6）：up 用 Hub CLI 建演示用户（admin 管理员、alice@default、carol@default、bob@t-beta），随机口令写此文件（0600），
-# 不打印到日志。剧本默认走 bearer 访问密钥（system 身份，建出的数据无所有者，只有管理员/访问密钥可见，TENANCY §15.2）；
-# P6a2 起 tenant-demo 另以 alice/carol/admin 的口令会话（with as_user(...)）核对同租户用户内隔离。
+# 个人工作区（native/TENANCY.md §16，P7a）：up 用 Hub CLI 建管理员 admin（首个管理员接手 default 作为其个人工作区），
+# 再以 admin 的口令会话调管理接口 POST /api/webapi/admin/users 建 alice、bob、carol（各自一个个人工作区 ws-<用户名>）。
+# 随机口令写此文件（0600），不打印到日志。剧本默认走 bearer 访问密钥（system 身份，建出的数据无所有者，只有管理员/访问密钥
+# 可见，TENANCY §15.2）；tenant-idem/tenant-demo 以 alice/bob/carol/admin 的口令会话（with as_user(...)）核对用户间隔离。
 USERS_FILE = DEMO / 'users.json'
-DEMO_USERS = (('admin', '演示管理员', None), ('alice', 'Alice（演示）', 'default'), ('carol', 'Carol（演示）', 'default'), ('bob', 'Bob（演示）', 't-beta'))
-# P5b 多租户（native/TENANCY.md §3.2）：访问密钥 bearer 请求用 X-WSCyber-Tenant 选租户；不带＝system("")（全部租户视图，
-# 不能新建任务/会话）。既有剧本都在默认租户 default 里跑；第二个演示租户由 up 以 system 身份直接插库（P7 才有管理接口）。
+DEMO_ADMIN = ('admin', '演示管理员')
+DEMO_USERS = (('alice', 'Alice（演示）'), ('bob', 'Bob（演示）'), ('carol', 'Carol（演示）'))
+# 访问密钥 bearer 请求用 X-WSCyber-Tenant 选工作区；不带＝system("")（全部用户视图，不能新建任务/会话）。
+# 既有剧本都在 default（管理员 admin 的个人工作区）里跑。
 DEMO_TENANT = 'default'
-BETA_TENANT, BETA_TENANT_NAME = 't-beta', '演示租户 B'
+
+
+def workspace_of(username):
+    """演示用户的个人工作区 ID（users.json 记录；管理接口建号时返回）。"""
+    users = {u['username']: u for u in json.loads(USERS_FILE.read_text(encoding='utf-8'))['users']}
+    return users[username]['workspace_id']
 _current_tenant = [DEMO_TENANT]  # 当前请求带的租户头；'' = 不带（全部租户视图）
 
 
@@ -97,20 +105,25 @@ _current_user = [None]
 _user_cookies = {}
 
 
-def demo_user_cookie(username):
-    """用 users.json 里的口令登录（POST /api/auth/login），返回 cyber_session cookie（按用户缓存）。"""
-    if username in _user_cookies:
-        return _user_cookies[username]
-    users = {u['username']: u for u in json.loads(USERS_FILE.read_text(encoding='utf-8'))['users']}
-    body = json.dumps({'username': username, 'password': users[username]['password']}).encode()
+def login_cookie(username, password):
+    """POST /api/auth/login，返回 cyber_session cookie。"""
+    body = json.dumps({'username': username, 'password': password}).encode()
     req = urlrequest.Request(HUB_URL + '/api/auth/login', data=body, method='POST', headers={'Content-Type': 'application/json'})
     with urlrequest.urlopen(req, timeout=15) as resp:
         cookies = [value.split(';', 1)[0] for name, value in resp.headers.items() if name.lower() == 'set-cookie']
     session = next((c for c in cookies if c.startswith('cyber_session=')), '')
     if not session:
         raise RuntimeError(f'{username} 登录未返回会话 cookie')
-    _user_cookies[username] = session
     return session
+
+
+def demo_user_cookie(username):
+    """用 users.json 里的口令登录（POST /api/auth/login），返回 cyber_session cookie（按用户缓存）。"""
+    if username in _user_cookies:
+        return _user_cookies[username]
+    users = {u['username']: u for u in json.loads(USERS_FILE.read_text(encoding='utf-8'))['users']}
+    _user_cookies[username] = login_cookie(username, users[username]['password'])
+    return _user_cookies[username]
 
 
 def auth_headers():
@@ -1719,39 +1732,41 @@ def recreate_demo_database(pg_env):
         time.sleep(0.2)
 
 
-def ensure_beta_tenant(pg_env):
-    """以 system 身份（会话 GUC app.role=system、不设租户）插入第二个演示租户；P7 才有管理接口。"""
-    env = dict(pg_env, PGDATABASE=DEMO_DATABASE, PGOPTIONS='-c app.role=system')
-    sql = (f"INSERT INTO tenants (id, name, created_at) VALUES ('{BETA_TENANT}', '{BETA_TENANT_NAME}', "
-           f"to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) ON CONFLICT (id) DO NOTHING")
-    result = subprocess.run(['psql', '-X', '-q', '-v', 'ON_ERROR_STOP=1', '-c', sql], env=env, stdin=subprocess.DEVNULL,
-                            capture_output=True, text=True, cwd=DEMO)
-    if result.returncode != 0:
-        sys.exit(f'插入演示租户 {BETA_TENANT} 失败：{result.stderr.strip()}')
-    log(f'演示租户：{DEMO_TENANT}（默认）、{BETA_TENANT}（{BETA_TENANT_NAME}）；脚本请求头 X-WSCyber-Tenant 选租户')
-
-
 def ensure_demo_users(hub):
-    """以 Hub CLI（user add，口令经标准输入）建演示用户，口令写 USERS_FILE（0600）。
-    CLI 为他人建的普通用户首次登录须改口令；演示环境为了让口令文件一直可用，建号后以 system 身份清掉该标记（只在演示库）。"""
+    """建演示用户，口令写 USERS_FILE（0600）：管理员 admin 用 Hub CLI（user add --admin，口令经标准输入；首个管理员接手
+    default 作为个人工作区）；alice/bob/carol 以 admin 的口令会话调管理接口 POST /api/webapi/admin/users（各建个人工作区）。
+    管理接口建的号首次登录须改口令；演示环境为了让口令文件一直可用，建号后以 system 身份清掉该标记（只在演示库）。"""
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8'}
     users = []
-    for username, display, tenant in DEMO_USERS:
+    username, display = DEMO_ADMIN
+    password = secrets.token_urlsafe(12)
+    result = subprocess.run([str(hub), 'user', 'add', '--admin', '--username', username, '--display-name', display, '--password-stdin',
+                             '--database-url-file', str(DATABASE_URL_FILE)], input=password + '\n', env=env, capture_output=True, text=True, cwd=DEMO)
+    if result.returncode != 0:
+        sys.exit(f'建演示管理员 {username} 失败：{result.stderr.strip()}')
+    workspace = demo_sql(f"SELECT tenant_id FROM users WHERE username = '{username}'")
+    users.append({'username': username, 'password': password, 'role': 'admin', 'workspace_id': workspace})
+    cookie = login_cookie(username, password)
+    for username, display in DEMO_USERS:
         password = secrets.token_urlsafe(12)
-        args = [str(hub), 'user', 'add', '--username', username, '--display-name', display, '--password-stdin',
-                '--database-url-file', str(DATABASE_URL_FILE)]
-        args += ['--admin'] if tenant is None else ['--tenant', tenant]
-        result = subprocess.run(args, input=password + '\n', env=env, capture_output=True, text=True, cwd=DEMO)
-        if result.returncode != 0:
-            sys.exit(f'建演示用户 {username} 失败：{result.stderr.strip()}')
-        users.append({'username': username, 'password': password, 'role': 'admin' if tenant is None else 'user', 'tenant': tenant or ''})
-    demo_sql("UPDATE users SET must_change_password = false WHERE username IN ('alice', 'carol', 'bob')")
+        body = json.dumps({'username': username, 'display_name': display, 'role': 'user', 'password': password}).encode()
+        req = urlrequest.Request(HUB_URL + '/api/webapi/admin/users', data=body, method='POST',
+                                 headers={'Content-Type': 'application/json', 'Cookie': cookie})
+        try:
+            with urlrequest.urlopen(req, timeout=15) as resp:
+                created = json.loads(resp.read())['user']
+        except urlerror.HTTPError as exc:
+            sys.exit(f'管理接口建演示用户 {username} 失败：HTTP {exc.code} {exc.read().decode("utf-8", "replace")}')
+        users.append({'username': username, 'password': password, 'role': 'user', 'workspace_id': created['workspace_id']})
+    names = "', '".join(u for u, _ in DEMO_USERS)
+    demo_sql(f"UPDATE users SET must_change_password = false WHERE username IN ('{names}')")
     USERS_FILE.unlink(missing_ok=True)
     fd = os.open(USERS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as handle:
         json.dump({'hub': HUB_URL, 'users': users}, handle, ensure_ascii=False, indent=2)
         handle.write('\n')
-    log(f'演示用户：admin（管理员）、alice 与 carol（{DEMO_TENANT}，同租户两用户）、bob（{BETA_TENANT}）；口令在 {USERS_FILE.relative_to(ROOT)}（0600）')
+    log('演示用户（每人一个个人工作区）：' + '、'.join(f'{u["username"]}→{u["workspace_id"]}' for u in users) +
+        f'；admin 为系统管理员；口令在 {USERS_FILE.relative_to(ROOT)}（0600）')
 
 
 def write_database_url_file(dsn):
@@ -1832,7 +1847,6 @@ def cmd_up(args):
         cmd_down(None)
         sys.exit('Hub 未输出 ready，见 var/demo/hub.log')
     log(f'Hub ready：{HUB_URL}/  state={state.relative_to(ROOT)}')
-    ensure_beta_tenant(pg_env)
     ensure_demo_users(hub)
     configure_model()
     node = wait_for(demo_node, 30, 0.5)
@@ -1841,7 +1855,7 @@ def cmd_up(args):
     else:
         log(f'模型节点就绪：{node["hello"]["nodeId"]} provider={node["status"]["provider"]} model={node["status"]["model"]}')
     log(f'访问密钥（脚本 bearer 用，不能用于浏览器登录）在 {KEY_FILE.relative_to(ROOT)}（0600）；新建任务 origin 填 {ORIGIN}')
-    log('浏览器：用 users.json 里的演示用户名口令登录（alice/carol 同租户、各自只见自己的业务数据）')
+    log('浏览器：用 users.json 里的演示用户名口令登录（每人只见自己工作区；admin 默认进自己的工作区，可切“全部用户”）')
     log(f'演示代理：socks5 {HOST}:{PROXY_SOCKS_PORT}、http {HOST}:{PROXY_HTTP_PORT}（账号 {DEMO_PROXY_USER}，'
         f'演示口令见脚本常量），只放行 {LAB_ORIGIN}；日志 {PROXY_LOG.relative_to(ROOT)}')
 
@@ -3161,8 +3175,8 @@ def run_subagent_demo(args):
 
 
 # ---------------------------------------------------------------------------
-# tenant-idem（P5b）：访问密钥 + X-WSCyber-Tenant 在两个租户各建任务、各跑一次研究；
-# 互相 GET / 会话订阅 404 / NOT_FOUND；全部租户视图（不带租户头）列表两条；客户端 ID 撞库 409。
+# tenant-idem（P5b → P7a 个人工作区）：alice、bob 各在自己的工作区建任务、各跑一次研究；互相 GET / 会话订阅 404 / NOT_FOUND；
+# 管理员自己的工作区不含、全部用户视图两条；客户端 ID 撞库 409。
 # ---------------------------------------------------------------------------
 
 def tenant_probe(method, path, body=None):
@@ -3185,23 +3199,30 @@ def watch_failure(session_id):
 
 
 def cmd_tenant_idem(_args):
+    """个人工作区入口隔离（TENANCY §16）：alice、bob 以口令会话各在自己的工作区建任务、各跑一次研究；互相 GET / 会话订阅
+    404 / NOT_FOUND；管理员默认在自己的工作区（看不到两人的任务），切到“全部用户”两条都在、可读，新建先选工作区；
+    客户端 ID 撞库 409；访问密钥带不存在的工作区头 400。"""
     node = demo_node()
     if not node:
         sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
     node_id = node['hello']['nodeId']
-    tenants = {DEMO_TENANT: '默认租户', BETA_TENANT: BETA_TENANT_NAME}
+    people = ('alice', 'bob')
     tasks = {}
     checks = []
 
     def check(label, ok, detail=''):
         checks.append((label, bool(ok), detail))
-        log(f'[租户演示] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
+        log(f'[工作区演示] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
 
-    for tenant, name in tenants.items():
-        with as_tenant(tenant):
-            task_id = f'tenant-{tenant}-' + uuid.uuid4().hex[:8]
+    for name in people:
+        with as_user(name):
+            session = api('GET', '/api/auth/session')
+            workspace = workspace_of(name)
+            check(f'{name} 登录后在自己的工作区', (session.get('tenant') or {}).get('id') == workspace and (session.get('tenant') or {}).get('mine') is True
+                  and len(session.get('tenants') or []) == 1, f'tenant={(session.get("tenant") or {}).get("id")} 可见工作区 {len(session.get("tenants") or [])} 个')
+            task_id = f'ws-{name}-' + uuid.uuid4().hex[:8]
             task = api('PUT', f'/api/webapi/tasks/{task_id}', {
-                'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name}）。',
+                'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name} 的工作区）。',
                 'objective': f'{name}：摸底公开接口，找出鉴权与输入限制方面的问题。',
                 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
             first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
@@ -3210,62 +3231,74 @@ def cmd_tenant_idem(_args):
             ended = run_session(f'研究·{name}', task['initial_session_id'], node_id, first)
             evidence = list_all(f'/api/webapi/tasks/{task_id}/evidence')
             findings = list_all(f'/api/webapi/tasks/{task_id}/findings')
-            tasks[tenant] = {'id': task_id, 'session': task['initial_session_id'], 'evidence': evidence, 'findings': findings}
+            tasks[name] = {'id': task_id, 'session': task['initial_session_id'], 'evidence': evidence, 'findings': findings}
             numbers = '、'.join(f['number'] for f in findings)
-            check(f'{name} 研究跑通', ended is not None and len(evidence) > 0,
+            check(f'{name} 研究跑通（口令会话）', ended is not None and len(evidence) > 0,
                   f'task={task_id} stop={ended.get("stopReason", "") if ended else "-"} 证据 {len(evidence)} 条 候选 {len(findings)} 个 {numbers}')
-    alpha, beta = tasks[DEMO_TENANT], tasks[BETA_TENANT]
+    tenant_row = demo_sql(f"SELECT string_agg(id || '=' || tenant_id, ',' ORDER BY id) FROM webapi_tasks WHERE id IN ('{tasks['alice']['id']}', '{tasks['bob']['id']}')")
+    check('任务落在各自的工作区', f'{tasks["alice"]["id"]}={workspace_of("alice")}' in tenant_row and f'{tasks["bob"]["id"]}={workspace_of("bob")}' in tenant_row, tenant_row)
     # 互相 404：任务、证据、候选、任务列表里的对方；会话订阅 NOT_FOUND。
-    for viewer, owner in ((DEMO_TENANT, beta), (BETA_TENANT, alpha)):
-        with as_tenant(viewer):
-            name = tenants[viewer]
+    for viewer, other in (('alice', 'bob'), ('bob', 'alice')):
+        owner = tasks[other]
+        with as_user(viewer):
             status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}')
-            check(f'{name} GET 对方任务 404', status == 404, f'HTTP {status}')
+            check(f'{viewer} GET {other} 的任务 404', status == 404, f'HTTP {status}')
             status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/evidence')
-            check(f'{name} GET 对方证据列表 404', status == 404, f'HTTP {status}')
+            check(f'{viewer} GET {other} 的证据列表 404', status == 404, f'HTTP {status}')
             if owner['evidence']:
                 status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/evidence/{owner["evidence"][0]["evidence_id"]}')
-                check(f'{name} GET 对方证据详情 404', status == 404, f'HTTP {status}')
+                check(f'{viewer} GET {other} 的证据详情 404', status == 404, f'HTTP {status}')
             if owner['findings']:
                 status, _ = tenant_probe('GET', f'/api/webapi/tasks/{owner["id"]}/findings/{owner["findings"][0]["finding_id"]}')
-                check(f'{name} GET 对方候选 404', status == 404, f'HTTP {status}')
+                check(f'{viewer} GET {other} 的候选 404', status == 404, f'HTTP {status}')
             status, _ = tenant_probe('GET', f'/api/webapi/tasks?session_id={owner["session"]}')
-            check(f'{name} 按会话查对方任务 404', status == 404, f'HTTP {status}')
+            check(f'{viewer} 按会话查 {other} 的任务 404', status == 404, f'HTTP {status}')
             listed = api('GET', '/api/webapi/task-list?limit=200')
             ids = {item['task_id'] for item in listed['items']}
-            check(f'{name} 任务列表不含对方', owner['id'] not in ids, f'{len(ids)} 条')
+            check(f'{viewer} 任务列表不含 {other} 的', owner['id'] not in ids and tasks[viewer]['id'] in ids, f'{len(ids)} 条')
             code = watch_failure(owner['session'])
-            check(f'{name} 订阅对方会话事件被拒', code == 'WATCH_EVENTS_FAILED', code or '订阅成功')
+            check(f'{viewer} 订阅 {other} 的会话事件被拒', code == 'WATCH_EVENTS_FAILED', code or '订阅成功')
             try:
                 rpc('cyber.rpc.chat.SessionService/GetSession', {'sessionId': owner['session']})
-                check(f'{name} Connect GetSession 对方会话 NotFound', False, '读到了')
+                check(f'{viewer} Connect GetSession {other} 的会话 NotFound', False, '读到了')
             except RuntimeError as exc:
-                check(f'{name} Connect GetSession 对方会话 NotFound', 'HTTP 404' in str(exc), str(exc)[:80])
-            # 客户端 ID 撞库：用对方的任务 ID 新建 → 409 id_taken。
+                check(f'{viewer} Connect GetSession {other} 的会话 NotFound', 'HTTP 404' in str(exc), str(exc)[:80])
             status, value = tenant_probe('PUT', f'/api/webapi/tasks/{owner["id"]}', {
                 'known_info': '撞库', 'objective': '撞库', 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
-            check(f'{name} 用对方任务 ID 新建 409 id_taken', status == 409 and (value or {}).get('error') == 'id_taken', f'HTTP {status} {value}')
-    # 漏洞编号租户内递增（TENANCY §2.4）：两租户本轮各自连号，B 的编号不受默认租户候选数影响
-    # （剧本重复跑时 B 接着自己的上一轮，首次跑从 WSC-000001 起）。
-    for tenant, item in tasks.items():
+            check(f'{viewer} 用 {other} 的任务 ID 新建 409 id_taken', status == 409 and (value or {}).get('error') == 'id_taken', f'HTTP {status} {value}')
+            status, value = tenant_probe('POST', '/api/auth/tenant', {'tenant_id': workspace_of(other)})
+            check(f'{viewer} 不能切到 {other} 的工作区 403', status == 403, f'HTTP {status}')
+    # 漏洞编号工作区内递增（TENANCY §2.4）：各自连号（剧本重复跑时接着自己的上一轮，首次从 WSC-000001 起）。
+    for name, item in tasks.items():
         values = sorted(int(f['number'].rsplit('-', 1)[-1]) for f in item['findings'])
         consecutive = values == list(range(values[0], values[0] + len(values))) if values else True
-        check(f'{tenants[tenant]} 漏洞编号租户内连号', consecutive, '、'.join(f['number'] for f in sorted(item['findings'], key=lambda f: f['number'])) or '无候选')
-    # 全部租户视图（不带租户头＝system("")）：列表两条都在；新建先选租户。
-    with as_tenant(''):
-        listed = api('GET', '/api/webapi/task-list?limit=200')
-        ids = {item['task_id'] for item in listed['items']}
-        check('全部租户视图任务列表两条都在', alpha['id'] in ids and beta['id'] in ids, f'{len(ids)} 条')
-        status, value = tenant_probe('PUT', '/api/webapi/tasks/tenant-none-' + uuid.uuid4().hex[:6], {
+        check(f'{name} 漏洞编号工作区内连号', consecutive, '、'.join(f['number'] for f in sorted(item['findings'], key=lambda f: f['number'])) or '无候选')
+    # 管理员：默认在自己的工作区（default）→ 看不到两人的任务；切到全部用户 → 两条都在、可读、新建须先选工作区；进入 bob 的工作区 → 只见 bob 的。
+    with as_user('admin'):
+        api('POST', '/api/auth/tenant', {'tenant_id': workspace_of('admin')})
+        session = api('GET', '/api/auth/session')
+        owners = {t['id']: (t.get('owner_user') or {}).get('username') for t in session.get('tenants') or []}
+        check('管理员会话：当前是自己的工作区、列表带各工作区主人', (session.get('tenant') or {}).get('mine') is True
+              and all(owners.get(workspace_of(u)) == u for u in ('admin', 'alice', 'bob', 'carol')), json.dumps(owners, ensure_ascii=False))
+        ids = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+        check('管理员自己的工作区看不到 alice/bob 的任务', tasks['alice']['id'] not in ids and tasks['bob']['id'] not in ids, f'{len(ids)} 条')
+        api('POST', '/api/auth/tenant', {'tenant_id': ''})
+        ids = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+        check('管理员全部用户视图两条都在', tasks['alice']['id'] in ids and tasks['bob']['id'] in ids, f'{len(ids)} 条')
+        status, value = tenant_probe('PUT', '/api/webapi/tasks/ws-none-' + uuid.uuid4().hex[:6], {
             'known_info': 'x', 'objective': 'x', 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
-        check('全部租户视图新建任务 409 tenant_required', status == 409 and (value or {}).get('error') == 'tenant_required', f'HTTP {status}')
-        status, value = tenant_probe('GET', f'/api/webapi/tasks/{beta["id"]}')
-        check('全部租户视图可读任一租户任务', status == 200, f'HTTP {status}')
+        check('全部用户视图新建任务 409 tenant_required', status == 409 and (value or {}).get('error') == 'tenant_required', f'HTTP {status}')
+        status, _ = tenant_probe('GET', f'/api/webapi/tasks/{tasks["bob"]["id"]}')
+        check('全部用户视图可读 bob 的任务', status == 200, f'HTTP {status}')
+        api('POST', '/api/auth/tenant', {'tenant_id': workspace_of('bob')})
+        ids = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+        check('管理员进入 bob 的工作区只见 bob 的任务', tasks['bob']['id'] in ids and tasks['alice']['id'] not in ids, f'{len(ids)} 条')
+        api('POST', '/api/auth/tenant', {'tenant_id': workspace_of('admin')})
     with as_tenant('no-such-tenant'):
         status, _ = tenant_probe('GET', '/api/webapi/task-list')
-        check('不存在的租户头 400', status == 400, f'HTTP {status}')
+        check('访问密钥带不存在的工作区头 400', status == 400, f'HTTP {status}')
     failed = [c for c in checks if not c[1]]
-    log(f'[租户演示] 核对 {len(checks)} 项，失败 {len(failed)} 项')
+    log(f'[工作区演示] 核对 {len(checks)} 项，失败 {len(failed)} 项')
     for label, ok, detail in checks:
         print(f'  {"✓" if ok else "✗"} {label}' + (f'  {detail}' if detail else ''))
     if failed:
@@ -3273,13 +3306,14 @@ def cmd_tenant_idem(_args):
 
 
 # ---------------------------------------------------------------------------
-# tenant-demo（P5c）：两租户各配企业微信（本机模拟接收端，按租户区分路径）、各一个资产与 cron 计划、自动验证开；
-# 把 next_run_at 拨到现在 → 后台调度发起研究 → 自动验证 → 推送，断言两边各自收到、互不串；
-# 把两租户 weekly_digest_since 拨早 → 周报两租户各一份；第三个租户 t-archived 配好计划后归档 → 计划不运行、不推送。
+# tenant-demo（P5c → P7a 个人工作区）：alice、bob 以口令会话在各自的工作区配企业微信（本机模拟接收端，按工作区区分路径）、
+# 各一个资产与 cron 计划、自动验证开；把 next_run_at 拨到现在 → 后台以资产所有者调度发起研究 → 自动验证 → 推送，断言两边
+# 各自收到、互不串；把两工作区 weekly_digest_since 拨早 → 周报各一份；运维租户 t-archived（访问密钥配好计划后归档）→ 计划
+# 不运行、不推送。最后 alice/carol 交叉核对用户间隔离与设置不共用、管理员全见（owner_isolation_demo）。
 # ---------------------------------------------------------------------------
 
 ARCHIVED_TENANT, ARCHIVED_TENANT_NAME = 't-archived', '演示租户（已归档）'
-TENANT_DEMO_NAMES = {DEMO_TENANT: '默认租户', BETA_TENANT: BETA_TENANT_NAME, ARCHIVED_TENANT: ARCHIVED_TENANT_NAME}
+TENANT_DEMO_USERS = ('alice', 'bob')
 
 
 def demo_sql(sql):
@@ -3294,7 +3328,7 @@ def demo_sql(sql):
 
 
 def tenant_api(tenant, method, path, body=None, expect=(200, 201), retry_400=0):
-    """以 tenant 头访问；retry_400 秒内对 400（Hub 租户核对缓存 10 秒，刚取消归档时）重试。"""
+    """以访问密钥 + tenant 头访问；retry_400 秒内对 400（Hub 租户核对缓存 10 秒，刚取消归档时）重试。"""
     deadline = time.time() + retry_400
     with as_tenant(tenant):
         while True:
@@ -3307,6 +3341,12 @@ def tenant_api(tenant, method, path, body=None, expect=(200, 201), retry_400=0):
             return value
 
 
+def user_api(username, method, path, body=None, expect=(200, 201)):
+    """以演示用户的口令会话访问（其个人工作区）。"""
+    with as_user(username):
+        return api(method, path, body, expect)
+
+
 def cmd_tenant_demo(_args):
     node = demo_node()
     if not node:
@@ -3317,132 +3357,142 @@ def cmd_tenant_demo(_args):
 
     def check(label, ok, detail=''):
         checks.append((label, bool(ok), detail))
-        log(f'[租户后台] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
+        log(f'[工作区后台] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
 
     suffix = uuid.uuid4().hex[:6]
+    workspaces = {name: workspace_of(name) for name in TENANT_DEMO_USERS}
     demo_sql(f"INSERT INTO tenants (id, name, created_at) VALUES ('{ARCHIVED_TENANT}', '{ARCHIVED_TENANT_NAME}', "
              f"to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) ON CONFLICT (id) DO UPDATE SET archived = false")
     assets = {}
-    for tenant, name in TENANT_DEMO_NAMES.items():
+
+    def configure(call, key, tenant, label):
         (WECOM_DIR / f'{tenant}.jsonl').unlink(missing_ok=True)
-        retry = 15 if tenant == ARCHIVED_TENANT else 0
-        tenant_api(tenant, 'PUT', '/api/webapi/notify/wecom', {
+        call('PUT', '/api/webapi/notify/wecom', {
             'webhook': wecom_webhook(tenant), 'enabled': True, 'require_confirm': False, 'base_url': HUB_URL,
-            'notify_schedule_failed': True, 'notify_weekly_digest': True}, retry_400=retry)
-        asset_id = f'tenant-demo-{tenant}-{suffix}'
-        asset_name = f'租户后台演示资产·{name}·{suffix}'
-        tenant_api(tenant, 'PUT', f'/api/webapi/assets/{asset_id}', {
-            'name': asset_name, 'environment': '本地虚构测试数据', 'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name}）。',
-            'objective': f'{name}：周期摸底公开接口，找出鉴权、错误处理与输入限制方面的问题。', 'origins': [ORIGIN], 'scope': 'origins', 'approval': 'off'})
-        tenant_api(tenant, 'PUT', f'/api/webapi/assets/{asset_id}/schedule', {'cron': '0 3 * * *', 'enabled': True, 'auto_verify': True, 'auto_retest': True})
-        assets[tenant] = {'id': asset_id, 'name': asset_name}
-        log(f'[租户后台] {name}：webhook {wecom_webhook(tenant).split("?")[0]}，资产 {asset_id}，计划 0 3 * * *（自动验证开）')
+            'notify_schedule_failed': True, 'notify_weekly_digest': True})
+        asset_id = f'ws-demo-{key}-{suffix}'
+        asset_name = f'工作区后台演示资产·{label}·{suffix}'
+        call('PUT', f'/api/webapi/assets/{asset_id}', {
+            'name': asset_name, 'environment': '本地虚构测试数据', 'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{label}）。',
+            'objective': f'{label}：周期摸底公开接口，找出鉴权、错误处理与输入限制方面的问题。', 'origins': [ORIGIN], 'scope': 'origins', 'approval': 'off'})
+        call('PUT', f'/api/webapi/assets/{asset_id}/schedule', {'cron': '0 3 * * *', 'enabled': True, 'auto_verify': True, 'auto_retest': True})
+        assets[key] = {'id': asset_id, 'name': asset_name, 'tenant': tenant}
+        log(f'[工作区后台] {label}：webhook {wecom_webhook(tenant).split("?")[0]}，资产 {asset_id}，计划 0 3 * * *（自动验证开）')
+
+    for name in TENANT_DEMO_USERS:
+        configure(lambda method, path, body, name=name: user_api(name, method, path, body), name, workspaces[name], f'{name} 的工作区')
+    configure(lambda method, path, body: tenant_api(ARCHIVED_TENANT, method, path, body, retry_400=15), ARCHIVED_TENANT, ARCHIVED_TENANT, ARCHIVED_TENANT_NAME)
     demo_sql(f"UPDATE tenants SET archived = true WHERE id = '{ARCHIVED_TENANT}'")
     ids = ', '.join(f"'{a['id']}'" for a in assets.values())
     demo_sql(f"UPDATE webapi_asset_schedules SET next_run_at = to_char(date_trunc('minute', now() AT TIME ZONE 'UTC'), "
              f"'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') WHERE asset_id IN ({ids})")
-    log(f'[租户后台] 已把三个计划的 next_run_at 拨到现在；{ARCHIVED_TENANT} 已归档。等待后台调度（每 30 秒）…')
+    log(f'[工作区后台] 已把三个计划的 next_run_at 拨到现在；{ARCHIVED_TENANT} 已归档。等待后台调度（每 30 秒）…')
 
-    active = (DEMO_TENANT, BETA_TENANT)
     runs = {}
 
     def launched():
-        for tenant in active:
-            if tenant in runs:
+        for name in TENANT_DEMO_USERS:
+            if name in runs:
                 continue
-            items = tenant_api(tenant, 'GET', f'/api/webapi/assets/{assets[tenant]["id"]}/schedule/runs')['items']
+            items = user_api(name, 'GET', f'/api/webapi/assets/{assets[name]["id"]}/schedule/runs')['items']
             if items:
-                runs[tenant] = items[0]
-        return len(runs) == len(active)
+                runs[name] = items[0]
+        return len(runs) == len(TENANT_DEMO_USERS)
 
     wait_for(launched, 90, 2)
     tasks = {}
-    for tenant in active:
-        run = runs.get(tenant) or {}
-        check(f'{TENANT_DEMO_NAMES[tenant]} 计划由后台发起', run.get('status') == 'launched' and run.get('task_id'),
+    for name in TENANT_DEMO_USERS:
+        run = runs.get(name) or {}
+        check(f'{name} 的计划由后台发起', run.get('status') == 'launched' and run.get('task_id'),
               f'status={run.get("status")} task={run.get("task_id")} {run.get("error", "")}')
         if run.get('task_id'):
-            tasks[tenant] = tenant_api(tenant, 'GET', f'/api/webapi/tasks/{run["task_id"]}')
-    if len(tasks) != len(active):
+            tasks[name] = user_api(name, 'GET', f'/api/webapi/tasks/{run["task_id"]}')
+            check(f'{name} 的计划任务归 {name}、在其工作区', tasks[name].get('owner_user_id') == user_api(name, 'GET', '/api/auth/session')['user']['id']
+                  and demo_sql(f"SELECT tenant_id FROM webapi_tasks WHERE id = '{run['task_id']}'") == workspaces[name], f'owner={tasks[name].get("owner_user_id")}')
+    if len(tasks) != len(TENANT_DEMO_USERS):
         return finish_tenant_demo(checks)
-    for tenant, task in tasks.items():
-        with as_tenant(tenant):
+    for name, task in tasks.items():
+        with as_user(name):
             ended = wait_turn_end(task['initial_session_id'], 180)
-        findings = tenant_api(tenant, 'GET', f'/api/webapi/tasks/{task["id"]}/findings?limit=50')['items']
+        findings = user_api(name, 'GET', f'/api/webapi/tasks/{task["id"]}/findings?limit=50')['items']
         task['findings'] = findings
-        check(f'{TENANT_DEMO_NAMES[tenant]} 计划研究结束并有候选', ended is not None and findings,
+        check(f'{name} 的计划研究结束并有候选', ended is not None and findings,
               f'task={task["id"]} 候选 {len(findings)} 个 ' + '、'.join(f['number'] for f in findings))
 
-    def pushed(tenant):
-        return [m for m in wecom_received(tenant) if m.get('msgtype') == 'markdown' and '【新确认漏洞】' in m.get('content', '')]
+    def pushed(name):
+        return [m for m in wecom_received(workspaces[name]) if m.get('msgtype') == 'markdown' and '【新确认漏洞】' in m.get('content', '')]
 
-    wait_for(lambda: all(pushed(t) for t in active), 300, 3)
-    for tenant in active:
-        other = BETA_TENANT if tenant == DEMO_TENANT else DEMO_TENANT
-        mine = pushed(tenant)
-        texts = '\n'.join(m.get('content', '') for m in wecom_received(tenant))
-        verified = sum(1 for f in tasks[tenant]['findings']
-                       if (tenant_api(tenant, 'GET', f'/api/webapi/tasks/{tasks[tenant]["id"]}/findings/{f["finding_id"]}').get('auto_verify') or {}).get('state') == 'completed')
-        check(f'{TENANT_DEMO_NAMES[tenant]} 自动验证完成', verified > 0, f'{verified}/{len(tasks[tenant]["findings"])} 个候选自动验证完成')
-        check(f'{TENANT_DEMO_NAMES[tenant]} 的 Webhook 收到新确认漏洞推送', mine and assets[tenant]['name'] in texts,
-              f'{len(mine)} 条，资产名在内={assets[tenant]["name"] in texts}')
-        check(f'{TENANT_DEMO_NAMES[tenant]} 的 Webhook 未收到对方内容', assets[other]['name'] not in texts and tasks[other]['id'] not in texts)
-        listed = tenant_api(tenant, 'GET', '/api/webapi/notifications?limit=200')['items']
+    wait_for(lambda: all(pushed(n) for n in TENANT_DEMO_USERS), 300, 3)
+    for name in TENANT_DEMO_USERS:
+        other = 'bob' if name == 'alice' else 'alice'
+        mine = pushed(name)
+        texts = '\n'.join(m.get('content', '') for m in wecom_received(workspaces[name]))
+        verified = sum(1 for f in tasks[name]['findings']
+                       if (user_api(name, 'GET', f'/api/webapi/tasks/{tasks[name]["id"]}/findings/{f["finding_id"]}').get('auto_verify') or {}).get('state') == 'completed')
+        check(f'{name} 的自动验证完成', verified > 0, f'{verified}/{len(tasks[name]["findings"])} 个候选自动验证完成')
+        check(f'{name} 的 Webhook 收到新确认漏洞推送', mine and assets[name]['name'] in texts,
+              f'{len(mine)} 条，资产名在内={assets[name]["name"] in texts}')
+        check(f'{name} 的 Webhook 未收到 {other} 的内容', assets[other]['name'] not in texts and tasks[other]['id'] not in texts)
+        listed = user_api(name, 'GET', '/api/webapi/notifications?limit=200')['items']
         foreign = [n for n in listed if n.get('task_id') == tasks[other]['id'] or (n.get('asset') or {}).get('id') == assets[other]['id']]
-        check(f'{TENANT_DEMO_NAMES[tenant]} 推送记录不含对方', not foreign and any(n.get('task_id') == tasks[tenant]['id'] for n in listed),
-              f'{len(listed)} 条')
-        with as_tenant(tenant):
+        check(f'{name} 的推送记录不含 {other} 的', not foreign and any(n.get('task_id') == tasks[name]['id'] for n in listed), f'{len(listed)} 条')
+        with as_user(name):
             status, _ = http_json('GET', f'/api/webapi/assets/{assets[other]["id"]}')
-        check(f'{TENANT_DEMO_NAMES[tenant]} 读对方资产 404', status == 404, f'HTTP {status}')
+        check(f'{name} 读 {other} 的资产 404', status == 404, f'HTTP {status}')
 
-    # 周报：两租户 weekly_digest_since 拨早，推送 goroutine 下一轮（10 秒）逐租户各登记并发送一份。
+    # 周报：两工作区 weekly_digest_since 拨早，推送 goroutine 下一轮（10 秒）逐工作区各登记并发送一份。
     # 剧本可重复跑：先清掉之前登记过的周报（同一周只登记一次），再触发。
     demo_sql("DELETE FROM webapi_notification_ops WHERE notification_id IN (SELECT id FROM webapi_notifications WHERE kind = 'weekly_digest')")
     demo_sql("DELETE FROM webapi_notifications WHERE kind = 'weekly_digest'")
-    demo_sql(f"UPDATE webapi_notify_ops_settings SET weekly_digest_since = '2000-01-01T00:00:00.000Z' "
-             f"WHERE tenant_id IN ('{DEMO_TENANT}', '{BETA_TENANT}', '{ARCHIVED_TENANT}')")
+    tenant_list = ', '.join(f"'{t}'" for t in [*workspaces.values(), ARCHIVED_TENANT])
+    demo_sql(f"UPDATE webapi_notify_ops_settings SET weekly_digest_since = '2000-01-01T00:00:00.000Z' WHERE tenant_id IN ({tenant_list})")
 
-    def digests(tenant):
-        return [m for m in wecom_received(tenant) if m.get('msgtype') == 'markdown' and '【每周摘要】' in m.get('content', '')]
+    def digests(name):
+        return [m for m in wecom_received(workspaces[name]) if m.get('msgtype') == 'markdown' and '【每周摘要】' in m.get('content', '')]
 
-    wait_for(lambda: all(digests(t) for t in active), 60, 2)
+    wait_for(lambda: all(digests(n) for n in TENANT_DEMO_USERS), 60, 2)
     time.sleep(12)  # 再过一轮，确认不重复
-    for tenant in active:
-        other = BETA_TENANT if tenant == DEMO_TENANT else DEMO_TENANT
-        mine = digests(tenant)
+    for name in TENANT_DEMO_USERS:
+        other = 'bob' if name == 'alice' else 'alice'
+        mine = digests(name)
         text = mine[0].get('content', '') if mine else ''
-        check(f'{TENANT_DEMO_NAMES[tenant]} 收到恰好一份周报', len(mine) == 1, f'{len(mine)} 份')
+        check(f'{name} 收到恰好一份周报', len(mine) == 1, f'{len(mine)} 份')
         # 周报统计区间是上一个周一 09:00 之前 7 天：本次新数据都在区间外，资产只计入“其余 N 个资产均为 0”。
-        # N 必须等于本租户未归档资产数（跨租户汇总会把三个租户的资产都算进来）。
-        own = len(tenant_api(tenant, 'GET', '/api/webapi/assets')['assets'])
+        # N 必须等于本工作区未归档资产数（跨工作区汇总会把三个工作区的资产都算进来）。
+        own = len(user_api(name, 'GET', '/api/webapi/assets')['assets'])
         listed = sum(int(n) for n in re.findall(r'其余 (\d+) 个资产均为 0', text)) + text.count('\n- ')
-        check(f'{TENANT_DEMO_NAMES[tenant]} 周报只含本租户资产', listed == own and assets[other]['name'] not in text,
-              f'周报资产 {listed} 个 / 本租户资产 {own} 个')
+        check(f'{name} 的周报只含本工作区资产', listed == own and assets[other]['name'] not in text,
+              f'周报资产 {listed} 个 / 本工作区资产 {own} 个')
     keys = demo_sql("SELECT string_agg(tenant_id || '=' || dedupe_key, ',' ORDER BY tenant_id) FROM webapi_notifications WHERE kind = 'weekly_digest'")
-    log(f'[租户后台] 周报去重键：{keys}')
+    log(f'[工作区后台] 周报去重键：{keys}')
 
-    # 归档租户：计划未运行、未建任务、Webhook 未收到任何消息（全部租户视图读运行记录）。
+    # 归档租户：计划未运行、未建任务、Webhook 未收到任何消息（全部用户视图读运行记录）。
     with as_tenant(''):
         archived_runs = api('GET', f'/api/webapi/assets/{assets[ARCHIVED_TENANT]["id"]}/schedule/runs')['items']
     archived_next = demo_sql(f"SELECT next_run_at FROM webapi_asset_schedules WHERE asset_id = '{assets[ARCHIVED_TENANT]['id']}'")
     check(f'{ARCHIVED_TENANT}（已归档）计划跳过：无运行记录、保持到期', not archived_runs, f'runs={len(archived_runs)} next_run_at={archived_next}')
     check(f'{ARCHIVED_TENANT}（已归档）Webhook 未收到消息', not wecom_received(ARCHIVED_TENANT), f'{len(wecom_received(ARCHIVED_TENANT))} 条')
-    owner_isolation_demo(check, node['hello']['nodeId'], suffix, tasks[DEMO_TENANT]['id'])
+    owner_isolation_demo(check, node['hello']['nodeId'], suffix)
     return finish_tenant_demo(checks)
 
 
 # ---------------------------------------------------------------------------
-# P6a2 用户内隔离（native/TENANCY.md §15）：同租户 default 的 alice / carol 以口令会话各建资产与任务（alice 跑一次研究），
-# 交叉核对互不可见（任务/证据/候选/资产/会话订阅/Connect GetSession/列表/用量 404 或不含）、共享设置（SLA、本租户范围
-# 审批规则、代理档）双方可改、管理员看全部（列表带 owner_user_id）；上面以访问密钥建的计划任务无所有者，两名普通用户都看不到。
+# 用户间隔离（native/TENANCY.md §15、§16）：alice / carol（各自的个人工作区）以口令会话各建资产与任务（alice 跑一次研究），
+# 交叉核对互不可见（任务/证据/候选/资产/会话订阅/Connect GetSession/列表/用量 404 或不含）、设置全部个人（SLA、审批规则、
+# 代理档互不影响）、管理员全部用户视图看全部（列表带 owner_user_id）并能按记录操作；访问密钥在 default（管理员工作区）
+# 建的无主任务，两名普通用户都看不到。
 # ---------------------------------------------------------------------------
 
-def owner_isolation_demo(check, node_id, suffix, bearer_task_id):
+def owner_isolation_demo(check, node_id, suffix):
     def session_user(username):
         with as_user(username):
             return api('GET', '/api/auth/session')['user']['id']
 
     ids = {name: session_user(name) for name in ('alice', 'carol', 'admin')}
+    bearer_task_id = f'ws-bearer-{suffix}'
+    with as_tenant(DEMO_TENANT):
+        api('PUT', f'/api/webapi/tasks/{bearer_task_id}', {'known_info': f'访问密钥建的任务（{ORIGIN}，测试数据）', 'objective': '无所有者对照',
+                                                         'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
     objects = {}
     for name in ('alice', 'carol'):
         with as_user(name):
@@ -3469,8 +3519,8 @@ def owner_isolation_demo(check, node_id, suffix, bearer_task_id):
         usage = api('GET', '/api/webapi/usage')
         own_tasks = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
     check('alice 研究跑通（口令会话）', ended is not None and evidence, f'证据 {len(evidence)} 条 候选 {len(findings)} 个')
-    session_owner = demo_sql(f"SELECT owner_user_id FROM chat_sessions WHERE id = '{alice['session']}'")
-    check('alice 的研究会话归 alice', session_owner == ids['alice'], session_owner)
+    session_owner = demo_sql(f"SELECT owner_user_id || '/' || tenant_id FROM chat_sessions WHERE id = '{alice['session']}'")
+    check('alice 的研究会话归 alice、在其工作区', session_owner == f'{ids["alice"]}/{workspace_of("alice")}', session_owner)
     usage_tasks = {item.get('task_id') for item in usage.get('by_task') or []}
     check('alice 的用量只含自己的任务', alice['task'] in usage_tasks and usage_tasks <= own_tasks,
           f'按任务 {len(usage_tasks)} 项（剧本重复跑时含 alice 之前的任务），含本任务={alice["task"] in usage_tasks}')
@@ -3508,50 +3558,57 @@ def owner_isolation_demo(check, node_id, suffix, bearer_task_id):
         status, _ = tenant_probe('GET', f'/api/webapi/tasks/{objects["carol"]["task"]}')
         check('alice 读 carol 的任务 404', status == 404, f'HTTP {status}')
         status, _ = tenant_probe('GET', f'/api/webapi/tasks/{bearer_task_id}')
-        check('alice 读访问密钥建的计划任务（无所有者）404', status == 404, f'HTTP {status}')
-    # 共享设置：alice 改 SLA → carol 读到；carol 建本租户范围规则与代理档 → alice 看得到、能改；最后由 carol 清理、alice 还原 SLA。
+        check('alice 读访问密钥建的任务（管理员工作区、无所有者）404', status == 404, f'HTTP {status}')
+    # 设置全部个人（§16.1）：alice 改 SLA → carol 不变；carol 建审批规则与代理档 → alice 看不到；各自清理还原。
+    with as_user('carol'):
+        carol_sla = api('GET', '/api/webapi/vuln-sla')
     with as_user('alice'):
         before = api('GET', '/api/webapi/vuln-sla')
         sla = {k: before[k] for k in ('critical_days', 'high_days', 'medium_days', 'low_days')}
-        api('PUT', '/api/webapi/vuln-sla', dict(sla, critical_days=sla['critical_days'] % 30 + 1))
+        changed = sla['critical_days'] % 30 + 1
+        api('PUT', '/api/webapi/vuln-sla', dict(sla, critical_days=changed))
+        check('alice 改了自己的 SLA', api('GET', '/api/webapi/vuln-sla')['critical_days'] == changed)
     with as_user('carol'):
         seen = api('GET', '/api/webapi/vuln-sla')
-        check('SLA 共用：carol 读到 alice 的修改', seen['critical_days'] == sla['critical_days'] % 30 + 1, f'{seen["critical_days"]}')
-        rule = api('POST', '/api/webapi/approval-rules', {'name': f'共享规则·{suffix}', 'scope': 'global', 'tool': 'command', 'action': 'deny',
+        check('SLA 个人：carol 不受 alice 修改影响', seen['critical_days'] == carol_sla['critical_days'], f'carol={seen["critical_days"]} alice={changed}')
+        rule = api('POST', '/api/webapi/approval-rules', {'name': f'carol 的规则·{suffix}', 'scope': 'global', 'tool': 'command', 'action': 'deny',
                                                           'match': {'programs': [f'owner-demo-{suffix}']}})
-        proxy = api('POST', '/api/webapi/proxies', {'name': f'共享代理·{suffix}', 'type': 'http', 'host': 'proxy.shared.example.test', 'port': 8080})
+        proxy = api('POST', '/api/webapi/proxies', {'name': f'carol 的代理·{suffix}', 'type': 'http', 'host': 'proxy.carol.example.test', 'port': 8080})
     with as_user('alice'):
         rules = {item['id'] for item in api('GET', '/api/webapi/approval-rules')['items']}
         proxies = {item['id'] for item in api('GET', '/api/webapi/proxies')['proxies']}
-        check('本租户范围规则共用：alice 看得到 carol 建的规则', rule['id'] in rules)
-        check('代理档共用：alice 看得到 carol 建的代理档', proxy['id'] in proxies)
-        api('PUT', f'/api/webapi/approval-rules/{rule["id"]}', {'name': f'共享规则·{suffix}（alice 改）', 'scope': 'global', 'tool': 'command',
-                                                                 'action': 'deny', 'match': {'programs': [f'owner-demo-{suffix}']}})
+        check('审批规则个人：alice 看不到 carol 的规则', rule['id'] not in rules)
+        check('代理档个人：alice 看不到 carol 的代理档', proxy['id'] not in proxies)
+        status, _ = tenant_probe('PUT', f'/api/webapi/approval-rules/{rule["id"]}', {'name': 'alice 改', 'scope': 'global', 'tool': 'command',
+                                                                                     'action': 'deny', 'match': {'programs': ['x']}})
+        check('alice 改 carol 的规则 404', status == 404, f'HTTP {status}')
         api('PUT', '/api/webapi/vuln-sla', sla)
+        own_audit = json.dumps(api('GET', '/api/webapi/audit?limit=200'), ensure_ascii=False)
     with as_user('carol'):
-        renamed = [item for item in api('GET', '/api/webapi/approval-rules')['items'] if item['id'] == rule['id']]
-        check('carol 看到 alice 对共享规则的修改', renamed and renamed[0]['name'].endswith('（alice 改）'))
         api('DELETE', f'/api/webapi/approval-rules/{rule["id"]}')
         api('DELETE', f'/api/webapi/proxies/{proxy["id"]}')
-        shared_audit = json.dumps(api('GET', '/api/webapi/audit?limit=200'), ensure_ascii=False)
-        check('carol 审计看得到 alice 的共享设置事件、看不到 alice 对象上的事件', '"vuln.sla"' in shared_audit and alice['task'] not in shared_audit)
-    # 管理员（全部租户视图）：两人的任务都在、带所有者；能读 alice 的任务。
+        carol_audit = json.dumps(api('GET', '/api/webapi/audit?limit=200'), ensure_ascii=False)
+        check('carol 审计看不到 alice 的设置事件与对象事件', ids['alice'] not in carol_audit and alice['task'] not in carol_audit)
+    check('alice 审计看得到自己的 SLA 修改', '"vuln.sla"' in own_audit)
+    # 管理员（全部用户视图）：两人的任务都在、带所有者；能读 alice 的任务并按记录操作（审计所有者 alice、操作者管理员）。
     with as_user('admin'):
+        api('POST', '/api/auth/tenant', {'tenant_id': ''})
         items = {item['task_id']: item.get('owner_user_id') for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
-        check('管理员任务列表含 alice 与 carol 的任务并带所有者',
+        check('管理员全部用户视图含 alice 与 carol 的任务并带所有者',
               items.get(alice['task']) == ids['alice'] and items.get(objects['carol']['task']) == ids['carol'] and bearer_task_id in items,
               f'alice={items.get(alice["task"])} carol={items.get(objects["carol"]["task"])} 访问密钥任务所有者={items.get(bearer_task_id)!r}')
         status, _ = tenant_probe('GET', f'/api/webapi/tasks/{alice["task"]}')
         check('管理员读 alice 的任务 200', status == 200, f'HTTP {status}')
         status, _ = tenant_probe('PUT', f'/api/webapi/tasks/{alice["task"]}/auto-verify', {'enabled': False})
         check('管理员按记录改 alice 任务的设置', status == 200, f'HTTP {status}')
-    audit_owner = demo_sql(f"SELECT owner_user_id || '/' || actor_user_id FROM webapi_audit_events WHERE action = 'task.autoverify' AND task_id = '{alice['task']}' ORDER BY at DESC LIMIT 1")
-    check('管理员按记录操作：审计所有者是 alice、操作者是管理员', audit_owner == f'{ids["alice"]}/{ids["admin"]}', audit_owner)
+        api('POST', '/api/auth/tenant', {'tenant_id': workspace_of('admin')})
+    audit_owner = demo_sql(f"SELECT owner_user_id || '/' || actor_user_id || '/' || tenant_id FROM webapi_audit_events WHERE action = 'task.autoverify' AND task_id = '{alice['task']}' ORDER BY at DESC LIMIT 1")
+    check('管理员按记录操作：审计所有者是 alice、操作者是管理员、落 alice 的工作区', audit_owner == f'{ids["alice"]}/{ids["admin"]}/{workspace_of("alice")}', audit_owner)
 
 
 def finish_tenant_demo(checks):
     failed = [c for c in checks if not c[1]]
-    log(f'[租户后台] 核对 {len(checks)} 项，失败 {len(failed)} 项')
+    log(f'[工作区后台] 核对 {len(checks)} 项，失败 {len(failed)} 项')
     for label, ok, detail in checks:
         print(f'  {"✓" if ok else "✗"} {label}' + (f'  {detail}' if detail else ''))
     if failed or not checks:
@@ -3584,9 +3641,9 @@ def main():
     proxy.add_argument('mode', choices=['on', 'off'])
     sub.add_parser('proxy-demo', help=f'出口代理全链：代理档与测试连通、任务经代理研究/终端、直连对照、'
                                       f'代理宕机 fail-closed；靶场 {LAB_ORIGIN} 只能经演示代理到达')
-    sub.add_parser('tenant-idem', help=f'两租户（{DEMO_TENANT}、{BETA_TENANT}）各建任务跑研究、互相 404、全部租户视图两条、ID 撞库 409')
-    sub.add_parser('tenant-demo', help=f'两租户各配企业微信（本机模拟）、资产与计划、自动验证：后台调度→研究→自动验证→推送各发各的；'
-                                       f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过；同租户 alice/carol 口令会话互不可见、共享设置共用、管理员全见（P6a2）')
+    sub.add_parser('tenant-idem', help='个人工作区：alice/bob 各在自己的工作区跑研究、互相 404；管理员自己的工作区不含、全部用户视图两条；ID 撞库 409')
+    sub.add_parser('tenant-demo', help=f'个人工作区后台：alice/bob 各配企业微信（本机模拟）、资产与计划、自动验证：后台调度→研究→自动验证→推送各发各的；'
+                                       f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过；alice/carol 互不可见、设置不共用、管理员全见（P7a）')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')

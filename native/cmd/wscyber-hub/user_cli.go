@@ -19,8 +19,9 @@ import (
 
 // 账号与租户命令行（native/TENANCY.md §6.4）：
 //
-//	wscyber-hub user add --admin --username U [--display-name N] [--password-stdin] [--database-url-file F]
-//	wscyber-hub user add --tenant T --username U …
+//	wscyber-hub user add [--admin] --username U [--display-name N] [--password-stdin] [--database-url-file F]
+//	    （同事务建个人工作区 ws-<用户名>，名称＝显示名；第一个管理员接手 default，见 native/TENANCY.md §16）
+//	wscyber-hub user add [--admin] --tenant T --username U …   （放进已有租户 T，不建工作区；运维/演示用）
 //	wscyber-hub user set-password --username U [--password-stdin]   （删除其全部会话；新口令须首次登录后改）
 //	wscyber-hub user disable|enable --username U                     （停用即删除其全部会话）
 //	wscyber-hub tenant add --id ID --name 名称
@@ -47,8 +48,8 @@ func runUser(ctx context.Context, args []string, output io.Writer) error {
 	var admin bool
 	var tenant, displayName string
 	if sub == "add" {
-		flags.BoolVar(&admin, "admin", false, "建管理员（平台级，不属于任何租户）")
-		flags.StringVar(&tenant, "tenant", "", "建普通用户：所属租户 ID（须已存在）")
+		flags.BoolVar(&admin, "admin", false, "建系统管理员（也有自己的个人工作区，另可查看全部用户）；默认普通用户")
+		flags.StringVar(&tenant, "tenant", "", "放进已有租户 ID（运维/演示用）；默认新建个人工作区 ws-<用户名>")
 		flags.StringVar(&displayName, "display-name", "", "显示名（默认同用户名）")
 	}
 	switch sub {
@@ -61,9 +62,6 @@ func runUser(ctx context.Context, args []string, output io.Writer) error {
 	}
 	if strings.TrimSpace(*username) == "" {
 		return errors.New("--username 必填")
-	}
-	if sub == "add" && admin == (tenant != "") {
-		return errors.New("user add 须且只能指定 --admin 或 --tenant T 之一")
 	}
 	store, done, err := openCLIStore(ctx, *databaseFile)
 	if err != nil {
@@ -82,12 +80,19 @@ func runUser(ctx context.Context, args []string, output io.Writer) error {
 			role = auth.RoleAdmin
 		}
 		// CLI 建的号：首个管理员由操作者本人设口令，不强制改；为他人建的普通用户首次登录须改口令（§12 Q9）。
-		id, err := store.CreateUser(ctx, auth.NewUser{Username: *username, DisplayName: displayName, Role: role, TenantID: tenant,
+		created, err := store.CreateUser(ctx, auth.NewUser{Username: *username, DisplayName: displayName, Role: role, TenantID: tenant,
 			Password: password, MustChangePassword: !admin}, cliActor, now)
 		if err != nil {
 			return cliError(err)
 		}
-		_, err = fmt.Fprintf(output, "已创建%s %s（id %s）\n", map[bool]string{true: "管理员", false: "用户"}[admin], auth.NormalizeUsername(*username), id)
+		where := "放进租户 " + created.TenantID
+		switch {
+		case created.DefaultClaimed:
+			where = "个人工作区 default（接手原默认租户）"
+		case created.WorkspaceCreated:
+			where = "个人工作区 " + created.TenantID
+		}
+		_, err = fmt.Fprintf(output, "已创建%s %s（id %s，%s）\n", map[bool]string{true: "管理员", false: "用户"}[admin], auth.NormalizeUsername(*username), created.ID, where)
 		return err
 	case "set-password":
 		password, err := readNewPassword(*passwordStdin, output)
@@ -121,7 +126,7 @@ func runTenant(ctx context.Context, args []string, output io.Writer) error {
 	}
 	flags := flag.NewFlagSet("tenant add", flag.ContinueOnError)
 	id := flags.String("id", "", "租户 ID（2–32 位小写字母、数字或 -）")
-	name := flags.String("name", "", "租户名称（全局唯一）")
+	name := flags.String("name", "", "租户名称")
 	databaseFile := flags.String("database-url-file", "", "PostgreSQL 连接串文件；默认同 serve")
 	if help, err := parseSubcommand(flags, args[1:], output); help || err != nil {
 		return err
@@ -143,7 +148,7 @@ func cliError(err error) error {
 	case errors.Is(err, auth.ErrUsernameTaken):
 		return errors.New("用户名已存在")
 	case errors.Is(err, auth.ErrTenantTaken):
-		return errors.New("租户 ID 或名称已存在")
+		return errors.New("租户 ID 已存在")
 	case errors.Is(err, auth.ErrNoSuchTenant):
 		return errors.New("租户不存在")
 	case errors.Is(err, auth.ErrNoSuchUser):

@@ -331,6 +331,12 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	} else if backfill.Done {
 		notice("已把升级前的数据归属首个管理员（%d 张表）", len(backfill.Rows))
 	}
+	// 个人工作区（TENANCY §16.1）：0013 之前建的管理员补工作区（最早的接手 default，其余新建 ws-<用户名>），幂等。
+	if workspaces, err := authService.BackfillWorkspaces(ctx); err != nil {
+		return fmt.Errorf("回填管理员个人工作区: %w", err)
+	} else if workspaces.Done {
+		notice("已为 %d 个管理员补上个人工作区", len(workspaces.Assignments))
+	}
 	authCtx, stopAuth := context.WithCancel(ctx)
 	authDone := make(chan struct{})
 	go func() { defer close(authDone); authService.Run(authCtx) }()

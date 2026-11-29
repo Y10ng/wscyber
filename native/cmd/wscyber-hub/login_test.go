@@ -126,7 +126,13 @@ func TestLoginUserChain(t *testing.T) {
 
 	admin := browser()
 	login(admin, "root", "admin-pass-123")
-	// 管理员：全部租户视图下新建任务 409 tenant_required；切到 t-beta 后建任务。
+	// 管理员默认进自己的工作区（TENANCY §16：首个管理员接手 default）；切到全部用户视图下新建任务 409 tenant_required；切到 t-beta 后建任务。
+	if status, body, h := do(admin, "GET", "/api/auth/session", ""); status != 200 || body["tenant"].(map[string]any)["id"] != "default" || body["tenant"].(map[string]any)["mine"] != true || h.Get("Cache-Control") != "no-store" {
+		t.Fatalf("管理员默认工作区 = %d %v", status, body)
+	}
+	if status, body, h := do(admin, "POST", "/api/auth/tenant", `{"tenant_id":""}`); status != 200 || h.Get("X-WSCyber-Tenant") != "*" {
+		t.Fatalf("切到全部用户 = %d %v", status, body)
+	}
 	if status, body, _ := do(admin, "PUT", "/api/webapi/tasks/root-all", taskBody("全部租户视图")); status != 409 || body["error"] != "tenant_required" {
 		t.Fatalf("全部租户视图新建 = %d %v", status, body)
 	}

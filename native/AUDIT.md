@@ -77,10 +77,12 @@
 | `auth.logout` | 登出（会话仍有效时） | user / 该用户 | `username` |
 | `auth.login_locked` | 同一用户名连续第 5 次失败、开始锁 15 分钟 | system / `登录限速` | `username`、`remote`、`failures`、`lock_minutes`；target_id = 用户 ID（未知用户名为输入的用户名，平台级） |
 | `auth.password_change` | 本人改口令成功（同时删除其它会话） | user / 该用户 | `username` |
-| `user.create` | `wscyber-hub user add`（P7a 管理接口同） | system / `命令行` | `username`、`display_name`、`role`、`tenant_id`、`must_change_password`；平台级 |
-| `user.reset_password` | `wscyber-hub user set-password` | system / `命令行` | `username`、`must_change_password` |
-| `user.disable` / `user.enable` | `wscyber-hub user disable|enable`（停用同事务删除其全部会话） | system / `命令行` | `username` |
-| `tenant.create` | `wscyber-hub tenant add` | system / `命令行` | `id`、`name`；平台级 |
+| `user.create` | `wscyber-hub user add` 或管理接口 `POST /api/webapi/admin/users`（P7a，同事务建其个人工作区） | system / `命令行`；管理接口为操作的管理员（访问密钥为 system / `访问密钥`） | `username`、`display_name`、`role`、`tenant_id`（其工作区）、`workspace_created`（新建了 `ws-*`）、`default_claimed`（首个管理员接手 `default`）、`must_change_password`；平台级；不含口令 |
+| `user.update` | 管理接口 `PUT /api/webapi/admin/users/{id}` 改显示名或角色（每改一项一条） | user / 操作的管理员（或 system / `访问密钥`） | `username`、`field`（`display_name` \| `role`）、`from`、`to`；平台级。改角色同时删除其全部会话并断线 |
+| `user.reset_password` | `wscyber-hub user set-password`；管理接口 `POST /api/webapi/admin/users/{id}/password`（生成临时口令） | system / `命令行`；管理接口为操作的管理员 | `username`、`must_change_password`；不含口令（临时口令只在接口响应里出现一次） |
+| `user.disable` / `user.enable` | `wscyber-hub user disable|enable`；管理接口 `PUT …/admin/users/{id} {"disabled":…}`（停用同事务删除其全部会话并断线） | system / `命令行`；管理接口为操作的管理员 | `username`；管理接口写的为平台级（CLI 写的随用户所在工作区） |
+| `tenant.create` | `wscyber-hub tenant add`（运维/演示租户；个人工作区随建用户自动建，不另记） | system / `命令行` | `id`、`name`；平台级 |
+| `workspace.backfill` | 给 0013 之前建的管理员补个人工作区（P7a，TENANCY §16.1）：最早的接手 `default`（改显示名、数据不动），其余新建 `ws-<用户名>`；Hub 启动时或 CLI/管理接口建号时同事务，只在有管理员被补上时登记 | system / `系统` 或 `命令行`（管理接口建号时为操作的管理员展示名） | `assignments`：`[{user_id, username, tenant_id, created}]`；target_id = 第一个被补的管理员；平台级 |
 | `owner.backfill` | 首个管理员出现时一次性把 0012 之前的无主数据归给最早的管理员（CLI `user add --admin` 同事务，或 Hub 启动时已有管理员，TENANCY §15.7） | system / `命令行` 或 `系统` | `owner_user_id`、`rows`（表 → 行数）、`total`；target_id = 该管理员 ID；平台级；存在即“已回填过” |
 | `model_config.update` / `model_config.activate` | 管理员经原生 ConfigService 保存研究模型配置 / 切换当前档（提交成功后，`cmd/wscyber-hub/model_config.go`） | user / 该管理员 | `procedure`（Connect 过程名）；不记请求体与密钥；平台级 |
 

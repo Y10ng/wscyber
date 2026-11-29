@@ -24,7 +24,9 @@ import (
 //   - routeTenant（T）：租户设置/新建顶层对象，必须先选租户 → 409 tenant_required；
 //   - routeRecord（A）：对既有记录操作，按路径参数找到记录租户（与所有者）后以之执行（asRecord）；
 //     记录不存在照常交给处理器（404）；
-//   - routeRecordOrTenant：同 routeRecord，但记录不存在时是新建（T）→ 409 tenant_required。
+//   - routeRecordOrTenant：同 routeRecord，但记录不存在时是新建（T）→ 409 tenant_required；
+//   - routePlatform：平台管理（用户管理，TENANCY §16.2）：仅系统管理员/访问密钥，与所选工作区无关，直通处理器
+//     （处理器以 system("") 读写身份表）。租户/所有者隔离的路由表驱动测试不覆盖这一类（另有 admin_users_test.go）。
 type routeClass int
 
 const (
@@ -33,6 +35,7 @@ const (
 	routeTenant
 	routeRecord
 	routeRecordOrTenant
+	routePlatform
 )
 
 // recordRoot 是 routeRecord 用来找记录租户的根对象（路径参数 → 表）。
@@ -57,6 +60,7 @@ type routeTenancy struct {
 }
 
 func tenancyStatic() routeTenancy                { return routeTenancy{class: routeStatic} }
+func tenancyPlatform() routeTenancy              { return routeTenancy{class: routePlatform} }
 func tenancyRead() routeTenancy                  { return routeTenancy{class: routeRead} }
 func tenancyTenant() routeTenancy                { return routeTenancy{class: routeTenant} }
 func tenancyRecord(root recordRoot) routeTenancy { return routeTenancy{class: routeRecord, root: root} }
@@ -174,7 +178,15 @@ var routeTenancies = map[string]routeTenancy{
 	"PUT /api/webapi/judge":                                                            tenancyTenant(),
 	"POST /api/webapi/judge/test":                                                      tenancyTenant(),
 	"GET /api/webapi/gate-decisions/{id}/rule-draft":                                   tenancyRead(),
+	"GET /api/webapi/admin/users":                                                      tenancyPlatform(),
+	"POST /api/webapi/admin/users":                                                     tenancyPlatform(),
+	"GET /api/webapi/admin/users/{id}":                                                 tenancyPlatform(),
+	"PUT /api/webapi/admin/users/{id}":                                                 tenancyPlatform(),
+	"POST /api/webapi/admin/users/{id}/password":                                       tenancyPlatform(),
 }
+
+// platformRoute：平台管理路由（不参与租户/所有者隔离的表驱动测试）。
+func platformRoute(pattern string) bool { return routeTenancies[pattern].class == routePlatform }
 
 // withTenancy 按 routeTenancies 包住处理器；未登记的路由原样返回（测试会失败）。
 //
@@ -183,7 +195,7 @@ var routeTenancies = map[string]routeTenancy{
 // 会话/任务落在所有者名下、用所有者的模型，审计 actor 仍是本人）；普通用户只看得到自己的记录，直通。
 func (c *Capability) withTenancy(pattern string, handler http.Handler) http.Handler {
 	tenancy, ok := routeTenancies[pattern]
-	if !ok || tenancy.class == routeStatic || tenancy.class == routeRead {
+	if !ok || tenancy.class == routeStatic || tenancy.class == routeRead || tenancy.class == routePlatform {
 		return handler
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

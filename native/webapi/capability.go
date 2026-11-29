@@ -27,6 +27,7 @@ import (
 	webservice "github.com/chainreactors/cyber/pkg/web/service"
 	"github.com/uptrace/bun"
 
+	"wscyber/native/auth"
 	"wscyber/native/pgschema"
 )
 
@@ -326,7 +327,10 @@ func (c *Capability) handleGetTaskBySession(w http.ResponseWriter, r *http.Reque
 
 // Capability 是原生 Web Capability：任务与受保护HTTP证据业务表 + 鉴权内路由。
 type Capability struct {
-	store     *taskStore
+	store *taskStore
+	// authSvc 是 Hub 装入的认证组件（AuthService）；管理接口共用其缓存与在线登记。
+	authMu    sync.Mutex
+	authSvc   *auth.Service
 	approvals *approvalRuntime
 	// instance 是本进程的随机实例 ID（写入审批记录）；启动时只把其它实例遗留的 pending 判为“Hub 重启中断”。
 	instance string
@@ -523,6 +527,12 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "PUT /api/webapi/judge", Handler: http.HandlerFunc(c.handleJudgePut)},
 		{Pattern: "POST /api/webapi/judge/test", Handler: http.HandlerFunc(c.handleJudgeTest)},
 		{Pattern: "GET /api/webapi/gate-decisions/{id}/rule-draft", Handler: http.HandlerFunc(c.handleGateRuleDraft)},
+		// 用户管理（TENANCY §16.2，仅系统管理员；平台级，与所选工作区无关）。
+		{Pattern: "GET /api/webapi/admin/users", Handler: http.HandlerFunc(c.handleAdminUserList)},
+		{Pattern: "POST /api/webapi/admin/users", Handler: http.HandlerFunc(c.handleAdminUserCreate)},
+		{Pattern: "GET /api/webapi/admin/users/{id}", Handler: http.HandlerFunc(c.handleAdminUserGet)},
+		{Pattern: "PUT /api/webapi/admin/users/{id}", Handler: http.HandlerFunc(c.handleAdminUserUpdate)},
+		{Pattern: "POST /api/webapi/admin/users/{id}/password", Handler: http.HandlerFunc(c.handleAdminUserPassword)},
 	}
 	// 全部租户视图下按路由分类处理（TENANCY §4.2、§7.2，见 route_tenancy.go）。
 	for index := range routes {

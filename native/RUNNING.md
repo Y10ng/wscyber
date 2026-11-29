@@ -75,48 +75,62 @@ env CGO_ENABLED=0 GOTOOLCHAIN=local GOPROXY=off python3 -I scripts/cyber-go-over
 
 其它子命令（另见 §3.2 的 `user`、`tenant`）：
 
-- `wscyber-hub version [--json]`：版本、提交、构建时间、上游提交、UI 提交与嵌入清单哈希、schema（内嵌迁移最大版本，当前 11）、Go 版本。登录后 `GET /api/wscyber/version` 返回同 JSON（两种启动形式都有）。
+- `wscyber-hub version [--json]`：版本、提交、构建时间、上游提交、UI 提交与嵌入清单哈希、schema（内嵌迁移最大版本，当前 13）、Go 版本。登录后 `GET /api/wscyber/version` 返回同 JSON（两种启动形式都有）。
 - `wscyber-hub healthcheck [--url http://127.0.0.1:8080]`：GET `/readyz`（404 时退回 `/health`），2 s 超时，健康退出 0，否则 1；默认地址取 `WSCYBER_LISTEN` 或 `127.0.0.1:8080`。
 
 无子命令（首参以 `-` 开头）时仍是上面 §3 的旧旗标形式，行为不变（不使用嵌入前端、只许 loopback）；演示栈与测试照旧。
 
-## 3.2 登录、账号与脚本访问（P6a，`native/TENANCY.md` §6）
+## 3.2 登录、账号、个人工作区与脚本访问（P6a/P7a，`native/TENANCY.md` §6、§16）
 
 **浏览器**只用用户名口令登录（会话 cookie `cyber_session`：HttpOnly、SameSite=Strict、HTTPS 时 Secure；绝对 7 天、空闲 12 小时）。**访问密钥不能再用于浏览器登录**（`POST /api/auth/login {"token":…}` → 400 `access_key_login_disabled`），只给节点与脚本（bearer）。登录页是 P6b：在它完成之前，浏览器打开 Hub 会停在旧的访问密钥登录框且无法登录——这是预期，脚本与 curl 不受影响。
+
+**个人工作区（P7a，§16）**：一套部署、每人一个个人工作区（底层是一个租户，界面不叫“租户”）。建用户即同事务建其工作区 `ws-<用户名>`（用户名里的 `. _ @` 换成 `-`，截到 32 位，重名加 `-2`…；名称＝显示名，改显示名同步）。普通用户在自己的工作区里用全部功能与全部设置（代理、审批规则、判断模型、企业微信、SLA），看不到别人；系统管理员也有自己的工作区，**登录后默认进自己的工作区**，可切到“全部用户”（`tenant_id:""`）或某用户的工作区。**第一个管理员接手 `default`**（升级库里 `default` 的既有数据就是他的，改名为其显示名、数据不动）；0013 之前已建的管理员由 Hub 启动时一次性补上（最早的接手 `default`，其余各建新工作区，审计 `workspace.backfill`）。
 
 **首个管理员**（升级或新装后、Hub 停止或运行中均可）：
 
 ```bash
 # 连库方式与 serve 相同；库上没有运行中的 Hub 时先迁移，Hub 运行中只校验 schema 版本
-./wscyber-hub user add --admin --username admin --display-name 管理员 --database-url-file DB_URL_FILE   # 终端输入两次口令
-printf '%s\n' "$PASS" | ./wscyber-hub user add --tenant default --username alice --password-stdin --database-url-file DB_URL_FILE
+./wscyber-hub user add --admin --username admin --display-name 管理员 --database-url-file DB_URL_FILE   # 终端输入两次口令；接手 default
+printf '%s\n' "$PASS" | ./wscyber-hub user add --username alice --display-name Alice --password-stdin --database-url-file DB_URL_FILE   # 建 ws-alice
 ./wscyber-hub user set-password --username admin --database-url-file DB_URL_FILE   # 应急重置：删除其全部会话，下次登录须改口令
 ./wscyber-hub user disable --username alice --database-url-file DB_URL_FILE        # 停用即删除其会话；运行中的 Hub 15 秒内断开其在线连接
 ./wscyber-hub user enable --username alice --database-url-file DB_URL_FILE
-./wscyber-hub tenant add --id t-beta --name 租户乙 --database-url-file DB_URL_FILE
+./wscyber-hub tenant add --id t-ops --name 运维租户 --database-url-file DB_URL_FILE      # 运维/演示用；--tenant t-ops 可把用户放进已有租户（不建工作区）
 ```
 
-口令 8–128 字符、不能与用户名相同（argon2id m=64MiB t=3 p=2）。CLI 为他人建的普通用户、`set-password` 重置后的用户首次登录须先改口令（此前业务接口 403 `password_change_required`）；首个管理员由操作者自己设口令，不强制改。同用户名连续 5 次失败锁 15 分钟（429 + `Retry-After`）。重复用户名报“用户名已存在”。
+口令 8–128 字符、不能与用户名相同（argon2id m=64MiB t=3 p=2）。CLI 为他人建的普通用户、`set-password` 重置后的用户首次登录须先改口令（此前业务接口 403 `password_change_required`）；首个管理员由操作者自己设口令，不强制改。同用户名连续 5 次失败锁 15 分钟（429 + `Retry-After`）。重复用户名报“用户名已存在”。CLI 的 `disable` 不做“最后一个管理员”保护（应急用）；管理接口做。
+
+**建用户（管理接口，仅系统管理员；访问密钥 bearer 亦可）**：
+
+```bash
+curl -sS -b jar -H 'Content-Type: application/json' -d '{"username":"dave","display_name":"戴夫","role":"user"}' http://127.0.0.1:8080/api/webapi/admin/users
+# 201 {"user":{…,"workspace_id":"ws-dave","must_change_password":true},"temporary_password":"…"}   ← 临时口令只出现这一次
+curl -sS -b jar http://127.0.0.1:8080/api/webapi/admin/users                       # 列表：工作区、停用、最近登录、任务数、本月 token（按工作区）
+curl -sS -b jar -X PUT -H 'Content-Type: application/json' -d '{"disabled":true}' http://127.0.0.1:8080/api/webapi/admin/users/u-…   # 停用即踢线；也可改 display_name / role
+curl -sS -b jar -X POST http://127.0.0.1:8080/api/webapi/admin/users/u-…/password  # 重置：新临时口令（只回一次）、须首次改口令、删其会话
+```
+
+规则：`role` 为 `admin|user`（默认 `user`）；不给 `password` 则生成 16 位临时口令；新用户一律须首次改口令；不能停用/降级自己（409 `cannot_disable_self`/`cannot_demote_self`），不能停用/降级最后一个启用的系统管理员（409 `last_admin`）；改角色同时删除其会话（已连 WebSocket 断开，重新登录即新角色）；不提供删除用户、改用户名、把用户放进别人的工作区（请求体带未知字段 → 400）。普通用户访问 `/api/webapi/admin/*` → 403。
 
 **curl 登录与租户切换**（接口契约见 `native/TENANCY.md` §6.6）：
 
 ```bash
 curl -sS -c jar -H 'Content-Type: application/json' -d '{"username":"admin","password":"…"}' http://127.0.0.1:8080/api/auth/login
 curl -sS -b jar http://127.0.0.1:8080/api/auth/session
-curl -sS -b jar -H 'Content-Type: application/json' -d '{"tenant_id":"t-beta"}' http://127.0.0.1:8080/api/auth/tenant   # 仅管理员；"" = 全部租户视图
+curl -sS -b jar -H 'Content-Type: application/json' -d '{"tenant_id":"ws-alice"}' http://127.0.0.1:8080/api/auth/tenant   # 仅管理员；"" = 全部用户视图
 curl -sS -b jar -H 'Content-Type: application/json' -d '{"current_password":"…","new_password":"…"}' http://127.0.0.1:8080/api/auth/password
 curl -sS -b jar -X POST http://127.0.0.1:8080/api/auth/logout
 ```
 
-管理员的当前租户保存在服务端会话里（切换后该会话已连的 WebSocket 断开、重连即带新租户）；普通用户固定在自己的租户，带 `X-WSCyber-Tenant` 指向他租户 → 403 `tenant_header_not_allowed`。仅管理员：研究模型配置写入与探测（`ConfigService/UpdateConfig|ActivateProfile|TestLLM|ListModels|TestConnection`）、`/api/auth/agent-token`、节点 PTY、`/api/webapi/admin/*`；节点 WS 只认访问密钥。
+`GET /api/auth/session` 的 `tenants` 每项带 `owner_user`（工作区主人 `{id, username, display_name, disabled}`，运维租户为 null）与 `mine`（是否本人的工作区），`user.workspace_id` 是本人工作区。管理员的当前工作区保存在服务端会话里（登录时为自己的工作区；切换后该会话已连的 WebSocket 断开、重连即带新工作区）；普通用户固定在自己的工作区，带 `X-WSCyber-Tenant` 指向他租户 → 403 `tenant_header_not_allowed`。仅管理员：研究模型配置写入与探测（`ConfigService/UpdateConfig|ActivateProfile|TestLLM|ListModels|TestConnection`）、`/api/auth/agent-token`、节点 PTY、`/api/webapi/admin/*`；节点 WS 只认访问密钥。
 
 **脚本/自动化**用访问密钥 bearer，并用请求头 `X-WSCyber-Tenant` 选租户：
 
 ```bash
 KEY=$(cat var/demo/access.key)
-# 在租户 t-beta 里建任务（HTTP、Connect、AOP WebSocket 同一规则）
+# 在 alice 的工作区 ws-alice 里建任务（HTTP、Connect、AOP WebSocket 同一规则；访问密钥建的数据无所有者，alice 看不到，管理员看得到）
 curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
-  -H "Authorization: Bearer $KEY" -H 'X-WSCyber-Tenant: t-beta' -H 'Content-Type: application/json' \
+  -H "Authorization: Bearer $KEY" -H 'X-WSCyber-Tenant: ws-alice' -H 'Content-Type: application/json' \
   -d '{"known_info":"演示","objective":"演示","authorization":{"confirmed":true,"origins":["http://127.0.0.1:18080"]}}'
 ```
 
@@ -133,7 +147,7 @@ curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
 
 ## 4. 演示环境（全部测试数据）
 
-`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。访问密钥在 `var/demo/access.key`（0600，脚本 bearer 用）。**演示用户（P6a、P6a2）**：`up` 用 Hub CLI 建 `admin`（管理员）、`alice` 与 `carol`（同在 `default`，用于核对用户内隔离）、`bob`（`t-beta`），随机口令写 `var/demo/users.json`（0600，不打印到日志；`status` 打印该路径）；演示库里清掉了三名普通用户的“首次须改口令”标记，口令文件一直可用。浏览器用这些用户名口令登录（P6b 登录页）。**所有者（P6a2，`TENANCY.md` §15）**：普通用户只看得到、操作得了自己建的任务/资产/漏洞/会话/审批/推送记录/用量，同租户的租户共享设置（SLA、企业微信与运营通知、代理档与默认出口、本租户范围审批规则、内置开关、判断模型）大家共用；管理员看全部。剧本默认用访问密钥 bearer（system 身份）建数据——这些数据**没有所有者**（`owner_user_id` 为 NULL），只有管理员与访问密钥看得到，alice/carol 登录后看不到。新建任务时 origin 填 `http://127.0.0.1:18080`。
+`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。访问密钥在 `var/demo/access.key`（0600，脚本 bearer 用）。**演示用户（P7a 个人工作区）**：`up` 用 Hub CLI 建系统管理员 `admin`（首个管理员，接手 `default` 作为其个人工作区），再以 admin 的口令会话调管理接口 `POST /api/webapi/admin/users` 建 `alice`、`bob`、`carol`（各自的工作区 `ws-alice`、`ws-bob`、`ws-carol`），随机口令与工作区 ID 写 `var/demo/users.json`（0600，不打印到日志；`status` 打印该路径）；演示库里清掉了三名普通用户的“首次须改口令”标记，口令文件一直可用。浏览器用这些用户名口令登录：普通用户只见自己的工作区（数据与全部设置都是个人的）；admin 默认进自己的工作区，可切“全部用户”或某人的工作区。剧本默认用访问密钥 bearer（system 身份）在 `default`（admin 的工作区）里建数据——这些数据**没有所有者**（`owner_user_id` 为 NULL），只有管理员与访问密钥看得到。新建任务时 origin 填 `http://127.0.0.1:18080`。
 
 - Hub 二进制默认用 `var/demo/wscyber-hub`，不存在时用 `var/wscyber-hub`，也可用 `--hub` 指定。日志在 `var/demo/{target,model,hub,proxy-socks5,proxy-http}.log`（代理连接记录另见 `proxy.log`），pid 在 `var/demo/pids.json`。
 - `status`；`fix on|off` 切换目标“已修复”模式（`/api/admin/config` 返回 401 或 200，供复测得出两种结论）；`down` 停止全部进程并释放端口。
@@ -141,9 +155,9 @@ curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
 - `approval-demo`：经 Hub API 跑“审批演示”剧本（模拟模型并行发一条测试 DELETE 与一条命中高危规则的无害命令），一轮全部批准、一轮全部拒绝，输出审批与请求状态。页面上首条目标文本含“审批演示”即触发同一剧本。
 - 模拟模型按首条消息识别会话类型（研究/独立验证/报告/复测，复测首行须含“复测”），在原生 3 回合上限内推进：同一阶段的工具调用并行发出。不读写 `var/preview`，不连接真实模型。
 - **演示出口代理（PX2）**：`up` 同时启动两个本机代理——SOCKS5 `127.0.0.1:18082`（RFC 1929 口令认证，支持域名型 CONNECT）与 HTTP CONNECT `127.0.0.1:18083`（`Proxy-Authorization: Basic`，错凭据 407），账号 `demo` / `demo-proxy-pass`（脚本常量，演示用，非秘密）。两者只认虚构域名 `inventory.lab.example`（443 映射到自签 HTTPS 演示目标 `127.0.0.1:18443`——与 18080 同内容，证书由 `up` 首次运行时用 `openssl` 生成到 `var/demo/tls-target.{crt,key}`，CN/SAN=inventory.lab.example，不注入任何信任根；其它端口映射到模拟目标 18080），其它目标拒绝（SOCKS5 应答 0x02、HTTP 403）；只做 CONNECT 隧道。该域名本机无法解析，**只有经演示代理才能到达**——页面上新建任务 origin 填 `http://inventory.lab.example`、出口选演示代理即可演示。每个连接在 `var/demo/proxy.log` 记一行（时间、类型、目标、认证结果、放行/拒绝，不记口令），进程输出在 `var/demo/proxy-{socks5,http}.log`；`status` 显示两者 pid/端口，`down` 一起停止。
-- **租户（P5b）**：`up` 以 system 身份直接插入第二个演示租户 `t-beta`（演示租户 B；P7 才有管理接口），与默认租户 `default` 并存。脚本的 bearer 请求默认带 `X-WSCyber-Tenant: default`，`with as_tenant('t-beta'):` 块内改带 B，`as_tenant('')` 不带（全部租户视图）。
-- `tenant-idem`：两租户各建一个任务并跑一次研究，交叉读对方任务/证据/候选/按会话查任务一律 404、对方会话事件订阅 `WATCH_EVENTS_FAILED`、Connect `GetSession` NotFound、用对方任务 ID 新建 409 `id_taken`；漏洞编号租户内连号；不带租户头时任务列表含两条、新建 409 `tenant_required`；不存在的租户头 400。打印逐项核对表，有失败非 0 退出。可重复运行。
-- `tenant-demo`（P5c）：两租户（`default`、`t-beta`）与第三个租户 `t-archived` 各配企业微信 Webhook（指向 `up` 启动的本机模拟企业微信接收端 `https://127.0.0.1:18084/tenant/<租户>/cgi-bin/webhook/send`，自签证书 `var/demo/wecom-mock.{crt,key}`，只有演示 Hub 经 `SSL_CERT_FILE=var/demo/hub-roots.pem`〔系统根 + 该证书〕信任它；收到的消息逐行记 `var/demo/wecom/<租户>.jsonl`，图片只记 md5）、各一个资产与 cron 计划（自动验证开），随后归档 `t-archived`，以 system 身份把三个计划的 `next_run_at` 拨到现在；等后台调度发起研究 → 自动验证 → 推送，断言两租户各自 Webhook 收到本租户的新确认漏洞推送、不含对方资产/任务、推送记录与资产互相不可见；再把 `weekly_digest_since` 拨早，断言两租户各收到恰好一份只含本租户资产的周报；归档租户无运行记录、计划保持到期、Webhook 无消息。**P6a2 起**再以 `alice`/`carol`/`admin` 的口令会话（`POST /api/auth/login` 取 cookie，HTTP 与 AOP WebSocket 都带它）核对同租户用户内隔离：alice、carol 各建资产与任务（均归本人），alice 跑一次研究（会话归 alice）；carol 读 alice 的任务/证据/候选/资产/按会话查任务 404、任务与资产列表只含自己的（不含上面访问密钥建的无主计划任务）、漏洞/用量/推送记录/审批/总览不含 alice 的数据、订阅 alice 会话事件 `WATCH_EVENTS_FAILED`、Connect `GetSession` 404、用 alice 的任务 ID 新建 409 `id_taken`；SLA、本租户范围审批规则、代理档双方可见可改（最后由 carol 清理、alice 还原 SLA），共享设置审计双方可见；管理员任务列表含两人的任务并带 `owner_user_id`，按记录改 alice 任务的设置后审计所有者是 alice、操作者是管理员。打印逐项核对表，有失败非 0 退出。可重复运行（每次新资产；重跑前清掉已登记的周报）。
+- **工作区与请求头**：脚本的 bearer 请求默认带 `X-WSCyber-Tenant: default`（admin 的工作区），`with as_tenant('<工作区>'):` 块内改带别的，`as_tenant('')` 不带（全部用户视图）；`with as_user('alice'):` 块内改用该演示用户的口令会话（HTTP 与 AOP WebSocket 都带 cookie）。
+- `tenant-idem`（P7a 改写）：alice、bob 以口令会话各在自己的工作区建任务并跑一次研究（登录即在自己的工作区、只见一个），交叉读对方任务/证据/候选/按会话查任务一律 404、任务列表不含对方、对方会话事件订阅 `WATCH_EVENTS_FAILED`、Connect `GetSession` NotFound、用对方任务 ID 新建 409 `id_taken`、普通用户切工作区 403；漏洞编号工作区内连号；admin 的会话列出各工作区主人，在自己的工作区看不到两人的任务、切“全部用户”两条都在且可读、新建 409 `tenant_required`、进入 bob 的工作区只见 bob 的；访问密钥带不存在的工作区头 400。打印逐项核对表，有失败非 0 退出。可重复运行。
+- `tenant-demo`（P5c → P7a 改写）：alice、bob 以口令会话在各自的工作区配企业微信 Webhook（指向 `up` 启动的本机模拟企业微信接收端 `https://127.0.0.1:18084/tenant/<工作区>/cgi-bin/webhook/send`，自签证书 `var/demo/wecom-mock.{crt,key}`，只有演示 Hub 经 `SSL_CERT_FILE=var/demo/hub-roots.pem`〔系统根 + 该证书〕信任它；收到的消息逐行记 `var/demo/wecom/<工作区>.jsonl`，图片只记 md5）、各一个资产与 cron 计划（自动验证开）；运维租户 `t-archived` 以访问密钥同样配好后归档；以 system 身份把三个计划的 `next_run_at` 拨到现在；等后台以资产所有者调度发起研究（任务归本人、落其工作区）→ 自动验证 → 推送，断言两人各自 Webhook 收到自己的新确认漏洞推送、不含对方资产/任务、推送记录与资产互相不可见；再把 `weekly_digest_since` 拨早，断言两人各收到恰好一份只含自己工作区资产的周报；归档租户无运行记录、计划保持到期、Webhook 无消息。最后 alice/carol 交叉核对用户间隔离：各建资产与任务（均归本人），alice 跑一次研究（会话归 alice、在其工作区）；carol 读 alice 的任务/证据/候选/资产/按会话查任务 404、列表只含自己的（不含访问密钥在 `default` 建的无主任务）、漏洞/用量/推送记录/审批/总览不含 alice 的数据、订阅与 Connect 被拒、ID 撞库 409；**设置全部个人**：alice 改 SLA 不影响 carol，carol 建的审批规则与代理档 alice 看不到、改不了（404），审计互不可见；admin 切“全部用户”后任务列表含两人的任务并带 `owner_user_id`，按记录改 alice 任务的设置后审计所有者是 alice、操作者是管理员、落 alice 的工作区。打印逐项核对表，有失败非 0 退出。可重复运行（每次新资产；重跑前清掉已登记的周报）。
 - `proxy off|on`：只停止 / 重新启动两个演示代理（pid 写回 `pids.json`），演示“代理宕机”：此时经代理的请求记 `proxy_failed`、`sent=false`、`proxy_connect_failed`，回合照常结束。
 - `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；g) 剧本“代理演示·工具”：终端里不读代理变量的原始 TCP（`python3 -I` socket 到 `inventory.lab.example:80`，经 proxychains）与 `curl -sk https://inventory.lab.example/api/health`，出口记录含 `CONNECT tcp://inventory.lab.example:80` 且标注代理（PX1b）；h) 剧本“代理演示·HTTPS”：`webapi_http` 访问 `https://inventory.lab.example/api/health` 照常完成、证据 `tls_warning=tls_unknown_authority`、工具结果首行固定提示；任务 origins 为 `http://inventory.lab.example` 与 `https://inventory.lab.example`；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”“代理演示·工具”“代理演示·HTTPS”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
 

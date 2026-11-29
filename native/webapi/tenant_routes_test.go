@@ -278,6 +278,9 @@ func TestTenantRoutesCrossTenantNotFound(t *testing.T) {
 		if _, ok := routeTenancies[route.Pattern]; !ok {
 			t.Errorf("路由 %s 未登记租户分类（route_tenancy.go）", route.Pattern)
 		}
+		if platformRoute(route.Pattern) {
+			continue // 平台管理（用户管理）另见 admin_users_test.go
+		}
 		method, path := routePath(route.Pattern, ids)
 		if query, ok := tenantRouteQuery[route.Pattern]; ok {
 			if strings.Contains(query, "%s") {
@@ -316,7 +319,7 @@ func TestTenantRoutesCrossTenantNotFound(t *testing.T) {
 	// 同一组带路径 ID 的读路由，A 自己读是 2xx：B 的 404 来自租户隔离，而不是路径或种子错。
 	for _, route := range routes {
 		method, _, _ := strings.Cut(route.Pattern, " ")
-		if method != "GET" || tenantRouteNoPathID[route.Pattern] || route.Pattern == "GET /api/webapi/scenarios" {
+		if method != "GET" || tenantRouteNoPathID[route.Pattern] || route.Pattern == "GET /api/webapi/scenarios" || platformRoute(route.Pattern) {
 			continue
 		}
 		_, path := routePath(route.Pattern, ids)

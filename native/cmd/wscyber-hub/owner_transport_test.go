@@ -68,7 +68,7 @@ INSERT INTO webapi_tasks (id, known_info, objective, origins_json, initial_sessi
 	if err != nil {
 		t.Fatal(err)
 	}
-	rootID := strings.TrimSuffix(out[strings.Index(out, "id ")+3:], "）\n")
+	rootID, _, _ := strings.Cut(out[strings.Index(out, "id ")+3:], "，")
 	if got := ownerOf(`SELECT owner_user_id FROM webapi_tasks WHERE id = 'legacy-task'`); got != rootID {
 		t.Fatalf("CLI 建首个管理员后旧任务应归 %s，得 %s（%q）", rootID, got, out)
 	}
@@ -82,6 +82,13 @@ INSERT INTO webapi_tasks (id, known_info, objective, origins_json, initial_sessi
 	var backfills int
 	if err := openSystemDB(t, opts.database.DSN()).NewRaw(`SELECT count(*) FROM webapi_audit_events WHERE action = 'owner.backfill'`).Scan(t.Context(), &backfills); err != nil || backfills != 1 {
 		t.Fatalf("回填次数 %d %v", backfills, err)
+	}
+	// 个人工作区（TENANCY §16.1）：首个管理员接手 default；之后的管理员与不带 --tenant 的普通用户各建 ws-<用户名>（名称＝显示名）。
+	if out, err := cli("dave-pass-1234\n", "user", "add", "--username", "dave", "--display-name", "戴夫", "--password-stdin"); err != nil || !strings.Contains(out, "个人工作区 ws-dave") {
+		t.Fatalf("user add 无 --tenant = %q %v", out, err)
+	}
+	if got := ownerOf(`SELECT string_agg(u.username || '=' || u.tenant_id || '/' || t.name || '/' || COALESCE(t.workspace_user_id = u.id, false)::text, ',' ORDER BY u.username) FROM users u JOIN tenants t ON t.id = u.tenant_id WHERE u.username IN ('root', 'root2', 'dave', 'early')`); got != "dave=ws-dave/戴夫/true,early=default/平台管理员/false,root=default/平台管理员/true,root2=ws-root2/root2/true" {
+		t.Fatalf("工作区 = %s", got)
 	}
 	for _, user := range []string{"alice", "carol"} {
 		if _, err := cli(user+"-pass-123\n", "user", "add", "--tenant", "default", "--username", user, "--password-stdin"); err != nil {

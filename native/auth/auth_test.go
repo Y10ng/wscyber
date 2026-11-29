@@ -3,6 +3,7 @@ package auth
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"io"
 	"net/http"
 	"net/http/cookiejar"
@@ -72,13 +73,13 @@ func newFixture(t *testing.T) *fixture {
 		{Username: "alice", DisplayName: "Alice", Role: RoleUser, TenantID: "t-alpha", Password: "alice-pass-123"},
 		{Username: "bob", DisplayName: "Bob", Role: RoleUser, TenantID: "t-beta", Password: "bob-pass-1234"},
 	} {
-		id, err := store.CreateUser(ctx, u, cliActorForTest, clock.Now())
+		created, err := store.CreateUser(ctx, u, cliActorForTest, clock.Now())
 		if err != nil {
 			t.Fatal(err)
 		}
-		f.userIDs[u.Username] = id
+		f.userIDs[u.Username] = created.ID
 	}
-	if _, err := store.CreateUser(ctx, NewUser{Username: "alice", Role: RoleUser, TenantID: "t-alpha", Password: "another-pass"}, cliActorForTest, clock.Now()); err != ErrUsernameTaken {
+	if _, err := store.CreateUser(ctx, NewUser{Username: "alice", Role: RoleUser, TenantID: "t-alpha", Password: "another-pass"}, cliActorForTest, clock.Now()); !errors.Is(err, ErrUsernameTaken) {
 		t.Fatalf("重复用户名 = %v", err)
 	}
 	native := webservice.NewAuth(testKey)
@@ -379,7 +380,7 @@ func TestDisabledArchivedAndAccessKey(t *testing.T) {
 	if res := f.browser().login("bob", "wrong-pass"); res.status != 401 {
 		t.Fatalf("停用+错口令 = %d", res.status)
 	}
-	if !containsPrefix(auditActions(t, f.store), "user.disable|user|"+f.userIDs["root"]+"|平台管理员（root）|t-beta") {
+	if !containsPrefix(auditActions(t, f.store), "user.disable|user|"+f.userIDs["root"]+"|平台管理员（root）|") {
 		t.Fatalf("停用审计 %v", auditActions(t, f.store))
 	}
 	// 归档租户：其用户不能登录，已登录会话由复核断开。
@@ -489,11 +490,16 @@ func TestTenantSwitchAndPolicy(t *testing.T) {
 	admin := f.browser()
 	admin.mustLogin("root", "root-pass-123")
 	res := admin.do("GET", "/api/auth/session", "", nil)
-	if res.body["tenant"] != nil || len(res.body["tenants"].([]any)) != 3 {
+	// TENANCY §16：管理员默认进自己的工作区（首个管理员接手 default）。
+	if current, _ := res.body["tenant"].(map[string]any); current == nil || current["id"] != "default" || current["mine"] != true || len(res.body["tenants"].([]any)) != 3 {
 		t.Fatalf("管理员初始 = %s", res.raw)
 	}
+	if res := admin.do("GET", "/api/webapi/x", "", nil); res.body["tenant"] != "default" || res.header.Get(webservice.TenantHeader) != "default" {
+		t.Fatalf("管理员默认工作区 = %s", res.raw)
+	}
+	admin.do("POST", "/api/auth/tenant", `{"tenant_id":""}`, nil)
 	if res := admin.do("GET", "/api/webapi/x", "", nil); res.body["tenant"] != "" || res.header.Get(webservice.TenantHeader) != "*" {
-		t.Fatalf("全部租户视图 = %s", res.raw)
+		t.Fatalf("全部用户视图 = %s", res.raw)
 	}
 	ws := admin.hold("admin-ws")
 	if res := admin.do("POST", "/api/auth/tenant", `{"tenant_id":"no-such"}`, nil); res.status != 404 {

@@ -460,28 +460,16 @@ func (s *Service) checkTenant(id string) string {
 
 // ---- 管理操作（P7a 管理接口与测试复用；CLI 在 Hub 外直接改库，由 Sweep 断线） ----
 
-// DisableUser 停用/启用用户；停用时同事务删除其全部会话，提交后清缓存并取消其在线连接（禁用即踢）。
+// DisableUser 停用/启用用户（管理接口规则：不能停用自己、不能停用最后一个启用的管理员）；停用时同事务删除其全部会话，
+// 提交后清缓存并取消其在线连接（禁用即踢）。
 func (s *Service) DisableUser(ctx context.Context, userID string, disabled bool, actor Actor) error {
-	u, err := s.store.userByID(ctx, userID)
-	if err != nil {
-		return err
-	}
-	if u == nil {
-		return ErrNoSuchUser
-	}
-	removed, err := s.store.SetDisabledByName(ctx, u.Username, disabled, actor, s.now())
-	if err != nil {
-		return err
-	}
-	s.revokeHashes(removed)
-	s.mu.Lock()
-	for key, cached := range s.cache {
-		if cached.row.UserID == userID {
-			delete(s.cache, key)
-		}
-	}
-	s.mu.Unlock()
-	return nil
+	_, err := s.AdminUpdateUser(ctx, userID, UserUpdate{Disabled: &disabled}, actor)
+	return err
+}
+
+// BackfillWorkspaces 是 Hub 启动时的一次性工作区回填（TENANCY §16.1，见 pgschema.BackfillWorkspaces）。
+func (s *Service) BackfillWorkspaces(ctx context.Context) (pgschema.WorkspaceBackfill, error) {
+	return s.store.BackfillWorkspaces(ctx, s.now())
 }
 
 func newToken() ([]byte, string, error) {

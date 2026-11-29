@@ -86,7 +86,7 @@ func TestOwnerRoutesSameTenantNotFound(t *testing.T) {
 	}
 	checked := 0
 	for _, route := range routes {
-		if sharedObjectRoute(route.Pattern) {
+		if sharedObjectRoute(route.Pattern) || platformRoute(route.Pattern) {
 			continue
 		}
 		method, path := routePath(route.Pattern, ids)
@@ -131,7 +131,7 @@ func TestOwnerRoutesSameTenantNotFound(t *testing.T) {
 	// 对照：alice 与管理员读同一组带路径 ID 的读路由都是 2xx（carol 的 404 来自所有者隔离）。
 	for _, route := range routes {
 		method, _, _ := strings.Cut(route.Pattern, " ")
-		if method != "GET" || tenantRouteNoPathID[route.Pattern] || route.Pattern == "GET /api/webapi/scenarios" {
+		if method != "GET" || tenantRouteNoPathID[route.Pattern] || route.Pattern == "GET /api/webapi/scenarios" || platformRoute(route.Pattern) {
 			continue
 		}
 		_, path := routePath(route.Pattern, ids)

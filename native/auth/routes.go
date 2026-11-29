@@ -24,12 +24,16 @@ type SessionUser struct {
 	Username    string `json:"username"`
 	DisplayName string `json:"display_name"`
 	Role        string `json:"role"`
+	// WorkspaceID 是本人的个人工作区（TENANCY §16；管理员“我的工作区”）。
+	WorkspaceID string `json:"workspace_id"`
 }
 
-// SessionTenant 是会话载荷里的当前租户。
+// SessionTenant 是会话载荷里的当前工作区（null＝管理员“全部用户”视图）。
 type SessionTenant struct {
-	ID   string `json:"id"`
-	Name string `json:"name"`
+	ID        string       `json:"id"`
+	Name      string       `json:"name"`
+	OwnerUser *TenantOwner `json:"owner_user"`
+	Mine      bool         `json:"mine"`
 }
 
 // SessionPayload 是 GET /api/auth/session 与 login/password/tenant 的响应。
@@ -94,21 +98,35 @@ func stringField(body map[string]json.RawMessage, name string) (string, bool) {
 
 func (s *Service) payload(ctx context.Context, row *sessionRow) (SessionPayload, error) {
 	out := SessionPayload{Authenticated: true, AuthKind: "password", MustChangePassword: row.MustChange,
-		User: &SessionUser{ID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Role: row.Role}}
+		User: &SessionUser{ID: row.UserID, Username: row.Username, DisplayName: row.DisplayName, Role: row.Role, WorkspaceID: row.UserTenantID}}
 	expires := row.ExpiresAt.UTC().Format(time.RFC3339)
 	out.ExpiresAt = &expires
+	current := row.UserTenantID
 	if row.Role == RoleAdmin {
+		// 管理员：全部工作区（每项带主人与“是否我的”）；当前＝会话所选（"" ＝全部用户）。
 		tenants, err := s.store.tenants(ctx)
 		if err != nil {
 			return out, err
 		}
 		out.Tenants = tenants
-		if row.ActiveTenantID != "" {
-			out.Tenant = &SessionTenant{ID: row.ActiveTenantID, Name: row.ActiveName}
-		}
+		current = row.ActiveTenantID
 	} else {
-		out.Tenant = &SessionTenant{ID: row.UserTenantID, Name: row.UserTenantName}
-		out.Tenants = []Tenant{{ID: row.UserTenantID, Name: row.UserTenantName, Archived: row.TenantArchived}}
+		// 普通用户：只有自己的一个。
+		tenant, err := s.store.tenant(ctx, row.UserTenantID)
+		if err != nil {
+			return out, err
+		}
+		if tenant == nil {
+			tenant = &Tenant{ID: row.UserTenantID, Name: row.UserTenantName, Archived: row.TenantArchived}
+		}
+		out.Tenants = []Tenant{*tenant}
+	}
+	for index := range out.Tenants {
+		t := &out.Tenants[index]
+		t.Mine = t.ID != "" && t.ID == row.UserTenantID
+		if t.ID == current && current != "" {
+			out.Tenant = &SessionTenant{ID: t.ID, Name: t.Name, OwnerUser: t.OwnerUser, Mine: t.Mine}
+		}
 	}
 	return out, nil
 }
@@ -122,7 +140,7 @@ func (s *Service) handleSession(w http.ResponseWriter, r *http.Request) {
 		out := SessionPayload{Authenticated: true, AuthKind: "access_key"}
 		if identity.TenantID != "" {
 			if tenant, err := s.store.tenant(r.Context(), identity.TenantID); err == nil && tenant != nil {
-				out.Tenant = &SessionTenant{ID: tenant.ID, Name: tenant.Name}
+				out.Tenant = &SessionTenant{ID: tenant.ID, Name: tenant.Name, OwnerUser: tenant.OwnerUser}
 			}
 		}
 		if tenants, err := s.store.tenants(r.Context()); err == nil {
@@ -196,7 +214,7 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	if user.Role == RoleUser && user.TenantArchived {
-		writeError(w, http.StatusForbidden, "tenant_archived", "所属租户已归档")
+		writeError(w, http.StatusForbidden, "tenant_archived", "所属工作区已归档")
 		return
 	}
 	hash, token, err := newToken()
@@ -206,7 +224,12 @@ func (s *Service) handleLogin(w http.ResponseWriter, r *http.Request) {
 	}
 	expires := now.Add(SessionAbsolute)
 	actor := Actor{Kind: ActorKindUser, UserID: user.ID, Name: UserActorName(user.DisplayName, user.Username)}
-	if err := s.store.insertSession(ctx, hash, user.ID, now, expires, now.Add(SessionIdle), &auditRow{Actor: actor, Action: "auth.login", TargetKind: "user",
+	// 管理员默认进自己的工作区（TENANCY §16.1）；可经 POST /api/auth/tenant 切到“全部用户”或他人工作区。
+	active := ""
+	if user.Role == RoleAdmin {
+		active = user.TenantID
+	}
+	if err := s.store.insertSession(ctx, hash, user.ID, active, now, expires, now.Add(SessionIdle), &auditRow{Actor: actor, Action: "auth.login", TargetKind: "user",
 		TargetID: user.ID, TenantID: user.TenantID, Summary: "登录：" + actor.Name, Detail: map[string]any{"username": user.Username, "remote": addr}, At: now}); err != nil {
 		writeError(w, http.StatusInternalServerError, "internal", "登录失败")
 		return
@@ -352,11 +375,11 @@ func (s *Service) respondFresh(w http.ResponseWriter, r *http.Request, hash []by
 	writeJSON(w, http.StatusOK, out)
 }
 
-// handleTenant：管理员切换当前租户（"" = 全部租户视图）；更新会话、清缓存、断开该会话其它在线连接（WS 重连后带新身份）。
+// handleTenant：管理员切换当前工作区（"" = 全部用户视图）；更新会话、清缓存、断开该会话其它在线连接（WS 重连后带新身份）。
 func (s *Service) handleTenant(w http.ResponseWriter, r *http.Request) {
 	current, ok := currentSession(r)
 	if !ok || current.sess.row.Role != RoleAdmin {
-		writeError(w, http.StatusForbidden, "forbidden", "仅管理员可切换租户")
+		writeError(w, http.StatusForbidden, "forbidden", "仅管理员可切换工作区")
 		return
 	}
 	body, err := decodeBody(r)
@@ -366,7 +389,7 @@ func (s *Service) handleTenant(w http.ResponseWriter, r *http.Request) {
 	}
 	tenantID, present := stringField(body, "tenant_id")
 	if !present {
-		writeError(w, http.StatusBadRequest, "invalid_request", "tenant_id 必填（\"\" 表示全部租户）")
+		writeError(w, http.StatusBadRequest, "invalid_request", "tenant_id 必填（\"\" 表示全部用户）")
 		return
 	}
 	tenantID = strings.TrimSpace(tenantID)
@@ -377,7 +400,7 @@ func (s *Service) handleTenant(w http.ResponseWriter, r *http.Request) {
 			return
 		}
 		if tenant == nil {
-			writeError(w, http.StatusNotFound, "tenant_not_found", "租户不存在")
+			writeError(w, http.StatusNotFound, "tenant_not_found", "工作区不存在")
 			return
 		}
 	}
