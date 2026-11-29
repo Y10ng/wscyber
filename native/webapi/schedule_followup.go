@@ -85,7 +85,8 @@ type followupState struct {
 	busy bool
 }
 
-// loadFollowupStates 读取待处理后续运行，并统计其中运行中的后续会话（计入全局并发；无法核对按运行中计）。
+// loadFollowupStates 读取待处理后续运行（ctx 为扫描身份 system("")），并统计其中运行中的后续会话
+// （计入全局并发；无法核对按运行中计）。逐条核对用记录租户。
 func (c *Capability) loadFollowupStates(ctx context.Context) ([]*followupState, int, error) {
 	if c.launcher == nil {
 		return nil, 0, nil
@@ -98,6 +99,7 @@ func (c *Capability) loadFollowupStates(ctx context.Context) ([]*followupState, 
 	states := make([]*followupState, 0, len(rows))
 	for _, row := range rows {
 		state := &followupState{row: row}
+		ctx := tenantScope(ctx, row.Run.TenantID) // 扫描结果逐条以记录租户核对（TENANCY §5）
 		if row.Marker != nil {
 			if state.items, err = c.store.runFollowups(ctx, row.Run.ID); err != nil {
 				return nil, 0, err
@@ -124,13 +126,14 @@ func (c *Capability) loadFollowupStates(ctx context.Context) ([]*followupState, 
 }
 
 // processFollowups 在计划研究之后处理后续（研究优先）；running 为当前已占用的全局并发名额。
+// 每个计划运行以其记录租户 system(t) 处理（P6a2 起再带资产所有者）。
 func (c *Capability) processFollowups(ctx context.Context, states []*followupState, running int) error {
 	var firstErr error
 	for _, state := range states {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := c.processFollowupRun(ctx, state, &running); err != nil && firstErr == nil {
+		if err := c.processFollowupRun(tenantScope(ctx, state.row.Run.TenantID), state, &running); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

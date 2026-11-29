@@ -473,7 +473,7 @@ func (r requestRecorder) send(ctx context.Context, req *http.Request, body []byt
 	// 补链随本次发送截止/取消而停止。补链审计在 Do 返回后写库，不在握手路径上等待数据库。
 	sendCtx, cancel := sendContext(ctx)
 	defer cancel()
-	sink := &aiaAuditSink{store: r.store, taskID: r.taskID, base: context.WithoutCancel(ctx)}
+	sink := &aiaAuditSink{store: r.store, taskID: r.taskID, base: r.store.detachedCtx(ctx)}
 	trace := &tlsSendTrace{taskID: r.taskID, sessionID: r.inv.SessionID, parent: sendCtx, record: sink.add}
 	egress := &egressSendState{decision: decision}
 	resp, sendErr := directClient.Do(req.WithContext(withEgressSend(withTLSTrace(sendCtx, trace), egress)))

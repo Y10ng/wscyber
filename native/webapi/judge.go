@@ -51,8 +51,11 @@ const (
 	judgeMaxArgumentBytes = 64 << 10
 	judgeCacheTTL         = 10 * time.Minute
 	judgeCacheMax         = 1000
-	judgeMaxTokens        = 300
-	judgeReasonRunes      = 300
+	// judgeClientMax：按连接键缓存的 Provider / JEV 客户端各最多几个（TENANCY §4.3：多租户各自的判断连接
+	// 不再互相替换单槽；淘汰最久未用的，只关空闲连接、不打断进行中的调用）。
+	judgeClientMax   = 4
+	judgeMaxTokens   = 300
+	judgeReasonRunes = 300
 
 	// judgeMarker 出现在每个判断请求的系统提示/claim 开头，便于网关与本机模拟模型识别审批判断请求。
 	judgeMarker  = "wscyber-judge-v1"
@@ -173,18 +176,60 @@ type judgeCacheEntry struct {
 type judgeRuntime struct {
 	mu       sync.Mutex
 	research ResearchModelReader
-	llmKey   string
-	llm      provider.Provider
-	jevKey   string
-	jev      *jevapi.Client
+	llms     *clientLRU[provider.Provider]
+	jevs     *clientLRU[*jevapi.Client]
 	cache    map[string]*list.Element
 	order    *list.List
 	now      func() time.Time
 }
 
 func newJudgeRuntime() *judgeRuntime {
-	return &judgeRuntime{cache: map[string]*list.Element{}, order: list.New(), now: time.Now}
+	return &judgeRuntime{
+		llms:  newClientLRU[provider.Provider](judgeClientMax, func(client provider.Provider) { closeIdle(client) }),
+		jevs:  newClientLRU[*jevapi.Client](judgeClientMax, func(client *jevapi.Client) { client.Close() }),
+		cache: map[string]*list.Element{}, order: list.New(), now: time.Now,
+	}
 }
+
+// clientLRU 是按连接键的小 LRU（调用方持 judgeRuntime.mu）。键含密钥摘要，不含明文。
+type clientLRU[T any] struct {
+	max   int
+	order *list.List // 元素为 clientEntry[T]，最近用的在前
+	byKey map[string]*list.Element
+	evict func(T)
+}
+
+type clientEntry[T any] struct {
+	key    string
+	client T
+}
+
+func newClientLRU[T any](max int, evict func(T)) *clientLRU[T] {
+	return &clientLRU[T]{max: max, order: list.New(), byKey: map[string]*list.Element{}, evict: evict}
+}
+
+func (l *clientLRU[T]) get(key string) (T, bool) {
+	element, ok := l.byKey[key]
+	if !ok {
+		var zero T
+		return zero, false
+	}
+	l.order.MoveToFront(element)
+	return element.Value.(clientEntry[T]).client, true
+}
+
+func (l *clientLRU[T]) put(key string, client T) {
+	l.byKey[key] = l.order.PushFront(clientEntry[T]{key: key, client: client})
+	for l.order.Len() > l.max {
+		oldest := l.order.Back()
+		l.order.Remove(oldest)
+		entry := oldest.Value.(clientEntry[T])
+		delete(l.byKey, entry.key)
+		l.evict(entry.client)
+	}
+}
+
+func (l *clientLRU[T]) len() int { return l.order.Len() }
 
 // SetResearchModelReader 注入“沿用研究模型”的配置读取函数（Hub 在开启模型配置时调用；未注入＝研究模型未配置）。
 func (c *Capability) SetResearchModelReader(read ResearchModelReader) {
@@ -210,13 +255,13 @@ func closeIdle(value any) {
 	}
 }
 
-// llmProvider 按连接配置缓存复用 Provider；配置变化时替换（旧实例只关闭空闲连接，不打断进行中的调用）。
+// llmProvider 按连接配置缓存复用 Provider（按连接键的小 LRU，见 judgeClientMax）。
 func (r *judgeRuntime) llmProvider(config provider.ProviderConfig) (provider.Provider, error) {
 	key := strings.Join([]string{config.Provider, config.BaseURL, config.Model, config.Proxy, secretDigest(config.APIKey)}, "\x00")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.llm != nil && r.llmKey == key {
-		return r.llm, nil
+	if client, ok := r.llms.get(key); ok {
+		return client, nil
 	}
 	resolved, err := provider.Resolve(&config)
 	if err != nil {
@@ -226,10 +271,7 @@ func (r *judgeRuntime) llmProvider(config provider.ProviderConfig) (provider.Pro
 	if err != nil {
 		return nil, err
 	}
-	if r.llm != nil {
-		closeIdle(r.llm)
-	}
-	r.llm, r.llmKey = client, key
+	r.llms.put(key, client)
 	return client, nil
 }
 
@@ -237,15 +279,12 @@ func (r *judgeRuntime) jevClient(conn judgeConn) *jevapi.Client {
 	key := strings.Join([]string{conn.BaseURL, conn.Model, conn.Timeout.String(), secretDigest(conn.APIKey)}, "\x00")
 	r.mu.Lock()
 	defer r.mu.Unlock()
-	if r.jev != nil && r.jevKey == key {
-		return r.jev
+	if client, ok := r.jevs.get(key); ok {
+		return client
 	}
 	client := jevapi.New(conn.APIKey, conn.Model, conn.Timeout)
 	client.Endpoint = conn.BaseURL
-	if r.jev != nil {
-		r.jev.Close()
-	}
-	r.jev, r.jevKey = client, key
+	r.jevs.put(key, client)
 	return client
 }
 
@@ -463,7 +502,9 @@ func (c *Capability) judgeCall(ctx context.Context, in judgeInput) judgeResult {
 	return c.runJudge(ctx, state.settings, state.conn, in)
 }
 
-func judgeCacheKey(s judgeSettingsModel, conn judgeConn, in judgeInput) string {
+// judgeCacheKey：同一租户（及所有者，P6a2 起有值）、同一连接与严格度、同一任务与调用才命中（TENANCY §4.3）——
+// task_id 为空（试一试/测试）时也不跨租户复用结论。
+func judgeCacheKey(scope recordScope, s judgeSettingsModel, conn judgeConn, in judgeInput) string {
 	canonical := in.Arguments
 	decoder := json.NewDecoder(strings.NewReader(in.Arguments))
 	decoder.UseNumber()
@@ -473,7 +514,7 @@ func judgeCacheKey(s judgeSettingsModel, conn judgeConn, in judgeInput) string {
 			canonical = string(raw)
 		}
 	}
-	sum := sha256.Sum256([]byte(strings.Join([]string{conn.Source, conn.Provider, conn.BaseURL, conn.Model, s.Strictness, in.TaskID, in.Tool, canonical}, "\x00")))
+	sum := sha256.Sum256([]byte(strings.Join([]string{scope.TenantID, scope.OwnerID, conn.Source, conn.Provider, conn.BaseURL, conn.Model, s.Strictness, in.TaskID, in.Tool, canonical}, "\x00")))
 	return hex.EncodeToString(sum[:])
 }
 
@@ -500,7 +541,11 @@ func (c *Capability) runJudge(ctx context.Context, s judgeSettingsModel, conn ju
 	}
 	key := ""
 	if in.UseCache {
-		key = judgeCacheKey(s, conn, in)
+		scope, err := c.store.judgeScope(ctx)
+		if err != nil {
+			return fallback(judgeErrSettings)
+		}
+		key = judgeCacheKey(scope, s, conn, in)
 		if entry, ok := c.judges.cached(key); ok {
 			result.Decision, result.Reason, result.Cached = entry.decision, entry.reason, true
 			return result
@@ -712,6 +757,15 @@ func parseJudgeOutput(text string) (string, string, bool) {
 		return *out.Decision, *out.Reason, utf8.ValidString(*out.Reason)
 	}
 	return "", "", false
+}
+
+// judgeScope 是判断缓存的归属：当前身份（或按会话推断）的租户与所有者。
+func (s *taskStore) judgeScope(ctx context.Context) (recordScope, error) {
+	identity, err := s.identityFor(ctx)
+	if err != nil {
+		return recordScope{}, err
+	}
+	return recordScope{TenantID: identity.TenantID, OwnerID: identity.OwnerID}, nil
 }
 
 // recordJudgeUsage 登记一次判断调用的用量（无 usage 不登记）；写库失败只记日志，不影响判定。

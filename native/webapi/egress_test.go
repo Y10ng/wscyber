@@ -334,8 +334,22 @@ func TestEgressSessionAttributionAndNoToken(t *testing.T) {
 			t.Fatalf("tokenless %s = %d", proxyURL, response.StatusCode)
 		}
 	}
-	if rows := f.rows(t, "url = ?", f.inside.url("/no-token")); len(rows) != 2 || rows[0].Decision != "denied" || rows[0].SessionID != "" || rows[0].TaskID != "" || !strings.Contains(rows[0].Error, "无出口令牌") {
-		t.Fatalf("tokenless rows = %+v", rows)
+	// P5c：无令牌没有会话可推断租户，不写出口记录（tenant_id 不可空），改记平台级审计（租户 NULL），
+	// 只含方法、host 与原因（TENANCY §14.2）。
+	if rows := f.rows(t, "url = ?", f.inside.url("/no-token")); len(rows) != 0 {
+		t.Fatalf("tokenless flow rows = %+v", rows)
+	}
+	var untokened []struct {
+		TenantID   *string `bun:"tenant_id"`
+		TargetID   string  `bun:"target_id"`
+		DetailJSON string  `bun:"detail_json"`
+	}
+	if err := f.capability.store.sysORM(t).NewRaw(`SELECT tenant_id, target_id, detail_json FROM webapi_audit_events WHERE action = 'egress.deny_untokened' ORDER BY at, id`).Scan(t.Context(), &untokened); err != nil {
+		t.Fatal(err)
+	}
+	inside, _ := url.Parse(f.inside.url("/"))
+	if len(untokened) != 2 || untokened[0].TenantID != nil || untokened[0].TargetID != inside.Hostname() || strings.Contains(untokened[0].DetailJSON, "/no-token") || !strings.Contains(untokened[0].DetailJSON, "无出口令牌") {
+		t.Fatalf("tokenless audit = %+v", untokened)
 	}
 	// 进程结束后令牌失效。
 	expired := f.call(t, operation.Invocation{SessionID: f.task.InitialSessionID, TurnID: "t", CallID: "expired"})

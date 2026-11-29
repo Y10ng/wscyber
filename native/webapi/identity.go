@@ -30,10 +30,6 @@ const (
 	identityRoleSystem = "system"
 	// identityDefaultTenant 是基线种子里的默认租户 ID。
 	identityDefaultTenant = "default"
-	// legacyBackgroundTenant：P5b 过渡。webapi 后台 goroutine（计划、推送、自动验证、启动恢复、
-	// AIA 审计 sink 等）在本片仍只处理默认租户，入口显式 WithSystem(ctx, legacyBackgroundTenant)；
-	// P5c 改为 system("") 扫描 + system(记录租户) 逐条处理（TENANCY §5）。
-	legacyBackgroundTenant = identityDefaultTenant
 )
 
 // errNoIdentity：存储访问既无显式身份也无可推断的节点调用上下文。
@@ -44,12 +40,72 @@ var errNoIdentity = errors.New("webapi 存储：无身份（入口未设置身�
 // 生产路径漏设身份由真实 Hub（cmd/wscyber-hub 测试、演示环境）暴露。
 var testFallbackIdentity *webservice.Identity
 
-// backgroundCtx 是 P5b 过渡期 webapi 后台入口的身份（见 legacyBackgroundTenant）。
-func backgroundCtx(ctx context.Context) context.Context {
+// ---- 后台任务身份（TENANCY §5、§15.6） ----
+
+// recordScope 是后台任务处理一条记录（或一个租户的一批记录）时代表的归属：租户必填；
+// OwnerID 为对象所有者（P6a2 起由调用方填资产/任务所有者，P5c 恒空）。
+type recordScope struct {
+	TenantID string
+	OwnerID  string
+}
+
+// bind 返回以该归属处理记录的 ctx：system(租户) + 所有者；不继承调用方已有身份。
+func (r recordScope) bind(ctx context.Context) context.Context {
+	return webservice.WithIdentity(ctx, webservice.Identity{Role: identityRoleSystem, TenantID: r.TenantID, OwnerID: r.OwnerID})
+}
+
+// tenantScope 是只按租户的归属（P5c 全部后台任务；P6a2 换成带所有者的 recordScope）。
+func tenantScope(ctx context.Context, tenantID string) context.Context {
+	return recordScope{TenantID: tenantID}.bind(ctx)
+}
+
+// scanCtx 是后台扫描身份 system("")：跨租户只读找出待处理的记录/租户，不用它写业务行。
+func scanCtx(ctx context.Context) context.Context { return webservice.WithSystem(ctx, "") }
+
+// workTenants 在 system("") 下找出有待处理行的租户（TENANCY §5“扫描 system("")、逐租户处理”）。
+// query 只选出一列 tenant_id（可 UNION 多个来源）；activeOnly 时排除归档租户（后台运行类任务跳过归档租户，
+// 启动收尾类任务不排除）。NULL 租户（平台级行）不返回。按租户 ID 排序，结果稳定。
+func (s *taskStore) workTenants(ctx context.Context, activeOnly bool, query string, args ...any) ([]string, error) {
+	filter := ""
+	if activeOnly {
+		filter = " WHERE NOT t.archived"
+	}
+	out := []string{}
+	err := s.queryRows(scanCtx(ctx), func(rows *sql.Rows) error {
+		var tenant string
+		if err := rows.Scan(&tenant); err != nil {
+			return err
+		}
+		out = append(out, tenant)
+		return nil
+	}, `SELECT t.id FROM tenants AS t WHERE t.id IN (`+query+`)`+strings.Replace(filter, "WHERE", "AND", 1)+` ORDER BY t.id COLLATE "C"`, args...)
+	return out, err
+}
+
+// activeTenantSet 返回全部未归档租户（system("")）。
+func (s *taskStore) activeTenantSet(ctx context.Context) (map[string]bool, error) {
+	tenants, err := s.workTenants(ctx, true, `SELECT id AS tenant_id FROM tenants`)
+	if err != nil {
+		return nil, err
+	}
+	out := make(map[string]bool, len(tenants))
+	for _, tenant := range tenants {
+		out[tenant] = true
+	}
+	return out, nil
+}
+
+// detachedCtx 把调用上下文的身份固定下来、去掉取消，供请求结束后异步写库（AIA 迟到审计等，TENANCY §4.3）：
+// 显式身份照用；节点调用上下文按会话推断；都没有＝system("")（平台级，审计行按任务/资产补租户，都没有为 NULL）。
+func (s *taskStore) detachedCtx(ctx context.Context) context.Context {
+	ctx = context.WithoutCancel(ctx)
 	if _, ok := webservice.IdentityFrom(ctx); ok {
 		return ctx
 	}
-	return webservice.WithSystem(ctx, legacyBackgroundTenant)
+	if sessionID := operation.InvocationFromContext(ctx).SessionID; sessionID != "" {
+		return s.withSessionTenant(ctx, sessionID)
+	}
+	return scanCtx(ctx)
 }
 
 // validIdentity 校验并规范化显式身份。

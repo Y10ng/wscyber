@@ -16,9 +16,12 @@
   python3 scripts/demo-stack.py subagent-demo [--slow N]  并行探索 Oracle；可延迟子 Agent 每次回复 N 秒
   python3 scripts/demo-stack.py authz-demo        多账号登录、订单归属对比与候选（仅测试数据）
   python3 scripts/demo-stack.py browser-demo      浏览器/爬虫出口记录与 Chromium 清理断言
+  python3 scripts/demo-stack.py tenant-idem       两租户入口隔离（P5b）
+  python3 scripts/demo-stack.py tenant-demo       两租户后台：计划→研究→自动验证→企业微信（本机模拟）推送与周报各发各的（P5c）
   python3 scripts/demo-stack.py down
 
-端口：模拟目标 18080（HTTPS 自签同内容 18443）、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083。
+端口：模拟目标 18080（HTTPS 自签同内容 18443）、模拟模型 18081、Hub 42460、演示代理 SOCKS5 18082 / HTTP CONNECT 18083、
+模拟企业微信 18084（HTTPS 自签 127.0.0.1，按租户路径记到 var/demo/wecom/<租户>.jsonl；只演示 Hub 信任它）。
 模拟模型同时充当审批判断模型（AP2）：系统提示含 wscyber-judge-v1 的请求按参数关键词确定性回答（含 reset-demo → allow、
 含 purge-demo → deny、否则 review）；同一进程另有模拟 JEV 端点 http://127.0.0.1:18081/jev/v1/systemone（同一套关键词规则）。
 演示代理账号 demo / demo-proxy-pass（演示用，非秘密），只放行虚构域名 inventory.lab.example
@@ -109,6 +112,14 @@ LAB_HTTPS_ORIGIN = f'https://{LAB_DOMAIN}'
 TLS_TARGET_PORT = 18443
 TLS_CERT_FILE, TLS_KEY_FILE = DEMO / 'tls-target.crt', DEMO / 'tls-target.key'
 PROXY_LOG = DEMO / 'proxy.log'
+# P5c：本机模拟企业微信接收端（HTTPS 自签，CN/SAN=127.0.0.1），按租户区分路径
+# /tenant/<租户>/cgi-bin/webhook/send?key=demo-<租户>；收到的消息逐行记到 var/demo/wecom/<租户>.jsonl（图片只记 md5）。
+# 生产 webhook 必须 https：演示 Hub 以 SSL_CERT_FILE=系统根 + 该自签证书 启动（只影响演示 Hub 进程）。
+WECOM_PORT = 18084
+WECOM_CERT_FILE, WECOM_KEY_FILE = DEMO / 'wecom-mock.crt', DEMO / 'wecom-mock.key'
+WECOM_ROOTS_FILE = DEMO / 'hub-roots.pem'
+WECOM_DIR = DEMO / 'wecom'
+SYSTEM_ROOTS = Path('/etc/ssl/certs/ca-certificates.crt')
 
 
 def log(*parts):
@@ -320,6 +331,89 @@ def serve_target(fix_flag):
     tls_server.socket = context.wrap_socket(tls_server.socket, server_side=True)
     threading.Thread(target=tls_server.serve_forever, daemon=True).start()
     log(f'target listening {ORIGIN} 与 https://{HOST}:{TLS_TARGET_PORT}（自签，同内容）')
+    server.serve_forever()
+
+
+# ---------------------------------------------------------------------------
+# 模拟企业微信接收端（P5c tenant-demo）：只在本机 HTTPS 监听，按租户路径记录收到的消息。
+# ---------------------------------------------------------------------------
+
+WECOM_PATH = re.compile(r'^/tenant/([a-z0-9-]+)/cgi-bin/webhook/send$')
+_wecom_lock = threading.Lock()
+
+
+def wecom_webhook(tenant):
+    return f'https://{HOST}:{WECOM_PORT}/tenant/{tenant}/cgi-bin/webhook/send?key=demo-{tenant}'
+
+
+def wecom_received(tenant):
+    path = WECOM_DIR / f'{tenant}.jsonl'
+    if not path.exists():
+        return []
+    return [json.loads(line) for line in path.read_text(encoding='utf-8').splitlines() if line.strip()]
+
+
+class WeComHandler(BaseHTTPRequestHandler):
+    server_version = 'DemoWeCom/0.1'
+    sys_version = ''
+
+    def log_message(self, fmt, *args):
+        pass
+
+    def _reply(self, status, value):
+        data = json.dumps(value).encode()
+        self.send_response(status)
+        self.send_header('Content-Type', 'application/json')
+        self.send_header('Content-Length', str(len(data)))
+        self.end_headers()
+        self.wfile.write(data)
+
+    def do_POST(self):
+        parsed = urlparse.urlsplit(self.path)
+        match = WECOM_PATH.match(parsed.path)
+        query = urlparse.parse_qs(parsed.query)
+        if not match or query.get('key') != [f'demo-{match.group(1)}']:
+            return self._reply(404, {'errcode': 93000, 'errmsg': 'invalid webhook url'})
+        tenant = match.group(1)
+        try:
+            body = json.loads(self.rfile.read(int(self.headers.get('Content-Length') or 0)) or b'{}')
+        except ValueError:
+            return self._reply(400, {'errcode': 40008, 'errmsg': 'invalid json'})
+        record = {'at': time.strftime('%Y-%m-%dT%H:%M:%S'), 'tenant': tenant, 'msgtype': body.get('msgtype')}
+        if body.get('msgtype') == 'markdown':
+            record['content'] = (body.get('markdown') or {}).get('content', '')
+        elif body.get('msgtype') == 'image':
+            record['md5'] = (body.get('image') or {}).get('md5', '')
+        with _wecom_lock:
+            WECOM_DIR.mkdir(parents=True, exist_ok=True)
+            with open(WECOM_DIR / f'{tenant}.jsonl', 'a', encoding='utf-8') as handle:
+                handle.write(json.dumps(record, ensure_ascii=False) + '\n')
+        sys.stdout.write(f'{record["at"]} wecom tenant={tenant} msgtype={record["msgtype"]}\n')
+        sys.stdout.flush()
+        self._reply(200, {'errcode': 0, 'errmsg': 'ok'})
+
+
+def ensure_wecom_cert():
+    """首次运行生成模拟企业微信的自签证书（SAN=IP:127.0.0.1）；每次 up 重写演示 Hub 的信任根文件（系统根 + 该证书）。"""
+    DEMO.mkdir(parents=True, exist_ok=True)
+    if not (WECOM_CERT_FILE.exists() and WECOM_KEY_FILE.exists()):
+        subprocess.run(['openssl', 'req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '3650',
+                        '-subj', f'/CN={HOST}', '-addext', f'subjectAltName=IP:{HOST}',
+                        '-keyout', str(WECOM_KEY_FILE), '-out', str(WECOM_CERT_FILE)],
+                       check=True, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        os.chmod(WECOM_KEY_FILE, 0o600)
+        log(f'已生成模拟企业微信自签证书 {WECOM_CERT_FILE.relative_to(ROOT)}（SAN=IP:{HOST}）')
+    roots = SYSTEM_ROOTS.read_text() if SYSTEM_ROOTS.exists() else ''
+    WECOM_ROOTS_FILE.write_text(roots.rstrip('\n') + '\n' + WECOM_CERT_FILE.read_text())
+
+
+def serve_wecom():
+    server = ThreadingHTTPServer((HOST, WECOM_PORT), WeComHandler)
+    server.daemon_threads = True
+    context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    context.load_cert_chain(str(WECOM_CERT_FILE), str(WECOM_KEY_FILE))
+    server.socket = context.wrap_socket(server.socket, server_side=True)
+    log(f'wecom mock listening https://{HOST}:{WECOM_PORT}/tenant/<租户>/cgi-bin/webhook/send')
     server.serve_forever()
 
 
@@ -1622,7 +1716,7 @@ def cmd_up(args):
     live = {name: pid for name, pid in load_pids().items() if isinstance(pid, int) and pid_alive(pid)}
     if live:
         sys.exit(f'演示环境已有进程在运行：{live}；先执行 down')
-    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
+    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, WECOM_PORT, *PROXY_PORTS.values()) if port_open(port)]
     if busy:
         sys.exit(f'端口已被占用：{busy}')
     dsn, pg_env = demo_database_url()
@@ -1634,21 +1728,23 @@ def cmd_up(args):
     log(f'演示库 {DEMO_DATABASE} 已重建（{pg_env["PGUSER"]}@{pg_env["PGHOST"]}:{pg_env["PGPORT"]}）')
     FIX_FLAG.unlink(missing_ok=True)
     ensure_tls_cert()
+    ensure_wecom_cert()
     state = DEMO / ('state-' + time.strftime('%Y%m%d-%H%M%S'))
     script = str(Path(__file__).resolve())
     pids = {'state_dir': str(state), 'hub_binary': str(hub), 'database': DEMO_DATABASE}
     pids['target'] = spawn([sys.executable, '-I', script, '_target', '--fix-flag', str(FIX_FLAG)], 'target.log')
     pids['model'] = spawn([sys.executable, '-I', script, '_model'], 'model.log')
+    pids['wecom'] = spawn([sys.executable, '-I', script, '_wecom'], 'wecom.log')
     spawn_proxies(pids)
     PIDS_FILE.write_text(json.dumps(pids, indent=2))
-    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(TLS_TARGET_PORT) and port_open(MODEL_PORT)
+    if not wait_for(lambda: port_open(TARGET_PORT) and port_open(TLS_TARGET_PORT) and port_open(MODEL_PORT) and port_open(WECOM_PORT)
                     and all(port_open(p) for p in PROXY_PORTS.values()), 10):
         cmd_down(None)
         sys.exit('模拟目标、模拟模型或演示代理未能启动，见 var/demo/target.log、model.log、proxy-*.log')
     hub_log = DEMO / 'hub.log'
     offset = hub_log.stat().st_size if hub_log.exists() else 0
     env = {'PATH': '/usr/bin:/bin', 'HOME': '/nonexistent', 'LANG': 'C.UTF-8',
-           'CYBER_BROWSER_PATH': '/usr/bin/chromium'}
+           'CYBER_BROWSER_PATH': '/usr/bin/chromium', 'SSL_CERT_FILE': str(WECOM_ROOTS_FILE)}
     pids['hub'] = spawn([str(hub), '--local-hub', '--model-node', '--model-endpoint', MODEL_ENDPOINT,
                          '--listen', f'{HOST}:{HUB_PORT}', '--access-key-file', str(KEY_FILE),
                          '--state-dir', str(state), '--ui-dir', str(UI_DIR),
@@ -1697,9 +1793,9 @@ def stop_process(name, pid):
 
 def cmd_down(_args):
     pids = load_pids()
-    for name in ('hub', 'model', 'target', *PROXY_PORTS):
+    for name in ('hub', 'model', 'target', 'wecom', *PROXY_PORTS):
         stop_process(name, pids.get(name))
-    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, *PROXY_PORTS.values()) if port_open(port)]
+    busy = [port for port in (TARGET_PORT, TLS_TARGET_PORT, MODEL_PORT, HUB_PORT, WECOM_PORT, *PROXY_PORTS.values()) if port_open(port)]
     PIDS_FILE.unlink(missing_ok=True)
     FIX_FLAG.unlink(missing_ok=True)
     log('端口已全部释放' if not busy else f'仍在监听的端口：{busy}（不属于本脚本记录的进程？）')
@@ -1737,10 +1833,10 @@ def cmd_proxy(args):
 
 def cmd_status(_args):
     pids = load_pids()
-    for name in ('target', 'model', 'hub', *PROXY_PORTS):
+    for name in ('target', 'model', 'wecom', 'hub', *PROXY_PORTS):
         pid = pids.get(name)
         log(f'{name:12} pid={pid} alive={bool(isinstance(pid, int) and pid_alive(pid))}')
-    for name, port in (('target', TARGET_PORT), ('target_tls', TLS_TARGET_PORT), ('model', MODEL_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
+    for name, port in (('target', TARGET_PORT), ('target_tls', TLS_TARGET_PORT), ('model', MODEL_PORT), ('wecom', WECOM_PORT), ('hub', HUB_PORT), *PROXY_PORTS.items()):
         log(f'{name:12} port {port} listening={port_open(port)}')
     log(f'fixed mode={FIX_FLAG.exists()}  state={pids.get("state_dir")}  database={pids.get("database")}')
     if port_open(HUB_PORT) and KEY_FILE.exists():
@@ -3104,6 +3200,173 @@ def cmd_tenant_idem(_args):
         sys.exit(1)
 
 
+# ---------------------------------------------------------------------------
+# tenant-demo（P5c）：两租户各配企业微信（本机模拟接收端，按租户区分路径）、各一个资产与 cron 计划、自动验证开；
+# 把 next_run_at 拨到现在 → 后台调度发起研究 → 自动验证 → 推送，断言两边各自收到、互不串；
+# 把两租户 weekly_digest_since 拨早 → 周报两租户各一份；第三个租户 t-archived 配好计划后归档 → 计划不运行、不推送。
+# ---------------------------------------------------------------------------
+
+ARCHIVED_TENANT, ARCHIVED_TENANT_NAME = 't-archived', '演示租户（已归档）'
+TENANT_DEMO_NAMES = {DEMO_TENANT: '默认租户', BETA_TENANT: BETA_TENANT_NAME, ARCHIVED_TENANT: ARCHIVED_TENANT_NAME}
+
+
+def demo_sql(sql):
+    """以 system 身份（GUC app.role=system、不设租户）在演示库执行一条 SQL（只用于演示脚本拨时钟/归档，值都由脚本生成）。"""
+    _, pg_env = demo_database_url()
+    env = dict(pg_env, PGDATABASE=DEMO_DATABASE, PGOPTIONS='-c app.role=system')
+    result = subprocess.run(['psql', '-X', '-q', '-t', '-A', '-v', 'ON_ERROR_STOP=1', '-c', sql], env=env, stdin=subprocess.DEVNULL,
+                            capture_output=True, text=True, cwd=DEMO)
+    if result.returncode != 0:
+        raise RuntimeError(f'演示库 SQL 失败：{result.stderr.strip()}')
+    return result.stdout.strip()
+
+
+def tenant_api(tenant, method, path, body=None, expect=(200, 201), retry_400=0):
+    """以 tenant 头访问；retry_400 秒内对 400（Hub 租户核对缓存 10 秒，刚取消归档时）重试。"""
+    deadline = time.time() + retry_400
+    with as_tenant(tenant):
+        while True:
+            status, value = http_json(method, path, body)
+            if status == 400 and time.time() < deadline:
+                time.sleep(1)
+                continue
+            if status not in expect:
+                raise RuntimeError(f'[{tenant}] {method} {path} → HTTP {status}: {value}')
+            return value
+
+
+def cmd_tenant_demo(_args):
+    node = demo_node()
+    if not node:
+        sys.exit('没有已应用演示模型配置且提供 webapi_http 的节点；先 up 并查看 status')
+    if not port_open(WECOM_PORT):
+        sys.exit(f'模拟企业微信接收端（{WECOM_PORT}）未运行；先 down 再 up（P5c 起 up 会启动它）')
+    checks = []
+
+    def check(label, ok, detail=''):
+        checks.append((label, bool(ok), detail))
+        log(f'[租户后台] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
+
+    suffix = uuid.uuid4().hex[:6]
+    demo_sql(f"INSERT INTO tenants (id, name, created_at) VALUES ('{ARCHIVED_TENANT}', '{ARCHIVED_TENANT_NAME}', "
+             f"to_char(now() AT TIME ZONE 'UTC', 'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"')) ON CONFLICT (id) DO UPDATE SET archived = false")
+    assets = {}
+    for tenant, name in TENANT_DEMO_NAMES.items():
+        (WECOM_DIR / f'{tenant}.jsonl').unlink(missing_ok=True)
+        retry = 15 if tenant == ARCHIVED_TENANT else 0
+        tenant_api(tenant, 'PUT', '/api/webapi/notify/wecom', {
+            'webhook': wecom_webhook(tenant), 'enabled': True, 'require_confirm': False, 'base_url': HUB_URL,
+            'notify_schedule_failed': True, 'notify_weekly_digest': True}, retry_400=retry)
+        asset_id = f'tenant-demo-{tenant}-{suffix}'
+        asset_name = f'租户后台演示资产·{name}·{suffix}'
+        tenant_api(tenant, 'PUT', f'/api/webapi/assets/{asset_id}', {
+            'name': asset_name, 'environment': '本地虚构测试数据', 'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name}）。',
+            'objective': f'{name}：周期摸底公开接口，找出鉴权、错误处理与输入限制方面的问题。', 'origins': [ORIGIN], 'scope': 'origins', 'approval': 'off'})
+        tenant_api(tenant, 'PUT', f'/api/webapi/assets/{asset_id}/schedule', {'cron': '0 3 * * *', 'enabled': True, 'auto_verify': True, 'auto_retest': True})
+        assets[tenant] = {'id': asset_id, 'name': asset_name}
+        log(f'[租户后台] {name}：webhook {wecom_webhook(tenant).split("?")[0]}，资产 {asset_id}，计划 0 3 * * *（自动验证开）')
+    demo_sql(f"UPDATE tenants SET archived = true WHERE id = '{ARCHIVED_TENANT}'")
+    ids = ', '.join(f"'{a['id']}'" for a in assets.values())
+    demo_sql(f"UPDATE webapi_asset_schedules SET next_run_at = to_char(date_trunc('minute', now() AT TIME ZONE 'UTC'), "
+             f"'YYYY-MM-DD\"T\"HH24:MI:SS\"Z\"') WHERE asset_id IN ({ids})")
+    log(f'[租户后台] 已把三个计划的 next_run_at 拨到现在；{ARCHIVED_TENANT} 已归档。等待后台调度（每 30 秒）…')
+
+    active = (DEMO_TENANT, BETA_TENANT)
+    runs = {}
+
+    def launched():
+        for tenant in active:
+            if tenant in runs:
+                continue
+            items = tenant_api(tenant, 'GET', f'/api/webapi/assets/{assets[tenant]["id"]}/schedule/runs')['items']
+            if items:
+                runs[tenant] = items[0]
+        return len(runs) == len(active)
+
+    wait_for(launched, 90, 2)
+    tasks = {}
+    for tenant in active:
+        run = runs.get(tenant) or {}
+        check(f'{TENANT_DEMO_NAMES[tenant]} 计划由后台发起', run.get('status') == 'launched' and run.get('task_id'),
+              f'status={run.get("status")} task={run.get("task_id")} {run.get("error", "")}')
+        if run.get('task_id'):
+            tasks[tenant] = tenant_api(tenant, 'GET', f'/api/webapi/tasks/{run["task_id"]}')
+    if len(tasks) != len(active):
+        return finish_tenant_demo(checks)
+    for tenant, task in tasks.items():
+        with as_tenant(tenant):
+            ended = wait_turn_end(task['initial_session_id'], 180)
+        findings = tenant_api(tenant, 'GET', f'/api/webapi/tasks/{task["id"]}/findings?limit=50')['items']
+        task['findings'] = findings
+        check(f'{TENANT_DEMO_NAMES[tenant]} 计划研究结束并有候选', ended is not None and findings,
+              f'task={task["id"]} 候选 {len(findings)} 个 ' + '、'.join(f['number'] for f in findings))
+
+    def pushed(tenant):
+        return [m for m in wecom_received(tenant) if m.get('msgtype') == 'markdown' and '【新确认漏洞】' in m.get('content', '')]
+
+    wait_for(lambda: all(pushed(t) for t in active), 300, 3)
+    for tenant in active:
+        other = BETA_TENANT if tenant == DEMO_TENANT else DEMO_TENANT
+        mine = pushed(tenant)
+        texts = '\n'.join(m.get('content', '') for m in wecom_received(tenant))
+        verified = sum(1 for f in tasks[tenant]['findings']
+                       if (tenant_api(tenant, 'GET', f'/api/webapi/tasks/{tasks[tenant]["id"]}/findings/{f["finding_id"]}').get('auto_verify') or {}).get('state') == 'completed')
+        check(f'{TENANT_DEMO_NAMES[tenant]} 自动验证完成', verified > 0, f'{verified}/{len(tasks[tenant]["findings"])} 个候选自动验证完成')
+        check(f'{TENANT_DEMO_NAMES[tenant]} 的 Webhook 收到新确认漏洞推送', mine and assets[tenant]['name'] in texts,
+              f'{len(mine)} 条，资产名在内={assets[tenant]["name"] in texts}')
+        check(f'{TENANT_DEMO_NAMES[tenant]} 的 Webhook 未收到对方内容', assets[other]['name'] not in texts and tasks[other]['id'] not in texts)
+        listed = tenant_api(tenant, 'GET', '/api/webapi/notifications?limit=200')['items']
+        foreign = [n for n in listed if n.get('task_id') == tasks[other]['id'] or (n.get('asset') or {}).get('id') == assets[other]['id']]
+        check(f'{TENANT_DEMO_NAMES[tenant]} 推送记录不含对方', not foreign and any(n.get('task_id') == tasks[tenant]['id'] for n in listed),
+              f'{len(listed)} 条')
+        with as_tenant(tenant):
+            status, _ = http_json('GET', f'/api/webapi/assets/{assets[other]["id"]}')
+        check(f'{TENANT_DEMO_NAMES[tenant]} 读对方资产 404', status == 404, f'HTTP {status}')
+
+    # 周报：两租户 weekly_digest_since 拨早，推送 goroutine 下一轮（10 秒）逐租户各登记并发送一份。
+    # 剧本可重复跑：先清掉之前登记过的周报（同一周只登记一次），再触发。
+    demo_sql("DELETE FROM webapi_notification_ops WHERE notification_id IN (SELECT id FROM webapi_notifications WHERE kind = 'weekly_digest')")
+    demo_sql("DELETE FROM webapi_notifications WHERE kind = 'weekly_digest'")
+    demo_sql(f"UPDATE webapi_notify_ops_settings SET weekly_digest_since = '2000-01-01T00:00:00.000Z' "
+             f"WHERE tenant_id IN ('{DEMO_TENANT}', '{BETA_TENANT}', '{ARCHIVED_TENANT}')")
+
+    def digests(tenant):
+        return [m for m in wecom_received(tenant) if m.get('msgtype') == 'markdown' and '【每周摘要】' in m.get('content', '')]
+
+    wait_for(lambda: all(digests(t) for t in active), 60, 2)
+    time.sleep(12)  # 再过一轮，确认不重复
+    for tenant in active:
+        other = BETA_TENANT if tenant == DEMO_TENANT else DEMO_TENANT
+        mine = digests(tenant)
+        text = mine[0].get('content', '') if mine else ''
+        check(f'{TENANT_DEMO_NAMES[tenant]} 收到恰好一份周报', len(mine) == 1, f'{len(mine)} 份')
+        # 周报统计区间是上一个周一 09:00 之前 7 天：本次新数据都在区间外，资产只计入“其余 N 个资产均为 0”。
+        # N 必须等于本租户未归档资产数（跨租户汇总会把三个租户的资产都算进来）。
+        own = len(tenant_api(tenant, 'GET', '/api/webapi/assets')['assets'])
+        listed = sum(int(n) for n in re.findall(r'其余 (\d+) 个资产均为 0', text)) + text.count('\n- ')
+        check(f'{TENANT_DEMO_NAMES[tenant]} 周报只含本租户资产', listed == own and assets[other]['name'] not in text,
+              f'周报资产 {listed} 个 / 本租户资产 {own} 个')
+    keys = demo_sql("SELECT string_agg(tenant_id || '=' || dedupe_key, ',' ORDER BY tenant_id) FROM webapi_notifications WHERE kind = 'weekly_digest'")
+    log(f'[租户后台] 周报去重键：{keys}')
+
+    # 归档租户：计划未运行、未建任务、Webhook 未收到任何消息（全部租户视图读运行记录）。
+    with as_tenant(''):
+        archived_runs = api('GET', f'/api/webapi/assets/{assets[ARCHIVED_TENANT]["id"]}/schedule/runs')['items']
+    archived_next = demo_sql(f"SELECT next_run_at FROM webapi_asset_schedules WHERE asset_id = '{assets[ARCHIVED_TENANT]['id']}'")
+    check(f'{ARCHIVED_TENANT}（已归档）计划跳过：无运行记录、保持到期', not archived_runs, f'runs={len(archived_runs)} next_run_at={archived_next}')
+    check(f'{ARCHIVED_TENANT}（已归档）Webhook 未收到消息', not wecom_received(ARCHIVED_TENANT), f'{len(wecom_received(ARCHIVED_TENANT))} 条')
+    return finish_tenant_demo(checks)
+
+
+def finish_tenant_demo(checks):
+    failed = [c for c in checks if not c[1]]
+    log(f'[租户后台] 核对 {len(checks)} 项，失败 {len(failed)} 项')
+    for label, ok, detail in checks:
+        print(f'  {"✓" if ok else "✗"} {label}' + (f'  {detail}' if detail else ''))
+    if failed or not checks:
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='wscyber 本地演示环境（测试数据）', formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -3131,9 +3394,12 @@ def main():
     sub.add_parser('proxy-demo', help=f'出口代理全链：代理档与测试连通、任务经代理研究/终端、直连对照、'
                                       f'代理宕机 fail-closed；靶场 {LAB_ORIGIN} 只能经演示代理到达')
     sub.add_parser('tenant-idem', help=f'两租户（{DEMO_TENANT}、{BETA_TENANT}）各建任务跑研究、互相 404、全部租户视图两条、ID 撞库 409')
+    sub.add_parser('tenant-demo', help=f'两租户各配企业微信（本机模拟）、资产与计划、自动验证：后台调度→研究→自动验证→推送各发各的；'
+                                       f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')
+    sub.add_parser('_wecom')
     target = sub.add_parser('_target')
     target.add_argument('--fix-flag', required=True)
     sub.add_parser('_model')
@@ -3148,11 +3414,14 @@ def main():
         return serve_model()
     if args.command == '_proxy':
         return serve_proxy(args.kind)
+    if args.command == '_wecom':
+        return serve_wecom()
     {'up': cmd_up, 'down': cmd_down, 'status': cmd_status, 'fix': cmd_fix, 'selftest': cmd_selftest,
      'approval-demo': cmd_approval_demo, 'judge-demo': cmd_judge_demo, 'egress-demo': cmd_egress_demo, 'evidence-ref-demo': cmd_evidence_ref_demo,
      'browser-demo': cmd_browser_demo,
      'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
-     'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo, 'tenant-idem': cmd_tenant_idem}[args.command](args)
+     'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo, 'tenant-idem': cmd_tenant_idem,
+     'tenant-demo': cmd_tenant_demo}[args.command](args)
 
 
 if __name__ == '__main__':

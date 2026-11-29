@@ -91,8 +91,8 @@ func (c *Capability) scheduleLocation() *time.Location {
 // startScheduler 只启动一次；首次检查在一个周期后（让本机模型节点先连上 Hub）。
 func (c *Capability) startScheduler() {
 	c.sched.once.Do(func() {
-		// P5b 过渡：计划调度仍只处理默认租户（P5c 改为跨租户扫描 + 按记录租户处理）。
-		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
+		// 身份按次决定（TENANCY §5）：扫描 system("")，每个计划/后续以记录租户处理（runDueSchedules）。
+		ctx, cancel := context.WithCancel(context.Background())
 		c.sched.cancel, c.sched.done = cancel, make(chan struct{})
 		go func() {
 			defer close(c.sched.done)
@@ -137,23 +137,27 @@ func (c *Capability) scheduledTaskRunning(ctx context.Context, taskID string) (b
 // runDueSchedules 处理一次检查：对每个到期计划补跑最近一次应运行时间（停机错过多次只补一次），
 // 然后 next_run_at 按 cron 推进到 now 之后。返回首个存储错误（单个计划的发起失败记入 run）。
 // 之后处理计划后续（候选验证/已知漏洞复测）。研究优先：先发到期计划，剩余名额再给后续；
-// 全局并发 = 运行中的计划研究 + 运行中的后续会话。
+// 全局并发 = 运行中的计划研究 + 运行中的后续会话（全平台一个上限）。
+//
+// 多租户（TENANCY §5）：以 system("") 扫描全部租户的到期计划/后续/最近运行（归档租户的计划与后续不返回），
+// 每条以记录租户 system(t) 处理；到期计划按租户轮转出队（各租户按到期先后交错），一个租户积压不会占满全平台名额。
 func (c *Capability) runDueSchedules(ctx context.Context) error {
 	now := c.scheduleClock().In(c.scheduleLocation())
-	due, err := c.store.dueSchedules(ctx, now)
+	scan := scanCtx(ctx)
+	due, err := c.store.dueSchedules(scan, now)
 	if err != nil {
 		return err
 	}
-	states, running, err := c.loadFollowupStates(ctx)
+	states, running, err := c.loadFollowupStates(scan)
 	if err != nil {
 		return err
 	}
-	latest, err := c.store.latestLaunchedRuns(ctx)
+	latest, err := c.store.latestLaunchedRuns(scan)
 	if err != nil {
 		return err
 	}
 	for _, run := range latest {
-		active, err := c.scheduledTaskRunning(ctx, run.TaskID)
+		active, err := c.scheduledTaskRunning(tenantScope(ctx, run.TenantID), run.TaskID)
 		if err != nil || active {
 			running++ // 无法核对时按运行中计，宁可少发
 		}
@@ -164,18 +168,41 @@ func (c *Capability) runDueSchedules(ctx context.Context) error {
 			firstErr = err
 		}
 	}
-	for _, item := range due {
+	for _, item := range interleaveByTenant(due, func(item assetScheduleModel) string { return item.TenantID }) {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		launched, err := c.processDueSchedule(ctx, item, now, running)
+		launched, err := c.processDueSchedule(tenantScope(ctx, item.TenantID), item, now, running)
 		keep(err)
 		if launched {
 			running++
 		}
 	}
-	keep(c.processFollowups(ctx, states, running))
+	keep(c.processFollowups(ctx, interleaveByTenant(states, func(state *followupState) string { return state.row.Run.TenantID }), running))
 	return firstErr
+}
+
+// interleaveByTenant 按租户轮转重排：保持每个租户内部原有顺序，租户按其首项出现的先后排，
+// 依次各取一项（A1 B1 A2 B2 A3 …）。
+func interleaveByTenant[T any](items []T, tenant func(T) string) []T {
+	order := []string{}
+	groups := map[string][]T{}
+	for _, item := range items {
+		key := tenant(item)
+		if _, ok := groups[key]; !ok {
+			order = append(order, key)
+		}
+		groups[key] = append(groups[key], item)
+	}
+	out := make([]T, 0, len(items))
+	for round := 0; len(out) < len(items); round++ {
+		for _, key := range order {
+			if round < len(groups[key]) {
+				out = append(out, groups[key][round])
+			}
+		}
+	}
+	return out
 }
 
 // processDueSchedule 处理单个到期计划；返回是否本次发起成功（计入并发）。

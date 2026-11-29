@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"errors"
 	"fmt"
+	"log"
 	"net"
 	"net/http"
 	"net/url"
@@ -355,9 +356,9 @@ func (e *egressEndpoint) authorizeRoute(req *http.Request, target egressTarget, 
 	// 代理请求不带 Hub 身份：按路由令牌的会话推断租户（TENANCY §3.6）。
 	ctx := e.store.withSessionTenant(context.WithoutCancel(req.Context()), route.sessionID)
 	if !ok {
-		// 无令牌：没有会话可推断租户；拒绝记录（task/session 都为空，不出现在任何任务视图）
-		// P5b 过渡记在默认租户（同其它后台路径，P5c 复核）。
-		return e.deny(backgroundCtx(context.WithoutCancel(req.Context())), "", route, req, target, "无出口令牌或令牌已失效（未经终端出口登记的请求）")
+		// 无令牌：没有会话可推断租户（TENANCY §5）。出口记录表的租户不可空，记在任意租户都是错归属，
+		// 改登记平台级审计 egress.deny_untokened（租户 NULL，仅管理员全部租户视图可见）。
+		return e.denyUntokened(req, target)
 	}
 	task, err := e.store.egressTaskForSession(ctx, route.sessionID)
 	if err != nil {
@@ -448,6 +449,22 @@ func (e *egressEndpoint) denyUnrouted(sessionID, tool string, req *http.Request,
 		taskID = task.ID
 	}
 	_ = e.deny(ctx, taskID, egressRoute{sessionID: sessionID, tool: tool}, req, egressTargetOf(req), reason)
+}
+
+// denyUntokened 拒绝无令牌（或令牌已失效）的代理请求，登记平台级审计：只记方法、host 与原因，
+// 不记 URL 路径、请求头或伪造的令牌。
+func (e *egressEndpoint) denyUntokened(req *http.Request, target egressTarget) error {
+	const reason = "无出口令牌或令牌已失效（未经终端出口登记的请求）"
+	ctx, cancel := context.WithTimeout(scanCtx(context.WithoutCancel(req.Context())), 5*time.Second)
+	defer cancel()
+	entry := auditEntry{Actor: auditActorSystem, Action: "egress.deny_untokened", TargetKind: "host", TargetID: target.host,
+		Summary: "出口代理拒绝：" + target.method + " " + target.host + "（" + reason + "）",
+		Detail:  map[string]any{"method": target.method, "host": target.host, "reason": reason}}
+	if err := e.store.appendAudit(ctx, entry, e.now()); err != nil {
+		log.Printf("webapi 出口：登记无令牌拒绝失败：%v", err)
+		return fmt.Errorf("%w: %s（记录失败）", errEgressDenied, reason)
+	}
+	return fmt.Errorf("%w: %s", errEgressDenied, reason)
 }
 
 func (e *egressEndpoint) deny(ctx context.Context, taskID string, route egressRoute, req *http.Request, target egressTarget, reason string) error {

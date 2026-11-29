@@ -169,7 +169,7 @@ func (c *Capability) handleNotifyTest(w http.ResponseWriter, r *http.Request) {
 		writeError(w, http.StatusInternalServerError, err.Error())
 		return
 	}
-	if !c.notify.reserve(c.scheduleClock(), 1) {
+	if !c.notify.reserve(model.TenantID, c.scheduleClock(), 1) {
 		writeError(w, http.StatusTooManyRequests, "已达每分钟发送上限，请稍后再试")
 		return
 	}

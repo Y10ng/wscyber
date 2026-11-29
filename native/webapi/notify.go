@@ -33,7 +33,7 @@ const (
 	notifyInterval        = 10 * time.Second
 	notifyBatch           = 50
 	notifyMaxAttempts     = 3
-	notifyRateLimit       = 18 // 全局每分钟发送条数上限（企业微信每机器人 20 条/分钟）。
+	notifyRateLimit       = 18 // 每租户每分钟发送条数上限（每租户一个 Webhook；企业微信每机器人 20 条/分钟）。
 	notifyRateWindow      = time.Minute
 	notifyThrottleDelay   = 60 * time.Second
 	notifySendTimeout     = 15 * time.Second
@@ -74,43 +74,50 @@ type notifyRuntime struct {
 
 	runMu sync.Mutex // 串行投递（goroutine 与测试直接调用）
 	mu    sync.Mutex
-	sent  []time.Time
+	// sent 是每租户的发送时间窗口（TENANCY §4.3：企业微信限频按 Webhook，每租户一个 Webhook；
+	// 一个租户发满不占用其它租户的名额）。键为租户 ID。
+	sent map[string][]time.Time
 
 	allowHTTP  bool          // 允许 http:// webhook（仅测试注入 httptest 地址）
 	interval   time.Duration // 0 = notifyInterval
 	imageLimit int           // 0 = wecomImageLimit
 
-	opsMu      sync.Mutex
-	opsRunMu   sync.Mutex    // 串行登记（投递 goroutine 与测试）
-	opsWake    chan struct{} // 有新待登记时唤醒投递 goroutine
-	digestNext time.Time     // 每周摘要登记失败后的下次尝试（真实时钟）
+	opsMu    sync.Mutex
+	opsRunMu sync.Mutex    // 串行登记（投递 goroutine 与测试）
+	opsWake  chan struct{} // 有新待登记时唤醒投递 goroutine
+	// digestNext：各租户每周摘要登记失败后的下次尝试（真实时钟）；键为租户 ID。
+	digestNext map[string]time.Time
 }
 
-// reserve 在全局每分钟窗口内预留 n 条发送名额；不足返回 false（本轮不再发送）。
-func (r *notifyRuntime) reserve(now time.Time, n int) bool {
+// reserve 在该租户的每分钟窗口内预留 n 条发送名额；不足返回 false（该租户本轮不再发送）。
+func (r *notifyRuntime) reserve(tenant string, now time.Time, n int) bool {
 	r.mu.Lock()
 	defer r.mu.Unlock()
+	if r.sent == nil {
+		r.sent = map[string][]time.Time{}
+	}
 	cutoff := now.Add(-notifyRateWindow)
-	kept := r.sent[:0]
-	for _, at := range r.sent {
+	kept := []time.Time{}
+	for _, at := range r.sent[tenant] {
 		if at.After(cutoff) {
 			kept = append(kept, at)
 		}
 	}
-	r.sent = kept
-	if len(r.sent)+n > notifyRateLimit {
+	if len(kept)+n > notifyRateLimit {
+		r.sent[tenant] = kept
 		return false
 	}
 	for range n {
-		r.sent = append(r.sent, now)
+		kept = append(kept, now)
 	}
+	r.sent[tenant] = kept
 	return true
 }
 
 func (c *Capability) startNotifier() {
 	c.notify.once.Do(func() {
-		// P5b 过渡：推送投递/运营登记/周报仍只处理默认租户（P5c 按租户）；审批终态补写按条目租户。
-		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
+		// 身份按次决定（TENANCY §5）：扫描 system("")，投递/登记/周报逐租户或逐条以记录租户处理。
+		ctx, cancel := context.WithCancel(context.Background())
 		c.notify.cancel, c.notify.done = cancel, make(chan struct{})
 		interval := c.notify.interval
 		if interval <= 0 {
@@ -119,7 +126,7 @@ func (c *Capability) startNotifier() {
 		wake := c.opsWakeup()
 		go func() {
 			defer close(c.notify.done)
-			if err := c.store.resetSendingNotifications(ctx); err != nil && ctx.Err() == nil {
+			if err := c.store.resetSendingNotifications(scanCtx(ctx)); err != nil && ctx.Err() == nil { // 一次跨租户
 				log.Printf("webapi 推送：恢复中断的发送失败：%v", err)
 			}
 			ticker := time.NewTicker(interval)
@@ -415,15 +422,36 @@ func wecomImage(png []byte) map[string]any {
 }
 
 // deliverNotifications 处理一轮到期 queued：每条先 markdown 再图片，两条都成功 → sent。
-// 未配置/未启用时不发送（保持 queued）。频率窗口用尽或遇 45009 时本轮停止。
+// 多租户（TENANCY §5）：以 system("") 找出有到期通知的未归档租户，逐租户以 system(t) 读本租户 Webhook/base_url、
+// 取本租户到期项、在本租户频率窗口内发送；某租户未配置/未启用、名额用尽或遇 45009 只停该租户，其它租户照常。
 func (c *Capability) deliverNotifications(ctx context.Context) error {
 	c.notify.runMu.Lock()
 	defer c.notify.runMu.Unlock()
+	now := c.scheduleClock()
+	tenants, err := c.store.workTenants(ctx, true, `SELECT tenant_id FROM webapi_notifications
+		WHERE status = ? AND next_attempt_at IS NOT NULL AND next_attempt_at COLLATE "C" <= ?`, NotifyQueued, notifyTime(now))
+	if err != nil {
+		return err
+	}
+	var firstErr error
+	for _, tenant := range tenants {
+		if ctx.Err() != nil {
+			return nil
+		}
+		if err := c.deliverTenantNotifications(tenantScope(ctx, tenant), tenant, now); err != nil && firstErr == nil {
+			firstErr = err
+		}
+	}
+	return firstErr
+}
+
+// deliverTenantNotifications 投递一个租户的到期通知（ctx 为 system(tenant)）。
+// 未配置/未启用时不发送（保持 queued）。频率窗口用尽或遇 45009 时该租户本轮停止。
+func (c *Capability) deliverTenantNotifications(ctx context.Context, tenant string, now time.Time) error {
 	settings, err := c.store.notifySettings(ctx)
 	if err != nil || settings == nil || settings.WebhookCipher == "" || !settings.Enabled {
 		return err
 	}
-	now := c.scheduleClock()
 	items, err := c.store.dueNotifications(ctx, now, notifyBatch)
 	if err != nil || len(items) == 0 {
 		return err
@@ -449,7 +477,7 @@ func (c *Capability) deliverNotifications(ctx context.Context) error {
 			if message.image != nil {
 				need = 2
 			}
-			if !c.notify.reserve(c.scheduleClock(), need) {
+			if !c.notify.reserve(tenant, c.scheduleClock(), need) {
 				return nil
 			}
 		}

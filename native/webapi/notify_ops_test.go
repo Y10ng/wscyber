@@ -457,7 +457,7 @@ func TestNotifyOpsDigestSlotAndTruncation(t *testing.T) {
 			t.Fatalf("slot(%s) = %s want %s", at, got, want)
 		}
 	}
-	if got := digestKey(time.Date(2027, 1, 4, 9, 0, 0, 0, loc)); got != "digest:2027-W01" {
+	if got := digestKey(time.Date(2027, 1, 4, 9, 0, 0, 0, loc), identityDefaultTenant); got != "digest:2027-W01" {
 		t.Fatalf("iso key = %s", got)
 	}
 	// 待审批/计划失败：字段统一截断，标题与链接保留。

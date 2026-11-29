@@ -121,7 +121,7 @@ func retryOpsNow(t *testing.T, c *Capability) {
 		t.Fatal(err)
 	}
 	c.notify.opsMu.Lock()
-	c.notify.digestNext = time.Time{}
+	c.notify.digestNext = nil
 	c.notify.opsMu.Unlock()
 }
 

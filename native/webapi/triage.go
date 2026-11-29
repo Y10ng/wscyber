@@ -137,6 +137,22 @@ func (s *taskStore) vulnSLA(ctx context.Context) (VulnSLA, error) {
 	return VulnSLA{CriticalDays: model.CriticalDays, HighDays: model.HighDays, MediumDays: model.MediumDays, LowDays: model.LowDays, UpdatedAt: &at}, nil
 }
 
+// allVulnSLAs 读当前身份可见的全部租户 SLA（全部租户视图用，按租户）。
+func (s *taskStore) allVulnSLAs(ctx context.Context) (map[string]VulnSLA, error) {
+	out := map[string]VulnSLA{}
+	err := s.queryRows(ctx, func(rows *sql.Rows) error {
+		var tenant, at string
+		var sla VulnSLA
+		if err := rows.Scan(&tenant, &sla.CriticalDays, &sla.HighDays, &sla.MediumDays, &sla.LowDays, &at); err != nil {
+			return err
+		}
+		sla.UpdatedAt = &at
+		out[tenant] = sla
+		return nil
+	}, `SELECT tenant_id, critical_days, high_days, medium_days, low_days, updated_at FROM webapi_vuln_sla WHERE id = ?`, vulnSLAID)
+	return out, err
+}
+
 func (s *taskStore) putVulnSLA(ctx context.Context, sla VulnSLA, at string) error {
 	model := &vulnSLAModel{ID: vulnSLAID, CriticalDays: sla.CriticalDays, HighDays: sla.HighDays, MediumDays: sla.MediumDays, LowDays: sla.LowDays, UpdatedAt: at}
 	return s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
@@ -200,12 +216,18 @@ func mergeTriage(ctx context.Context, tx bun.Tx, into, from string) error {
 // ---- 派生 ----
 
 // triageContext 是一次读取用到的全部处置记录、SLA、资产负责人与 Hub 本地“今天”。
+// 全部租户视图（身份无租户）下 SLA 按条目租户取（TENANCY §4.2 总览/漏洞列表、§14.1 #10）：
+// slaByTenant 为各租户已保存的 SLA（未保存＝默认），条目租户取资产租户，独立候选取候选租户。
 type triageContext struct {
 	records map[string]vulnTriageModel
 	sla     VulnSLA
 	owners  map[string]string
 	loc     *time.Location
 	today   string
+
+	slaByTenant    map[string]VulnSLA // nil＝单租户（只用 sla）
+	assetTenants   map[string]string
+	findingTenants map[string]string // 键为 finding:<id>
 }
 
 func (c *Capability) loadTriageContext(ctx context.Context) (*triageContext, error) {
@@ -217,19 +239,56 @@ func (c *Capability) loadTriageContext(ctx context.Context) (*triageContext, err
 	if err != nil {
 		return nil, err
 	}
+	tenant, err := c.store.identityTenant(ctx)
+	if err != nil {
+		return nil, err
+	}
 	owners := map[string]string{}
+	assetTenants := map[string]string{}
 	if err := c.store.queryRows(ctx, func(rows *sql.Rows) error {
-		var id, owner string
-		if err := rows.Scan(&id, &owner); err != nil {
+		var id, owner, tenant string
+		if err := rows.Scan(&id, &owner, &tenant); err != nil {
 			return err
 		}
-		owners[id] = owner
+		owners[id], assetTenants[id] = owner, tenant
 		return nil
-	}, `SELECT id, owner FROM webapi_assets`); err != nil {
+	}, `SELECT id, owner, tenant_id FROM webapi_assets`); err != nil {
 		return nil, err
 	}
 	loc := c.scheduleLocation()
-	return &triageContext{records: records, sla: sla, owners: owners, loc: loc, today: c.scheduleClock().In(loc).Format(triageDateLayout)}, nil
+	out := &triageContext{records: records, sla: sla, owners: owners, loc: loc, today: c.scheduleClock().In(loc).Format(triageDateLayout)}
+	if tenant == "" {
+		if out.slaByTenant, err = c.store.allVulnSLAs(ctx); err != nil {
+			return nil, err
+		}
+		out.assetTenants, out.findingTenants = assetTenants, map[string]string{}
+		if err := c.store.queryRows(ctx, func(rows *sql.Rows) error {
+			var key, tenant string
+			if err := rows.Scan(&key, &tenant); err != nil {
+				return err
+			}
+			out.findingTenants[key] = tenant
+			return nil
+		}, `SELECT 'finding:' || id, tenant_id FROM webapi_findings`); err != nil {
+			return nil, err
+		}
+	}
+	return out, nil
+}
+
+// slaFor 返回条目适用的 SLA：单租户为当前租户的；全部租户视图按条目租户（资产 → 独立候选），找不到用默认。
+func (t *triageContext) slaFor(key, assetID string) VulnSLA {
+	if t.slaByTenant == nil {
+		return t.sla
+	}
+	tenant := t.assetTenants[assetID]
+	if assetID == "" {
+		tenant = t.findingTenants[key]
+	}
+	if sla, ok := t.slaByTenant[tenant]; ok {
+		return sla
+	}
+	return defaultVulnSLA
 }
 
 // effectiveSeverity 是生效等级的唯一计算点：人工处置非空优先，否则取该漏洞最新可用验证的
@@ -258,7 +317,7 @@ func (t *triageContext) view(key, assetID, status string, firstConfirmed time.Ti
 		view.OwnerEffective = t.owners[assetID]
 	}
 	due := view.DueDate
-	if days, ok := t.sla.days(view.SeverityEffective); due == "" && ok && !firstConfirmed.IsZero() {
+	if days, ok := t.slaFor(key, assetID).days(view.SeverityEffective); due == "" && ok && !firstConfirmed.IsZero() {
 		local := firstConfirmed.In(t.loc)
 		due = time.Date(local.Year(), local.Month(), local.Day()+days, 0, 0, 0, 0, t.loc).Format(triageDateLayout)
 	}

@@ -19,6 +19,8 @@ type assetScheduleModel struct {
 	// NextRunAt 为 UTC scheduleTimeLayout；停用或 cron 无后续触发时为空串。
 	NextRunAt string `bun:"next_run_at,notnull"`
 	UpdatedAt string `bun:"updated_at,notnull"`
+	// TenantID 只读（scanonly）：后台跨租户扫描时带出记录租户（TENANCY §5）；写入由继承触发器填。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 // scheduleRunModel 记录每次到期的处理结果；(asset_id, scheduled_for) 唯一，重复检查不重复记录。
@@ -32,6 +34,8 @@ type scheduleRunModel struct {
 	Status       string `bun:"status,notnull"`
 	Error        string `bun:"error,type:text,notnull"`
 	CreatedAt    string `bun:"created_at,notnull"`
+	// TenantID 只读（scanonly）：同 assetScheduleModel.TenantID。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 const (
@@ -109,12 +113,14 @@ func (s *taskStore) deleteSchedule(ctx context.Context, assetID string) (bool, e
 	return deleted, err
 }
 
-// dueSchedules 返回启用且 next_run_at ≤ now 的计划，最早到期在前。
+// dueSchedules 返回启用且 next_run_at ≤ now 的计划（带租户），最早到期在前。后台以 system("") 扫描时
+// 跳过归档租户的计划（保持到期，不记运行；取消归档后按“错过多次只补最近一次”处理）。
 func (s *taskStore) dueSchedules(ctx context.Context, now time.Time) ([]assetScheduleModel, error) {
 	var models []assetScheduleModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&models).
+		return db.NewSelect().Model(&models).ColumnExpr("?TableAlias.*").
 			Where(`enabled = ? AND next_run_at <> '' AND next_run_at COLLATE "C" <= ?`, true, formatScheduleTime(now)).
+			Where(`NOT EXISTS (SELECT 1 FROM tenants AS t WHERE t.id = ?TableAlias.tenant_id AND t.archived)`).
 			OrderExpr(`next_run_at COLLATE "C" ASC, asset_id COLLATE "C" ASC`).Scan(ctx)
 	})
 	return models, err
@@ -173,7 +179,7 @@ func (s *taskStore) latestLaunchedRun(ctx context.Context, assetID, exclude stri
 func (s *taskStore) latestLaunchedRuns(ctx context.Context) ([]scheduleRunModel, error) {
 	var models []scheduleRunModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&models).
+		return db.NewSelect().Model(&models).ColumnExpr("?TableAlias.*").
 			Where("status = ?", ScheduleRunLaunched).
 			Where(`scheduled_for = (SELECT MAX(r2.scheduled_for COLLATE "C") FROM webapi_schedule_runs AS r2 WHERE r2.asset_id = webapi_schedule_run.asset_id AND r2.status = ?)`, ScheduleRunLaunched).
 			OrderExpr(`asset_id COLLATE "C" ASC`).Scan(ctx)

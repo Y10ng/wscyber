@@ -80,6 +80,17 @@ func (c *Capability) registerOps(ctx context.Context, kind, key, taskID string, 
 		return false, err
 	}
 	ops.PayloadJSON = string(raw)
+	if taskID != "" {
+		// 任务在登记前已被删除（TENANCY §14 #8）：通知行按任务继承租户会 WT003 并无限重试；改为不关联任务，
+		// 租户取处理身份 system(记录租户)。
+		task, err := c.store.Get(ctx, taskID)
+		if err != nil {
+			return false, err
+		}
+		if task == nil {
+			taskID = ""
+		}
+	}
 	now := notifyTime(c.scheduleClock())
 	// require_confirm 不作用于运营通知（时效性）：一律直接 queued、立即到期。
 	model := &notificationModel{ID: newNotificationID(), DedupeKey: key, Kind: kind, TaskID: taskID, Status: NotifyQueued, NextAttemptAt: nullNow(now), CreatedAt: now}
@@ -133,7 +144,7 @@ func (c *Capability) retryOpsRegistrations(ctx context.Context) {
 	c.notify.opsRunMu.Lock()
 	defer c.notify.opsRunMu.Unlock()
 	c.retryApprovalBacklog(ctx)
-	jobs, err := c.store.dueRegistrations(ctx, notifyTime(time.Now()), notifyBatch)
+	jobs, err := c.store.dueRegistrations(scanCtx(ctx), notifyTime(time.Now()), notifyBatch)
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("webapi 推送：读取待登记失败：%v", err)
@@ -144,20 +155,23 @@ func (c *Capability) retryOpsRegistrations(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		attempt, cancel := context.WithTimeout(ctx, opsRegisterWait)
+		// 逐行以记录租户登记（TENANCY §5）：读本租户开关/对象，通知行落本租户。
+		job := job
+		scoped := tenantScope(ctx, job.TenantID)
+		attempt, cancel := context.WithTimeout(scoped, opsRegisterWait)
 		err := c.runRegistration(attempt, job)
 		cancel()
 		if ctx.Err() != nil {
 			return // 停止打断：保留、不计次
 		}
 		if err == nil {
-			if err := c.store.deleteRegistration(ctx, job.Key); err != nil && ctx.Err() == nil {
+			if err := c.store.deleteRegistration(scoped, job.Key); err != nil && ctx.Err() == nil {
 				log.Printf("webapi 推送：删除已完成的待登记 %s 失败（重试时按去重键跳过）：%v", job.Key, err)
 			}
 			continue
 		}
 		log.Printf("webapi 推送：登记 %s 失败，保留并重试：%v", job.Key, err)
-		if err := c.store.deferRegistration(ctx, job.Key, notifyTime(time.Now().Add(notifyInterval)), capRunes(oneLine(err.Error()), 300)); err != nil && ctx.Err() == nil {
+		if err := c.store.deferRegistration(scoped, job.Key, notifyTime(time.Now().Add(notifyInterval)), capRunes(oneLine(err.Error()), 300)); err != nil && ctx.Err() == nil {
 			log.Printf("webapi 推送：记录待登记 %s 失败次数失败：%v", job.Key, err)
 		}
 	}
@@ -184,28 +198,45 @@ func (c *Capability) runRegistration(ctx context.Context, job notifyRegistration
 	}
 }
 
-// tickWeeklyDigest：每周摘要按“最近一期未登记即登记”从库状态重算，不需要待登记行；失败至少间隔 10s 再试。
+// tickWeeklyDigest：每周摘要逐租户（TENANCY §5）——以 system("") 列出开了每周摘要的未归档租户，各自以 system(t)
+// 按“最近一期未登记即登记”从库状态重算（读本租户开关、同口径总览、写本租户通知行），不需要待登记行；
+// 某租户失败只推迟该租户（至少 10s 后再试），不影响其它租户。
 func (c *Capability) tickWeeklyDigest(ctx context.Context) {
-	c.notify.opsMu.Lock()
-	wait := time.Now().Before(c.notify.digestNext)
-	c.notify.opsMu.Unlock()
-	if wait {
+	tenants, err := c.store.workTenants(ctx, true, `SELECT tenant_id FROM webapi_notify_ops_settings WHERE id = ? AND notify_weekly_digest`, notifyChannelWeCom)
+	if err != nil {
+		if ctx.Err() == nil {
+			log.Printf("webapi 推送：列出每周摘要租户失败：%v", err)
+		}
 		return
 	}
-	attempt, cancel := context.WithTimeout(ctx, opsRegisterWait)
-	err := c.registerWeeklyDigest(attempt)
-	cancel()
-	next := time.Time{}
-	if err != nil {
+	for _, tenant := range tenants {
 		if ctx.Err() != nil {
 			return
 		}
-		log.Printf("webapi 推送：登记每周摘要失败，稍后重试：%v", err)
-		next = time.Now().Add(notifyInterval)
+		c.notify.opsMu.Lock()
+		wait := time.Now().Before(c.notify.digestNext[tenant])
+		c.notify.opsMu.Unlock()
+		if wait {
+			continue
+		}
+		attempt, cancel := context.WithTimeout(tenantScope(ctx, tenant), opsRegisterWait)
+		err := c.registerWeeklyDigest(attempt)
+		cancel()
+		next := time.Time{}
+		if err != nil {
+			if ctx.Err() != nil {
+				return
+			}
+			log.Printf("webapi 推送：登记租户 %s 的每周摘要失败，稍后重试：%v", tenant, err)
+			next = time.Now().Add(notifyInterval)
+		}
+		c.notify.opsMu.Lock()
+		if c.notify.digestNext == nil {
+			c.notify.digestNext = map[string]time.Time{}
+		}
+		c.notify.digestNext[tenant] = next
+		c.notify.opsMu.Unlock()
 	}
-	c.notify.opsMu.Lock()
-	c.notify.digestNext = next
-	c.notify.opsMu.Unlock()
 }
 
 // ---- approval_pending ----
@@ -336,13 +367,20 @@ func digestSlot(at time.Time, loc *time.Location) time.Time {
 	return slot
 }
 
-func digestKey(slot time.Time) string {
+// digestKey 是每周摘要的去重键。webapi_notifications 的去重唯一索引 (dedupe_key, kind, verification_id) 是全平台的，
+// 周报键里没有任何随机/对象 ID，所以非默认租户带租户后缀：default 为 digest:2026-W48（与升级前一致，不重发本周），
+// 其它租户为 digest:2026-W48@<租户>。
+func digestKey(slot time.Time, tenant string) string {
 	year, week := slot.ISOWeek()
-	return fmt.Sprintf("%s%04d-W%02d", notifyKeyDigest, year, week)
+	key := fmt.Sprintf("%s%04d-W%02d", notifyKeyDigest, year, week)
+	if tenant != identityDefaultTenant {
+		key += "@" + tenant
+	}
+	return key
 }
 
-// registerWeeklyDigest 由推送 goroutine 每轮调用：最近一次周一 09:00 尚未登记即登记一条（停机错过多周只补最近一次）。
-// 开关由关变开之前的时间点不补发。
+// registerWeeklyDigest 由推送 goroutine 每轮逐租户调用（ctx 为 system(t)）：本租户最近一次周一 09:00 尚未登记即登记一条
+// （停机错过多周只补最近一次）。开关由关变开之前的时间点不补发。去重键 digest:<周> 在租户内判重（RLS 只见本租户）。
 func (c *Capability) registerWeeklyDigest(ctx context.Context) error {
 	ops, err := c.opsSettings(ctx)
 	if err != nil || ops == nil || !ops.NotifyWeeklyDigest {
@@ -352,7 +390,11 @@ func (c *Capability) registerWeeklyDigest(ctx context.Context) error {
 	if since, err := time.Parse(notifyTimeLayout, ops.WeeklyDigestSince); err == nil && slot.Before(since) {
 		return nil
 	}
-	key := digestKey(slot)
+	tenant, err := c.store.requireTenant(ctx) // 逐租户调用：ctx 必须是 system(t)
+	if err != nil {
+		return err
+	}
+	key := digestKey(slot, tenant)
 	if exists, err := c.store.notificationKeyExists(ctx, key); err != nil || exists {
 		return err
 	}

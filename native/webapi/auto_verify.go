@@ -68,6 +68,8 @@ type autoVerifyRunModel struct {
 	ErrorKind         string `bun:"error_kind,notnull"`
 	StartedAt         string `bun:"started_at,notnull"`
 	EndedAt           string `bun:"ended_at,notnull"`
+	// TenantID 只读（scanonly）：后台跨租户收尾时带出记录租户（TENANCY §5）；写入由继承触发器填。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 // FindingAutoVerify 是候选视图里的自动验证状态（只读派生）。
@@ -139,10 +141,12 @@ func (s *taskStore) startedAutoVerifyRun(ctx context.Context, taskID string) (*a
 	return &model, nil
 }
 
+// startedAutoVerifyRuns 返回进行中的尝试（带租户）。后台以 system("") 扫描全部租户；归档租户的照样收尾
+// （收尾只写本行终态，不发起新会话）。
 func (s *taskStore) startedAutoVerifyRuns(ctx context.Context) ([]autoVerifyRunModel, error) {
 	out := []autoVerifyRunModel{}
 	if err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&out).Where("status = ?", autoVerifyStarted).OrderExpr("started_at ASC, id ASC").Scan(ctx)
+		return db.NewSelect().Model(&out).ColumnExpr("?TableAlias.*").Where("status = ?", autoVerifyStarted).OrderExpr("started_at ASC, id ASC").Scan(ctx)
 	}); err != nil {
 		return nil, err
 	}
@@ -203,16 +207,24 @@ const autoVerifyPendingConditions = `NOT EXISTS (
 	WHERE a.finding_id = f.id AND a.finding_revision_id = f.current_revision_id AND a.status IN ('started', 'completed', 'failed')
 )`
 
-func (s *taskStore) autoVerifyPendingTaskIDs(ctx context.Context) ([]string, error) {
-	out := []string{}
+// autoVerifyTaskRef 是一个有待验证候选的任务及其租户。
+type autoVerifyTaskRef struct {
+	TaskID, TenantID string
+}
+
+// autoVerifyPendingTasks 返回有待验证候选的任务（带租户，按任务 ID）。后台以 system("") 扫描，
+// 归档租户的任务不返回（TENANCY §5“跳过归档”）。
+func (s *taskStore) autoVerifyPendingTasks(ctx context.Context) ([]autoVerifyTaskRef, error) {
+	out := []autoVerifyTaskRef{}
 	err := s.queryRows(ctx, func(rows *sql.Rows) error {
-		var taskID string
-		if err := rows.Scan(&taskID); err != nil {
+		var ref autoVerifyTaskRef
+		if err := rows.Scan(&ref.TaskID, &ref.TenantID); err != nil {
 			return err
 		}
-		out = append(out, taskID)
+		out = append(out, ref)
 		return nil
-	}, `SELECT DISTINCT f.task_id FROM webapi_findings f WHERE `+autoVerifyPendingConditions+` ORDER BY f.task_id`)
+	}, `SELECT DISTINCT f.task_id, f.tenant_id FROM webapi_findings f WHERE `+autoVerifyPendingConditions+
+		` AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = f.tenant_id AND t.archived) ORDER BY f.task_id`)
 	return out, err
 }
 
@@ -403,8 +415,8 @@ func (c *Capability) kickAutoVerify() {
 
 func (c *Capability) startAutoVerify() {
 	c.autoVerify.once.Do(func() {
-		// P5b 过渡：候选自动验证仍只处理默认租户（P5c 改为跨租户扫描 + 按任务租户处理）。
-		ctx, cancel := context.WithCancel(backgroundCtx(context.Background()))
+		// 身份按次决定（TENANCY §5）：扫描 system("")，每个任务/尝试以记录租户处理（processAutoVerify）。
+		ctx, cancel := context.WithCancel(context.Background())
 		c.autoVerify.cancel, c.autoVerify.done = cancel, make(chan struct{})
 		interval := c.autoVerify.interval
 		if interval <= 0 {
@@ -437,6 +449,8 @@ func (c *Capability) stopAutoVerify() {
 
 // processAutoVerify 处理一轮：先收尾已结束/中断的 started 尝试，再给空闲任务各发起至多一个。
 // 不同任务之间不设全局上限（模型调用排队由节点串行处理）；同一任务由 started 行保证至多一个。
+// 多租户（TENANCY §5）：以 system("") 扫描，每个尝试/任务以记录租户 system(t) 处理（P6a2 起再带任务所有者）；
+// 归档租户的任务不发起。
 func (c *Capability) processAutoVerify(ctx context.Context) {
 	if c.launcher == nil {
 		return
@@ -444,18 +458,18 @@ func (c *Capability) processAutoVerify(ctx context.Context) {
 	c.autoVerify.runMu.Lock()
 	defer c.autoVerify.runMu.Unlock()
 	c.reconcileAutoVerifyRuns(ctx)
-	taskIDs, err := c.store.autoVerifyPendingTaskIDs(ctx)
+	tasks, err := c.store.autoVerifyPendingTasks(scanCtx(ctx))
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("webapi 自动验证：读取待验证任务失败：%v", err)
 		}
 		return
 	}
-	for _, taskID := range taskIDs {
+	for _, ref := range interleaveByTenant(tasks, func(ref autoVerifyTaskRef) string { return ref.TenantID }) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.processAutoVerifyTask(ctx, taskID)
+		c.processAutoVerifyTask(tenantScope(ctx, ref.TenantID), ref.TaskID)
 	}
 }
 
@@ -492,7 +506,7 @@ func (c *Capability) processAutoVerifyTask(ctx context.Context, taskID string) {
 // reconcileAutoVerifyRuns 收尾 started 行：有判读→completed；会话结束无判读→failed(no_result)；
 // 关闭开关/归档→canceled；长时间不运行且无结束事件→failed(interrupted)（Hub 重启等）。
 func (c *Capability) reconcileAutoVerifyRuns(ctx context.Context) {
-	runs, err := c.store.startedAutoVerifyRuns(ctx)
+	runs, err := c.store.startedAutoVerifyRuns(scanCtx(ctx))
 	if err != nil {
 		if ctx.Err() == nil {
 			log.Printf("webapi 自动验证：读取进行中尝试失败：%v", err)
@@ -503,7 +517,7 @@ func (c *Capability) reconcileAutoVerifyRuns(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.reconcileAutoVerifyRun(ctx, run)
+		c.reconcileAutoVerifyRun(tenantScope(ctx, run.TenantID), run)
 	}
 }
 

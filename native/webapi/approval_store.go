@@ -60,6 +60,8 @@ type notifyRegistrationModel struct {
 	NextAttemptAt string `bun:"next_attempt_at,notnull"`
 	LastError     string `bun:"last_error,type:text,notnull"`
 	CreatedAt     string `bun:"created_at,notnull"`
+	// TenantID 只读（scanonly）：后台跨租户登记时带出记录租户（TENANCY §5）；写入由继承触发器/GUC 填。
+	TenantID string `bun:"tenant_id,scanonly"`
 }
 
 func newApprovalID() string { return "ap_" + newSessionID() + newSessionID() }
@@ -255,11 +257,13 @@ func enqueueRegistrationTx(ctx context.Context, tx bun.Tx, job *notifyRegistrati
 	return err
 }
 
-// dueRegistrations 取 next_attempt_at ≤ now 的待登记（最早在前）。
+// dueRegistrations 取 next_attempt_at ≤ now 的待登记（最早在前，带租户）。后台以 system("") 扫描全部租户；
+// 归档租户的不取（保持待登记，取消归档后继续）。
 func (s *taskStore) dueRegistrations(ctx context.Context, now string, limit int) ([]notifyRegistrationModel, error) {
 	var rows []notifyRegistrationModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&rows).Where(`next_attempt_at COLLATE "C" <= ?`, now).
+		return db.NewSelect().Model(&rows).ColumnExpr("?TableAlias.*").Where(`next_attempt_at COLLATE "C" <= ?`, now).
+			Where(`NOT EXISTS (SELECT 1 FROM tenants AS t WHERE t.id = ?TableAlias.tenant_id AND t.archived)`).
 			OrderExpr(`next_attempt_at COLLATE "C", key COLLATE "C"`).Limit(int64(limit)).Scan(ctx)
 	})
 	return rows, err

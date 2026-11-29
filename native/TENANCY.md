@@ -932,6 +932,29 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 14 | 写锁日志 | §9：等全局写锁 >1s 打日志（带调用链）；锁键未改 |
 | 15 | 测试 | `webapi/tenant_routes_test.go`：从 `Capability.Routes` 枚举、与 `routeTenancies` 数量一致，B 以 A 的路径 ID 访问每条路由（404 / `id_taken` / 无路径 ID 的路由响应不含 A 的任何标识），A 同路径读 200 作对照；全部租户视图 R/T/A；ID 撞库；单行设置两租户、AAD 挪行不可解与 default 旧 AAD 回退；存储身份规则与会话推断（含子会话）。`cmd/wscyber-hub/tenant_transport_test.go`：真实 Hub + fixture 节点，`/cyber.rpc.*`/`/api/` 无凭据 401、未知租户 400、回显头、WS 连接身份（OpenSession 落租户、无租户 `tenant_required`、撞库失败）、他租户 Run/Cancel/Close/ListEvents/WatchEvents/命令/guardrail/JEV/Upload 全部 NOT_FOUND 类失败、Connect GetSession/ListSessions/DeleteSession 按租户；PTY 角色守卫（user 拒、admin/system 放）。既有测试：webapi 测试进程设 `testFallbackIdentity`＝system(default)（生产恒 nil；新租户测试用 `strictIdentity` 关掉，且生产 goroutine 用到回退会打日志——全包跑一遍为 0）；直接建原生会话、直接调处理器的测试改带 default 身份；`ui_test` 无凭据 `/cyber.rpc.unknown…` 由 404 改为 401（§3.3 目标行为）；评估用量测试改为“未归属＝平台级 NULL，仅全部租户视图可见” |
 
+### 14.2 P5c 实现说明（11-28）
+
+实现 §10 P5c 行：§5 全部后台任务按“`system("")` 扫描 + 逐租户/逐条 `system(记录租户)` 处理”、§4.3 进程内状态（判断缓存键、判断客户端 LRU、推送限频按租户、调度轮转、AIA 与隧道 ctx、用量归属）、§14.1 #8/#10 收尾。所有者维度未做（P6a2），结构已留：后台处理身份统一经 `recordScope{TenantID, OwnerID}.bind(ctx)`（`webapi/identity.go`），P6a2 只需在扫描结果里多带对象所有者、填 `OwnerID`，判断缓存键已含 `OwnerID`。
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | 共用助手 | `scanCtx`＝`system("")`（只读扫描，不用它写业务行）；`tenantScope(ctx, t)`＝`recordScope{TenantID:t}.bind`；`taskStore.workTenants(ctx, activeOnly, 子查询)` 在 `system("")` 下返回有待处理行的租户（`activeOnly` 排除归档租户；平台级 NULL 不返回）；`detachedCtx` 固定调用身份、去掉取消（显式身份 → 按会话推断 → `system("")`）。P5b 的 `backgroundCtx`/`legacyBackgroundTenant` 删除：三个后台 goroutine 的根 ctx 不再带身份，每次处理时按上表决定 |
+| 2 | 计划调度 | `dueSchedules`、`latestLaunchedRuns`、`followupRuns` 在 `system("")` 下扫描并经 `scanonly` 列带出 `tenant_id`；SQL 内排除归档租户（到期计划**保持到期、不记运行、不推进** `next_run_at`——取消归档后按“错过多次只补最近一次”处理，与停机一致）。每个计划/后续/运行核对以记录租户处理（发起、记运行、审计、计划失败待登记都落记录租户）。出队 `interleaveByTenant`：租户按首个到期项先后排，轮流各取一项（A1 B1 A2 B2…）；全局并发上限 2 与“研究优先、剩余名额给后续”不变 |
+| 3 | 自动验证 | `autoVerifyPendingTasks` 返回 (任务, 租户)、排除归档租户，同样按租户轮转；`startedAutoVerifyRuns` 带租户，收尾以记录租户（归档租户的进行中尝试照样收尾，只写终态） |
+| 4 | 推送投递 | `deliverNotifications`：`workTenants` 找出有到期 `queued` 的未归档租户，逐租户 `deliverTenantNotifications`（读本租户配置与 Webhook、取本租户到期项）；某租户未配置/45009/名额用尽只停该租户。`resetSendingNotifications` 启动时 `system("")` 一次跨租户 |
+| 5 | 频率窗口 | `notifyRuntime.sent` 改为 `map[租户][]time.Time`，`reserve(tenant, now, n)`；测试推送按设置行租户计。每租户每分钟 18 条（企业微信限频按机器人，每租户一个 Webhook） |
+| 6 | 运营登记 | `dueRegistrations` 带租户、排除归档租户；逐行 `tenantScope(row.tenant)` 登记与删除/推迟。`registerOps` 发现关联任务已删除（P5a #8 复核）时改为不关联任务、落处理身份租户，避免 `WT003` 无限重试 |
+| 7 | 周报（偏差：去重键） | `tickWeeklyDigest` 用 `workTenants` 列出开了每周摘要的未归档租户，逐租户 `registerWeeklyDigest`（本租户开关、同口径总览、本租户 Webhook）；失败推迟按租户（`digestNext` 改为按租户的 map）。**去重键**：`webapi_notifications` 的唯一索引 `(dedupe_key, kind, verification_id)` 是全平台的，而周报键 `digest:<周>` 不含任何对象 ID——两租户同周会撞唯一索引。非 `default` 租户键加后缀 `@<租户>`（`digest:2026-W48@t-beta`），`default` 保持原键（升级后不重发本周）。没有改索引（0010 之后只增不改） |
+| 8 | 启动恢复 | 遗留子会话：`system("")` 一次跨租户（子行 UPDATE、Oracle 释放随行继承）；遗留待审批：`workTenants`（含归档租户）列出租户后逐租户 `cancelInterruptedApprovals`，审计与通知撤销落记录租户（无任务的审批其 `approval.cancel` 审计归本租户，原为平台级 NULL） |
+| 9 | 出口（偏差：无令牌拒绝） | 有令牌的拒绝/隧道/flow 已按会话推断（P5b）。**无令牌拒绝**：没有会话可推断租户，而 `webapi_egress_flows.tenant_id` 不可空——记在任何租户都是错归属。改为不写出口记录，登记平台级审计 `egress.deny_untokened`（租户 NULL，只记方法、host、原因，仅全部租户视图可见；`AUDIT.md`、`POLICY.md` 已改） |
+| 10 | AIA 审计 | sink 的 `base` 用 `detachedCtx(ctx)`：显式身份照用、节点调用上下文按会话推断，都没有＝`system("")`（审计按任务/资产补租户，仍无为平台级 NULL） |
+| 11 | 用量归属 | 评估/压缩：认领到会话＝会话租户，否则 `system("")` → 行 NULL（P5b 已做，本片补两租户与 NULL 用例）。判断用量随调用 ctx（会话推断或请求身份） |
+| 12 | 判断缓存与客户端 | 缓存键加租户与所有者（`judgeScope` 取当前身份；task_id 为空的试一试也不跨租户）；Provider 与 JEV 客户端由单槽改为按连接键的 LRU（各 4 个，`judgeClientMax`），淘汰最久未用的并只关空闲连接 |
+| 13 | SLA 按条目租户（§14.1 #10） | `loadTriageContext` 在全部租户视图（身份无租户）下读全部租户的 SLA，`triageContext.slaFor(key, asset)` 按条目租户（资产租户；独立候选按候选租户）取，无行＝默认；单租户身份行为不变。总览、漏洞列表、周报、卡片共用 |
+| 14 | 未改 | 审批运行时、审批 backlog（P5b 已按条目租户）、出口令牌路由、浏览器中继、重放限频、资产/漏洞库锁、AIA 证书缓存——同 §4.3“不改”行 |
+| 15 | 测试 | `webapi/tenant_background_test.go`（`strictIdentity` 下直接调用后台入口，生产路径不依赖测试回退身份）：计划调度两租户 + 轮转出队 + 归档跳过 + 计划后续落各自租户；自动验证两租户发起与按记录租户收尾 + 归档跳过；推送/周报两租户各发各的 Webhook、周报键按租户、频率窗口按租户（A 用尽 B 照发）、计划失败运营通知待登记/登记/投递都只在 B；启动恢复两租户（含无任务审批）；AIA 迟到审计（会话推断/平台级 NULL）与用量身份（认领/平台级）；判断缓存不跨租户、客户端 LRU；全部租户视图 SLA 按条目租户。既有测试仅机械跟随：`digestKey` 多一个参数、`digestNext` 改 map、无令牌拒绝断言改为平台级审计。全包 `test-fallback` 日志 0 次、“存储无身份” 0 次 |
+| 16 | 演示 | `scripts/demo-stack.py`：`up` 另起本机模拟企业微信接收端（HTTPS 18084，自签 `127.0.0.1`，只有演示 Hub 进程经 `SSL_CERT_FILE` 信任它；Webhook 仍须 https，生产校验未放宽），按租户路径记录到 `var/demo/wecom/<租户>.jsonl`；新剧本 `tenant-demo`（见 `RUNNING.md` §4）。§10“演示环境两租户数据”中 `tenant-demo` 的原设想（同名代理档、A 的“全局”审批规则、只有 B 配 Webhook、SLA 不同）按 P5c 任务包改为“两租户各配 Webhook + 计划 + 自动验证 + 周报、归档租户计划跳过”；代理档/审批规则/SLA 等单行设置的租户隔离已由 P5b 路由表驱动测试（`tenant_routes_test.go` 单行设置两租户）覆盖，SLA 按条目租户由本片 #13 测试覆盖，未在剧本里重复 |
+
 ---
 
 ## 15. 用户内隔离（11-28 补充 2）

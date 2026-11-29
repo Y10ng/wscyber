@@ -147,8 +147,8 @@ func aiaAuditEntry(trace *tlsSendTrace, aiaHost, targetHost, result string, size
 type aiaAuditSink struct {
 	store  *taskStore
 	taskID string
-	// base 是创建时捕获的身份上下文（TENANCY §4.3）：flush 之后的迟到补链审计在独立 goroutine 里
-	// 写库，需要沿用发送时的租户（只取身份与调用上下文，不继承取消）。
+	// base 是创建时固定的身份上下文（TENANCY §4.3，taskStore.detachedCtx）：flush 之后的迟到补链审计在独立
+	// goroutine 里写库，沿用发送时的租户（显式身份或按会话推断，不继承取消）；都没有＝平台级 system("")。
 	base    context.Context
 	mu      sync.Mutex
 	pending []aiaAuditItem
@@ -170,7 +170,7 @@ func (s *aiaAuditSink) add(entry auditEntry, at time.Time) {
 	s.mu.Unlock()
 	base := s.base
 	if base == nil {
-		base = context.Background()
+		base = scanCtx(context.Background()) // 未捕获身份（仅测试构造）：平台级
 	}
 	go s.write(base, []aiaAuditItem{{entry, at}})
 }

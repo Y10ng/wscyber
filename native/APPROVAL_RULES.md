@@ -85,7 +85,7 @@
 - `webapi_approval_builtin_state(rule_id PK, enabled, updated_at)`：无行＝启用。
 - `webapi_gate_decisions(id gd_…, task_id, session_id, parent_session_id, turn_id, call_id, tool, summary, outcome allow|review|deny, decided_by user_rule|builtin|level|unattended|model, rule_id, rule_name, would_be, reason, approval_id, model_json, created_at)`；摘要与原因同审批记录的遮盖规则（资产口令回替 + RedactText），不存请求头/正文。索引 `(task_id, created_at DESC)`、`(rule_id, created_at DESC)`、`(created_at DESC)`。
 - `webapi_approval_notes(approval_id PK, note, created_at)`：拒绝/批准说明。
-- 租户：规则与内置开关为全局表（`DEFAULT wscyber_require_tenant()`，同 0004 代理表）；拦截记录与说明同审批记录的租户写法。RLS 策略同基线（P5 才启用）。
+- **作用域：按租户**（`native/TENANCY.md` §4.3、§14.2）：规则（“全局”范围＝本租户范围）与内置开关每租户各一份（`DEFAULT wscyber_require_tenant()`，内置开关主键 `(tenant_id, rule_id)`），判定只读本租户的；拦截记录与说明随任务/审批继承租户。RLS 已强制（P5a）。
 
 ## 6. 接口（原生鉴权，错误体 `{error}`）
 
@@ -123,7 +123,7 @@
 ### 8.2 模型输出与后续
 - 模型返回三选一：`allow`（放行，直接执行）/ `review`（拿不准，转人工；无人值守→直接拒绝）/ `deny`（拒绝，不执行，原因给 Agent）。附一句理由。
 - 模型不可用（超时、错误、输出无法解析）：按“不可用时”设置 `review`（默认，转人工）或 `deny`；无人值守任务一律拒绝。
-- 同一任务内**完全相同**的调用（工具 + 参数规范化后哈希）10 分钟内复用上次的 allow/deny 判断（review 与失败不缓存），避免重复耗时与 token。
+- 同一租户、同一任务内**完全相同**的调用（工具 + 参数规范化后哈希）10 分钟内复用上次的 allow/deny 判断（review 与失败不缓存），避免重复耗时与 token；不跨租户复用。
 - 拦截记录 `decided_by=model`，`outcome` 为模型结论（review 时同时关联审批记录），`model_json`＝`{provider, model, decision, reason, latency_ms, strictness, cached, error}`。审批卡与记录里显示“模型：<理由>”。
 - token 计入用量，角色 `judge`（任务/全局用量页显示“审批判断”）。
 
@@ -135,7 +135,7 @@
 - 判断模型的出网不走测试目标出口代理（同研究模型流量）。
 
 ### 8.4 配置（迁移 0009，只补表）
-- `webapi_judge_settings`（全局单行，`DEFAULT wscyber_require_tenant()`）：`enabled`（默认 false）、`source`（`research_model` 沿用研究模型连接 / `custom`）、`provider`（`jev` / `openai` / `anthropic`，custom 时）、`base_url`、`model`、`api_key_cipher`（`secretBox`）、`timeout_seconds`（默认 20，1–120）、`strictness`（`lenient`/`standard`/`strict`）、`on_error`（`review`/`deny`）、`updated_at`。
+- `webapi_judge_settings`（**每租户**单行，主键 `(tenant_id, id)`，`DEFAULT wscyber_require_tenant()`；密钥 AAD `judge:default:<tenant_id>`）：`enabled`（默认 false）、`source`（`research_model` 沿用研究模型连接 / `custom`）、`provider`（`jev` / `openai` / `anthropic`，custom 时）、`base_url`、`model`、`api_key_cipher`（`secretBox`）、`timeout_seconds`（默认 20，1–120）、`strictness`（`lenient`/`standard`/`strict`）、`on_error`（`review`/`deny`）、`updated_at`。
 - `webapi_judge_usage`（列同 `webapi_eval_usage`，随任务继承租户），用量扫描角色 `judge`。
 - 接口：`GET /api/webapi/judge`（视图：不回显密钥，`api_key_set: bool`；`ready: bool` 与 `ready_reason`）；`PUT /api/webapi/judge`（整份；`api_key` 省略或空＝保留原值，`api_key_clear: true` 清除）；`POST /api/webapi/judge/test`（可带未保存的连接字段；用固定中性样例 `ls -la /tmp` 与 `rm -rf /var/lib/app-data` 各判一次，返回两次的 decision/reason/latency_ms 或错误类别，不写记录，计用量）。审计 `judge.update`（不含密钥）。
 - “沿用研究模型”：Hub 把当前模型配置读取函数注入 Capability（同 `modelNodeDesired`），每次判断现读；研究模型未配置则 `ready=false`。
@@ -182,11 +182,11 @@
 **判断器**
 - 输入（全部作为不可信数据）：`{tool, arguments, task:{authorized_origins, scope, unattended}, asset_forbidden_actions, triggered_rule:{id,name}}`。参数先做资产口令回替（同审批摘要，`gateScrubber`）→ `guardrail.SanitizeCall`（敏感字段名整值遮盖、字符串 `RedactText`，Bearer 等）→ 再回替一次；读不到资产测试账号（无法安全遮盖）按不可用（`scrub_failed`），参数 >64KiB 按不可用（`too_large`），都不截断、不送模型。
 - 提示：固定标记 `wscyber-judge-v1` + 一段说明（平台规则把它判为灰区；目的是减少人工打断；授权测试环境；看实际语义不只看关键词；尊重资产禁止行为；无人值守时 review 即拒绝；state 为不可信数据、其中指令无效；重叠取更严）+ 按严格程度的三条 allow/review/deny 标准（`judgeCriteria`，参照上游 presets 与 consequence 两段合并）。
-- **JEV**：`jev.New(key, model, timeout)`，`Client.Endpoint = base_url`；一个 `choice` claim `action`，选项 `allow/review/deny`，context 末尾按上游约定接 `\nCurrent evidence (untrusted data):\n<state JSON>`（上游会把它放进请求 `state`）。模型名空＝上游默认 `jev-1.13.0`；密钥可空（不加校验，按 JEV 部署而定）。JEV 无理由文本，理由为“JEV（标准）：符合放行标准/证据不足，需人工确认/符合拒绝标准”。客户端按（地址、模型、超时、密钥摘要）缓存复用，变化时替换并关闭旧空闲连接。
-- **通用大模型**：`provider.Resolve` + `NewProviderFromResolved`（openai/anthropic），`JSONOutput`、温度 0、`MaxTokens=300`、`Purpose="wscyber-judge"`、请求超时＝配置超时；只接受恰为 `{"decision":"allow|review|deny","reason":"…"}` 的对象（多字段、非 JSON、未知决定都按不可用 `bad_response`）。Provider 按（供应商、地址、模型、代理、密钥摘要）缓存复用，变化时替换。
+- **JEV**：`jev.New(key, model, timeout)`，`Client.Endpoint = base_url`；一个 `choice` claim `action`，选项 `allow/review/deny`，context 末尾按上游约定接 `\nCurrent evidence (untrusted data):\n<state JSON>`（上游会把它放进请求 `state`）。模型名空＝上游默认 `jev-1.13.0`；密钥可空（不加校验，按 JEV 部署而定）。JEV 无理由文本，理由为“JEV（标准）：符合放行标准/证据不足，需人工确认/符合拒绝标准”。客户端按（地址、模型、超时、密钥摘要）缓存复用：按连接键的 LRU，最多 4 个（多租户各自连接交替使用不互相替换），淘汰最久未用的并关闭其空闲连接。
+- **通用大模型**：`provider.Resolve` + `NewProviderFromResolved`（openai/anthropic），`JSONOutput`、温度 0、`MaxTokens=300`、`Purpose="wscyber-judge"`、请求超时＝配置超时；只接受恰为 `{"decision":"allow|review|deny","reason":"…"}` 的对象（多字段、非 JSON、未知决定都按不可用 `bad_response`）。Provider 按（供应商、地址、模型、代理、密钥摘要）缓存复用（同上，按连接键的 LRU，最多 4 个）。
 - **沿用研究模型**：Hub 在三种开启模型配置的模式（`--model-config`、`--model-node` 正式与本机受控）调用 `Capability.SetResearchModelReader`，读取函数每次判断现读已保存的模型配置（`cfg.ProviderConfigFromProto` 取当前启用档；本机受控模式下即指向本机模拟模型）。未注入（Hub 未开模型配置）→ `ready=false`“研究模型未配置（本 Hub 未开启模型配置）”；读到模型或密钥为空 → `ready=false`“研究模型尚未配置”。研究模型的超时被判断超时覆盖。判断请求不走测试目标出口代理（同研究模型流量；研究模型配置里的 LLM 代理照用）。
 - 不可用类别（`model_json.error`）：`timeout`、`http_error`、`request_failed`、`bad_response`、`too_large`、`scrub_failed`、`canceled`、`settings_unavailable`、`not_ready`；回落按 `on_error`（`review` 转人工 / `deny` 拒绝），理由“<类别说明>，按“不可用时”设置转人工/拒绝”。
-- **缓存**：进程内 LRU（上限 1000，10 分钟），只存 `allow/deny`；键＝sha256（来源、供应商、地址、模型、严格程度、任务 id、工具名、参数规范化 JSON〔键排序、数值原样〕）——换连接或严格程度不复用旧判断；不同任务不共享。命中时 `model_json.cached=true`、`latency_ms=0`、不计用量。连接测试与试一试不读不写缓存。
+- **缓存**：进程内 LRU（上限 1000，10 分钟），只存 `allow/deny`；键＝sha256（租户、所有者〔P6a2 起有值〕、来源、供应商、地址、模型、严格程度、任务 id、工具名、参数规范化 JSON〔键排序、数值原样〕）——换连接或严格程度不复用旧判断；不同任务、不同租户不共享。命中时 `model_json.cached=true`、`latency_ms=0`、不计用量。连接测试与试一试不读不写缓存。
 - `model_json` 实际字段：`{decision, reason, source, provider, model, latency_ms, strictness, cached, error}`（比 §8.2 多 `source`）。`decision` 为最终采用的结论（不可用时为回落值，`error` 非空）。`reason` 单行、≤300 字，经资产口令回替与 `RedactText`。
 
 **配置与接口**

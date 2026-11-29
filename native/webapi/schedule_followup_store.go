@@ -80,16 +80,17 @@ type followupRunRow struct {
 	Marker *scheduleRunFollowupModel
 }
 
-// followupRuns 返回需要处理后续的计划运行（最早在前）：
+// followupRuns 返回需要处理后续的计划运行（最早在前，带租户；归档租户的不返回，保持待处理）：
 //   - 已规划但未完成；
 //   - 未规划且是该资产最近一次 launched 运行（被更新的计划运行取代的旧运行不再补规划，
 //     也避免旧库升级后对历史运行批量补发）。
 func (s *taskStore) followupRuns(ctx context.Context) ([]followupRunRow, error) {
 	var runs []scheduleRunModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&runs).
+		return db.NewSelect().Model(&runs).ColumnExpr("webapi_schedule_run.*").
 			Join("LEFT JOIN webapi_schedule_run_followups AS m ON m.run_id = webapi_schedule_run.id").
 			Where("webapi_schedule_run.status = ? AND webapi_schedule_run.task_id <> ''", ScheduleRunLaunched).
+			Where(`NOT EXISTS (SELECT 1 FROM tenants AS t WHERE t.id = webapi_schedule_run.tenant_id AND t.archived)`).
 			Where(`(m.run_id IS NOT NULL AND m.completed_at = '') OR (m.run_id IS NULL AND webapi_schedule_run.scheduled_for = (SELECT MAX(r2.scheduled_for COLLATE "C") FROM webapi_schedule_runs AS r2 WHERE r2.asset_id = webapi_schedule_run.asset_id AND r2.status = ?))`, ScheduleRunLaunched).
 			OrderExpr(`webapi_schedule_run.scheduled_for COLLATE "C" ASC, webapi_schedule_run.id COLLATE "C" ASC`).Scan(ctx)
 	})
@@ -98,7 +99,7 @@ func (s *taskStore) followupRuns(ctx context.Context) ([]followupRunRow, error) 
 	}
 	out := make([]followupRunRow, 0, len(runs))
 	for _, run := range runs {
-		marker, err := readOptional[scheduleRunFollowupModel](ctx, s, "run_id = ?", run.ID)
+		marker, err := readOptional[scheduleRunFollowupModel](tenantScope(ctx, run.TenantID), s, "run_id = ?", run.ID)
 		if err != nil {
 			return nil, err
 		}

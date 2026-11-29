@@ -400,11 +400,12 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		c.launcher = apiLauncher{api: api}
 		// 模型节点随 Hub 进程启动：上次遗留的 running 子会话按已中断结束并释放 Oracle（M5a）。
 		// 启动恢复跨租户（TENANCY §5）：system("")。
-		if err := c.store.releaseOrphanSubsessions(webservice.WithSystem(context.Background(), ""), time.Now()); err != nil {
+		if err := c.store.releaseOrphanSubsessions(scanCtx(context.Background()), time.Now()); err != nil {
 			log.Printf("webapi 遗留子会话释放失败：%v", err)
 		}
-		// 上次进程遗留的待审批：调用已随进程中断，记录改为 canceled 并写审计，对应待审批通知不再登记/发送（R2）。
-		if err := c.recoverInterruptedApprovals(webservice.WithSystem(context.Background(), "")); err != nil {
+		// 上次进程遗留的待审批：调用已随进程中断，记录改为 canceled 并写审计，对应待审批通知不再登记/发送（R2）；
+		// 扫描 system("")、逐租户 system(t)（见 recoverInterruptedApprovals）。
+		if err := c.recoverInterruptedApprovals(context.Background()); err != nil {
 			log.Printf("webapi 遗留待审批清理失败：%v", err)
 		}
 		c.startScheduler()

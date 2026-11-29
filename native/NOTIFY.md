@@ -4,12 +4,13 @@
 
 ## 配置
 
-- 表 `webapi_notify_settings`（单行，`id='wecom'`）：`webhook_cipher`、`enabled`、`require_confirm`、`base_url`、`updated_at`。webhook 用资产测试账号同一密钥文件（`<state-dir>/webapi-secrets.key`，见 `ASSETS.md`）AES-256-GCM 加密，AAD 固定 `notify:wecom`，列存 `v1:base64(nonce‖密文)`；库中已有任何密文（测试账号或 webhook）而密钥缺失时报错，不生成新密钥覆盖。
+- **作用域：按租户**（`native/TENANCY.md` §5、§14.2）。配置、运营通知开关、通知队列、频率窗口、每周摘要都是每租户一份，各租户发往各自的 Webhook、互不可见；归档租户不登记、不投递。
+- 表 `webapi_notify_settings`（每租户一行，主键 `(tenant_id, id='wecom')`）：`webhook_cipher`、`enabled`、`require_confirm`、`base_url`、`updated_at`。webhook 用资产测试账号同一密钥文件（`<state-dir>/webapi-secrets.key`，见 `ASSETS.md`）AES-256-GCM 加密，AAD `notify:wecom:<tenant_id>`（`default` 租户兼容读取旧的固定 AAD `notify:wecom`），列存 `v1:base64(nonce‖密文)`；库中已有任何密文（测试账号或 webhook）而密钥缺失时报错，不生成新密钥覆盖。
 - `GET /api/webapi/notify/wecom` → `{enabled, has_webhook, webhook_hint, require_confirm, base_url, updated_at|null}`。`webhook_hint` = host + ` …` + `key` 参数末 4 位（无 key 参数时取路径末 4 位），如 `qyapi.weixin.qq.com …abcd`；**任何响应都不含完整 webhook**；密文无法解密时 hint 为“（无法解密，请重新填写）”。未保存过时全为默认值。
 - `PUT` 同路径 `{webhook?, enabled, require_confirm, base_url}`（未知字段 400；整份覆盖，保存即生效）→ 同 GET 形状：
   - `webhook` 省略或 `""` 保留原值；`"-"` 清除；其他值须为 `https://` 完整地址（有 host，无 userinfo/#片段，≤2048 字节），否则 400。`Capability.notify.allowHTTP` 是仅测试设置的开关，允许 httptest 的 `http://` 地址。
   - `base_url`：空或 `http(s)://` 地址（无 query/#片段/空白/括号，≤512 字节），去尾 `/`；用于消息里的平台链接。
-- `POST /api/webapi/notify/wecom/test` → 发一条 markdown `wscyber 推送测试`，`200 {ok, errcode, errmsg}`（网络/HTTP 错误为 `errcode:-1`，errmsg 不含 webhook 地址）；未配置 webhook 409；全局每分钟名额用尽 429。不要求 `enabled`。
+- `POST /api/webapi/notify/wecom/test` → 发一条 markdown `wscyber 推送测试`，`200 {ok, errcode, errmsg}`（网络/HTTP 错误为 `errcode:-1`，errmsg 不含 webhook 地址）；未配置 webhook 409；本租户每分钟名额用尽 429。不要求 `enabled`。
 
 ## 触发与去重
 
@@ -21,12 +22,12 @@
 
 ## 投递
 
-- Hub 内单 goroutine：`Routes` 拿到原生管理 API 时启动（先把上次中断在 `sending` 的通知改回 `queued`，随即处理一轮运营通知待登记与到期通知），`Capability.Close` 停止；每 10s 取到期 `queued`（`next_attempt_at ≤ now`，最早在前，每轮最多 50 条）。未配置 webhook 或未启用时不发送、保持 queued。
+- Hub 内单 goroutine：`Routes` 拿到原生管理 API 时启动（先把上次中断在 `sending` 的通知改回 `queued`——跨租户一次，随即处理一轮运营通知待登记与到期通知），`Capability.Close` 停止；每 10s 以 `system("")` 找出有到期 `queued` 的未归档租户，**逐租户**以 `system(租户)` 读本租户配置、取本租户到期项（`next_attempt_at ≤ now`，最早在前，每租户每轮最多 50 条）发往本租户 Webhook。某租户未配置 webhook 或未启用时该租户不发送、保持 queued，不影响其它租户。
 - 每条：认领 `queued → sending`，先发 markdown，再发图片；都成功 → `sent`（写 `sent_at`，清 `last_error`）。
 - 图片：D1 `renderEvidenceImage`，证据取验证结果第一条 `supporting`，没有则取验证固定的候选修订第一条 `supporting`；`mask` 开，另把该资产测试账号的 secret 明文（≥4 字）在 Flow 中替换为 `******`。PNG >2MB 时 `max_lines=30` 重渲，仍超则不发图、markdown 末行“证据图片过大未发送”；证据行读不到/渲染失败 → 末行“证据图片生成失败未发送”。无 supporting 证据时只发 markdown。图片消息 `{"msgtype":"image","image":{"base64","md5"}}`。
 - 失败（网络、HTTP 非 2xx、响应非 JSON、`errcode≠0`）：`attempts+1`，第 1、2 次失败后分别 1 分钟、5 分钟后重试，第 3 次 → `failed`。`last_error` 形如 `markdown：errcode 93000 …` / `图片：网络错误：…`，不含 webhook 地址。
-- `errcode=45009`（频率超限）：不计 attempts，`next_attempt_at` 推迟 60s，本轮停止。
-- 全局每分钟最多发送 18 条消息（markdown、图片各算一条，测试推送也计入）：名额不足时本轮停止，剩余下轮再发。
+- `errcode=45009`（频率超限）：不计 attempts，`next_attempt_at` 推迟 60s，该租户本轮停止。
+- **每租户**每分钟最多发送 18 条消息（markdown、图片各算一条，测试推送也计入；企业微信限频按机器人，每租户一个 Webhook）：名额不足时该租户本轮停止，剩余下轮再发；一个租户发满不占其它租户的名额。
 - Hub 关闭打断发送：回到 `queued`、不计次。markdown 已成功而图片失败/超限/中断时，重试会重发 markdown（可能重复一条文字）。
 
 ## markdown 内容
@@ -80,7 +81,7 @@
 - PUT 请求体同名三项为**可选**：**省略（或 null）＝保留原值**（无原值为 false）；其余字段仍整份覆盖、未知字段 400。选“省略即保留”而非“省略按 false”：不认识这三项的旧客户端整份保存时不会把已开的运营通知悄悄关掉。要关闭须显式传 `false`。
 - 三类都要求 `enabled=true` 且已配置 webhook 才登记（之后再启用不补登记以前的事件；每周摘要见下）。
 - **`require_confirm` 不作用于运营通知**（时效性）：一律登记为 `queued`、立即到期。
-- 存储：开关在新表 `webapi_notify_ops_settings`（单行 `id='wecom'`：三开关、`weekly_digest_since`、`updated_at`），与 `webapi_notify_settings` 同事务写；`weekly_digest_since` = 每周摘要开关最近一次由关变开的时间（关闭时清空），其前的周一 09:00 不补发。
+- 存储：开关在新表 `webapi_notify_ops_settings`（每租户一行 `id='wecom'`：三开关、`weekly_digest_since`、`updated_at`），与 `webapi_notify_settings` 同事务写；`weekly_digest_since` = 每周摘要开关最近一次由关变开的时间（关闭时清空），其前的周一 09:00 不补发。
 - 审计沿用 `notify.settings`（摘要如“待审批通知停用 → 启用”，detail `from`/`to` 带三项）。
 
 ### 三类触发与去重
@@ -90,12 +91,12 @@
 | `approval_pending` | 审批挂起时（`approval.go` review 发出 PENDING 事件后，与审批记录 `webapi_approvals` pending 行同一事务插入待登记，见下；每个 operation 一条） | `approval:<operation_id>` |
 | `approval_auto_rejected` | 无人值守（计划任务）中需人工审批的操作被直接拒绝时（AP1，`approval.go admitTool` → `gate_decisions.go recordAutoReject`：与拦截记录 `webapi_gate_decisions`、审计 `approval.auto_reject` 同一事务插入待登记，`args_json={gate_decision_id}`；摘要读不到资产密钥未保存时不登记）。**复用“审批通知”开关 `notify_approval`**（登记时核对；开关关闭时待登记被放弃） | `auto_reject:<gate_decision_id>` |
 | `schedule_failed` | 计划运行记为 `failed` 时（`recordRun`：发起失败 `阶段：文案`、cron 非法、next_run_at 损坏，全部来源） | `schedule_run:<run_id>`（`(asset, scheduled_for)` 冲突未插入时取已有那条的 id） |
-| `weekly_digest` | 推送 goroutine 每轮（10s）检查：Hub 本地时区最近一次“周一 09:00”尚未登记即登记；停机错过多周只补最近一次 | `digest:<ISO 年>-W<周>`，如 `digest:2026-W48` |
+| `weekly_digest` | 推送 goroutine 每轮（10s）**逐租户**检查（开了每周摘要的未归档租户）：Hub 本地时区最近一次“周一 09:00”本租户尚未登记即登记；停机错过多周只补最近一次 | `digest:<ISO 年>-W<周>`，如 `digest:2026-W48`；非 `default` 租户加 `@<租户>` 后缀（如 `digest:2026-W48@t-beta`，去重唯一索引是全平台的） |
 
 - 同一去重键已有任何通知（任何状态）即不再登记。
 - **待登记持久化（R2，迁移 `0002`）**：审批挂起与计划运行失败不直接写通知，而是在各自的业务写事务里插一行待登记 `webapi_notify_registrations(key pk, kind, approval_id, args_json, attempts, next_attempt_at, last_error, created_at, tenant_id)`（审批：与 `webapi_approvals` pending 行同事务，键 `approval:<operation_id>`；计划失败：与运行记录 `recordScheduleRun` 同事务，键 `schedule_run:<asset_id>/<scheduled_for>`，`args_json` 为 `{asset_id, scheduled_for, cron}`，不含口令）。行存在＝待登记（register_pending）。审批的 PENDING 事件先于落库发出，不等待 webapi 全局写锁。
-- 推送 goroutine 启动即处理一轮、之后每轮（10s，或有新待登记时被唤醒）取 `next_attempt_at ≤ now`（真实时钟）的行，最早在前、每轮最多 50 条：单次尝试 10s 超时；成功、开关已关、或审批已决/过期/取消（放弃并记日志，取得写锁后也再核对）即删除该行；失败（含 PostgreSQL 锁等待超时）记日志、`attempts+1`、`last_error`、至少 10s 后重试，直至成功或开关关闭；Hub 关闭打断时保留、不计次。**重启后从表继续**；同一去重键的数据库检查保证不重复登记。审批类待登记按审批记录（已遮盖的摘要、原因、到期时间）生成内容，登记时再读任务标题与资产测试账号（读不到密钥时失败重试，不外发明文）；挂起时就读不到资产密钥的审批，摘要不落库、也不插待登记（不登记通知）。
-- 每周摘要不经待登记表：每轮按“最近一期尚未登记即登记”从库状态重算（停机错过多周只补最近一次），失败至少间隔 10s 再试，重启后同样按此规则补发。
+- 推送 goroutine 启动即处理一轮、之后每轮（10s，或有新待登记时被唤醒）以 `system("")` 取全部未归档租户 `next_attempt_at ≤ now`（真实时钟）的行、逐行以该行租户 `system(t)` 登记（读本租户开关与对象，通知落本租户），最早在前、每轮最多 50 条：单次尝试 10s 超时；成功、开关已关、或审批已决/过期/取消（放弃并记日志，取得写锁后也再核对）即删除该行；失败（含 PostgreSQL 锁等待超时）记日志、`attempts+1`、`last_error`、至少 10s 后重试，直至成功或开关关闭；Hub 关闭打断时保留、不计次。**重启后从表继续**；同一去重键的数据库检查保证不重复登记。审批类待登记按审批记录（已遮盖的摘要、原因、到期时间）生成内容，登记时再读任务标题与资产测试账号（读不到密钥时失败重试，不外发明文）；挂起时就读不到资产密钥的审批，摘要不落库、也不插待登记（不登记通知）。
+- 每周摘要不经待登记表：每轮逐租户按“最近一期尚未登记即登记”从本租户库状态重算（同口径总览按本租户，只含本租户资产与漏洞）（停机错过多周只补最近一次），某租户失败只推迟该租户（至少间隔 10s 再试），重启后同样按此规则补发。
 - 审批已决（批准/拒绝/超时/取消；取消状态统一为 `canceled`）后，与审批记录终态**同一事务**删除其待登记、把该键仍在 `pending_confirm/queued` 的通知改为 `dismissed`（不审计）；Hub 启动时遗留的待审批被判为中断（见 `POLICY.md`「审批记录」）时同样处理；投递前若发现挂起已不在本进程同样改 `dismissed` 不发。已发出的保持 `sent`。
 - 表结构：`webapi_notifications` 必填列不改，运营通知 `finding_id`/`verification_id`/`vuln_id` 为空串（唯一约束 `(dedupe_key, kind, verification_id)` 不受影响），`task_id` 为审批所属任务 / 失败运行已建的任务（无则空）/ 摘要为空。登记时冻结的内容存新表 `webapi_notification_ops(notification_id pk, title, asset_id, session_id, payload_json)`；markdown 在投递时按当时 `base_url` 生成。
 
@@ -144,7 +145,7 @@
 [在平台查看](<base_url>/?page=overview)
 ```
 
-- 口径（复用总览函数，不新写口径）：区间 = 登记时点（周一 09:00）的总览 `days=7` 区间（该本地日往前 7 个本地日，含当日）；新增/已修复 = 区间内 `vulns.confirmed_by_day` 的 `new`/`fixed` 之和（同一函数 `vulnPeriodMarks`）；当前逾期 = `vulns.overdue`、待定级 = `todo.unrated`（同一函数 `vulnTodo`，当前值）。全局合计 = 各行之和 = 同一时刻总览 `days=7` 的对应数字。数据范围同全局漏洞列表（不含归档资产）。无任何资产时仍发合计行与“暂无资产”。
+- 口径（复用总览函数，不新写口径）：区间 = 登记时点（周一 09:00）的总览 `days=7` 区间（该本地日往前 7 个本地日，含当日）；新增/已修复 = 区间内 `vulns.confirmed_by_day` 的 `new`/`fixed` 之和（同一函数 `vulnPeriodMarks`）；当前逾期 = `vulns.overdue`、待定级 = `todo.unrated`（同一函数 `vulnTodo`，当前值）。全局合计 = 各行之和 = 同一时刻本租户总览 `days=7` 的对应数字。数据范围同本租户全局漏洞列表（不含归档资产）。无任何资产时仍发合计行与“暂无资产”。
 - 4096 字节：待审批/计划失败对标题与链接以外的字段统一取最大可行字数上限截断（同漏洞通知规则，`…` 结尾）；每周摘要从末尾起省略资产行并加“另有 N 个资产有变化未列出”。无 `base_url` 省略链接行。
 
 ### 记录（`GET /notifications` View）

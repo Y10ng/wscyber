@@ -1,6 +1,7 @@
 package webapi
 
 import (
+	"errors"
 	webservice "github.com/chainreactors/cyber/pkg/web/service"
 
 	"context"
@@ -205,17 +206,27 @@ func (c *Capability) retryApprovalBacklog(ctx context.Context) {
 
 // recoverInterruptedApprovals：Hub 启动时（模型节点随 Hub 进程启动）把上次进程遗留的 pending 行改为 canceled
 // （system，“Hub 重启，调用已中断”），并登记 approval.cancel 审计、撤销其待审批通知与待登记。
+//
+// 多租户（TENANCY §5）：以 system("") 列出有遗留待审批的租户（含归档租户：只做收尾），逐租户以 system(t) 改终态，
+// 审计与通知撤销落记录租户（无任务的审批其审计也归本租户，而不是平台级）。
 func (c *Capability) recoverInterruptedApprovals(ctx context.Context) error {
-	rows, err := c.store.cancelInterruptedApprovals(ctx, c.instance, notifyTime(time.Now()), func(row approvalModel, assetID string) (*auditEventModel, error) {
-		return newAuditModel(approvalCancelAudit(row, assetID), c.scheduleClock())
-	})
+	tenants, err := c.store.workTenants(ctx, false, `SELECT tenant_id FROM webapi_approvals WHERE status = ? AND hub_instance <> ?`, approvalStatusPending, c.instance)
 	if err != nil {
 		return err
 	}
-	if len(rows) > 0 {
-		log.Printf("webapi 审批：Hub 重启，%d 项遗留待审批已标记为中断（canceled）", len(rows))
+	total := 0
+	var result error
+	for _, tenant := range tenants {
+		rows, err := c.store.cancelInterruptedApprovals(tenantScope(ctx, tenant), c.instance, notifyTime(time.Now()), func(row approvalModel, assetID string) (*auditEventModel, error) {
+			return newAuditModel(approvalCancelAudit(row, assetID), c.scheduleClock())
+		})
+		total += len(rows)
+		result = errors.Join(result, err)
 	}
-	return nil
+	if total > 0 {
+		log.Printf("webapi 审批：Hub 重启，%d 项遗留待审批已标记为中断（canceled）", total)
+	}
+	return result
 }
 
 // ---- 查询 ----
