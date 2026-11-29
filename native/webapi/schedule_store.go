@@ -21,6 +21,8 @@ type assetScheduleModel struct {
 	UpdatedAt string `bun:"updated_at,notnull"`
 	// TenantID 只读（scanonly）：后台跨租户扫描时带出记录租户（TENANCY §5）；写入由继承触发器填。
 	TenantID string `bun:"tenant_id,scanonly"`
+	// OwnerUserID 只读（scanonly）：继承自资产＝资产所有者；计划以其身份运行（TENANCY §15.6）。
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 // scheduleRunModel 记录每次到期的处理结果；(asset_id, scheduled_for) 唯一，重复检查不重复记录。
@@ -36,6 +38,8 @@ type scheduleRunModel struct {
 	CreatedAt    string `bun:"created_at,notnull"`
 	// TenantID 只读（scanonly）：同 assetScheduleModel.TenantID。
 	TenantID string `bun:"tenant_id,scanonly"`
+	// OwnerUserID 只读（scanonly）：同 assetScheduleModel.OwnerUserID（资产所有者）。
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 const (

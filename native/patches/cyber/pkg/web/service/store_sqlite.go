@@ -19,6 +19,7 @@
 //   - P5b（TENANCY §3.5）：无身份＝system("")；CreateSession 身份无租户返回
 //     ErrTenantRequired；节点制品（archiveArtifactEvents，上游以 Background 调用）按
 //     事件 session_id 查会话租户、分组在 system(t) 下插入，会话不存在的制品丢弃并记日志。
+//   - P6a2（TENANCY §15）：事务另设 app.owner_user_id；制品按会话 (租户, 所有者) 分组写。
 
 package service
 
@@ -138,9 +139,7 @@ func (s *SQLiteStore) inTx(ctx context.Context, opts *sql.TxOptions, fn func(con
 		return err
 	}
 	return s.orm.RunInTx(ctx, opts, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.ExecContext(ctx,
-			`SELECT set_config('app.role', ?, true), set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true)`,
-			identity.Role, identity.TenantID, identity.UserID); err != nil {
+		if _, err := tx.ExecContext(ctx, identityGUCQuery, identityGUCArgs(identity)...); err != nil {
 			return fmt.Errorf("set store identity: %w", err)
 		}
 		return fn(ctx, tx)
@@ -745,31 +744,33 @@ func (s *SQLiteStore) archiveArtifactEvents(ctx context.Context, appended []*aop
 			return insertArtifactModels(ctx, tx, models)
 		})
 	}
-	groups := map[string][]*rawArtifactModel{}
-	var order []string
-	tenants := map[string]string{}
+	// P6a2（TENANCY §2.2）：制品所有者＝事件所属会话的所有者，按 (租户, 所有者) 分组写。
+	type artifactScope struct{ tenant, owner string }
+	groups := map[artifactScope][]*rawArtifactModel{}
+	var order []artifactScope
+	scopes := map[string]artifactScope{}
 	for index, event := range appended {
 		sessionID := strings.TrimSpace(event.GetSessionId())
-		tenant, seen := tenants[sessionID]
+		scope, seen := scopes[sessionID]
 		if !seen {
-			tenant, err = s.sessionTenant(ctx, sessionID)
+			scope.tenant, scope.owner, err = s.sessionScope(ctx, sessionID)
 			if err != nil {
 				return err
 			}
-			tenants[sessionID] = tenant
+			scopes[sessionID] = scope
 		}
-		if tenant == "" {
+		if scope.tenant == "" {
 			slog.Warn("discard artifact event without a visible session", "event_id", event.GetId(), "session_id", sessionID)
 			continue
 		}
-		if _, ok := groups[tenant]; !ok {
-			order = append(order, tenant)
+		if _, ok := groups[scope]; !ok {
+			order = append(order, scope)
 		}
-		groups[tenant] = append(groups[tenant], models[index])
+		groups[scope] = append(groups[scope], models[index])
 	}
-	for _, tenant := range order {
-		batch := groups[tenant]
-		if err := s.write(WithSystem(ctx, tenant), func(ctx context.Context, tx bun.Tx) error {
+	for _, scope := range order {
+		batch := groups[scope]
+		if err := s.write(WithIdentity(ctx, Identity{Role: identityRoleSystem, TenantID: scope.tenant, OwnerID: scope.owner}), func(ctx context.Context, tx bun.Tx) error {
 			return insertArtifactModels(ctx, tx, batch)
 		}); err != nil {
 			return err
@@ -778,19 +779,20 @@ func (s *SQLiteStore) archiveArtifactEvents(ctx context.Context, appended []*aop
 	return nil
 }
 
-// sessionTenant 在 system("") 下查会话所属租户；会话不存在返回 ""。
-func (s *SQLiteStore) sessionTenant(ctx context.Context, sessionID string) (string, error) {
+// sessionScope 在 system("") 下查会话所属租户与所有者；会话不存在返回 ""（无所有者的旧会话所有者为 ""）。
+func (s *SQLiteStore) sessionScope(ctx context.Context, sessionID string) (string, string, error) {
 	if sessionID == "" {
-		return "", nil
+		return "", "", nil
 	}
 	var tenant string
+	var owner sql.NullString
 	err := s.read(WithSystem(ctx, ""), func(ctx context.Context, tx bun.Tx) error {
-		return tx.NewSelect().Table("chat_sessions").Column("tenant_id").Where("id = ?", sessionID).Limit(1).Scan(ctx, &tenant)
+		return tx.QueryRowContext(ctx, `SELECT tenant_id, owner_user_id FROM chat_sessions WHERE id = ? LIMIT 1`, sessionID).Scan(&tenant, &owner)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return "", "", nil
 	}
-	return tenant, err
+	return tenant, owner.String, err
 }
 
 func artifactEventModels(appended []*aop.Event) ([]*rawArtifactModel, error) {

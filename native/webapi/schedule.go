@@ -172,7 +172,8 @@ func (c *Capability) runDueSchedules(ctx context.Context) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		launched, err := c.processDueSchedule(tenantScope(ctx, item.TenantID), item, now, running)
+		// 计划以资产所有者运行（TENANCY §15.6）：发起的任务/会话、运行记录、失败通知都落在所有者名下。
+		launched, err := c.processDueSchedule(recordScope{TenantID: item.TenantID, OwnerID: item.OwnerUserID}.bind(ctx), item, now, running)
 		keep(err)
 		if launched {
 			running++
@@ -271,6 +272,13 @@ func (c *Capability) processDueSchedule(ctx context.Context, item assetScheduleM
 	}
 	if running >= scheduleMaxConcurrent {
 		return false, nil // 并发已满：保持到期，下轮再试，不记 run
+	}
+	// 资产所有者已停用（或已不存在）：本次运行失败并登记 schedule_failed，不换用他人身份/模型（TENANCY §15.6）。
+	// 无所有者的旧资产/访问密钥建的资产（owner 空）照常以 system 运行。
+	if available, err := c.store.ownerAvailable(ctx, item.OwnerUserID); err != nil {
+		return false, err
+	} else if !available {
+		return false, record("", ScheduleRunFailed, "资产所有者已停用，计划未发起")
 	}
 	taskID := scheduleTaskID(item.AssetID, scheduledFor)
 	_, err = c.LaunchAssetTask(withSystemActor(ctx, auditNameSchedule), item.AssetID, taskID, AssetLaunchOptions{})

@@ -45,6 +45,9 @@ type approvalModel struct {
 	CreatedAt       string         `bun:"created_at,notnull"`
 	ExpiresAt       string         `bun:"expires_at,notnull"`
 	DecidedAt       sql.NullString `bun:"decided_at"`
+	// TenantID/OwnerUserID 只读（scanonly，TENANCY §15）：随任务继承，无任务时为会话所有者；须 ColumnExpr("?TableAlias.*") 读取。
+	TenantID    string `bun:"tenant_id,scanonly"`
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 // notifyRegistrationModel 是一项尚未落到 webapi_notifications 的运营通知登记（取代进程内队列）。
@@ -62,6 +65,8 @@ type notifyRegistrationModel struct {
 	CreatedAt     string `bun:"created_at,notnull"`
 	// TenantID 只读（scanonly）：后台跨租户登记时带出记录租户（TENANCY §5）；写入由继承触发器/GUC 填。
 	TenantID string `bun:"tenant_id,scanonly"`
+	// OwnerUserID 只读（scanonly）：审批类随审批（任务/会话所有者），计划失败＝资产所有者；登记出的通知落在其名下。
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 func newApprovalID() string { return "ap_" + newSessionID() + newSessionID() }
@@ -165,7 +170,7 @@ func (s *taskStore) cancelInterruptedApprovals(ctx context.Context, instance, de
 	var rows []approvalModel
 	err := s.write(ctx, nil, func(ctx context.Context, tx bun.Tx) error {
 		rows = nil
-		if err := tx.NewSelect().Model(&rows).Where("status = ? AND hub_instance <> ?", approvalStatusPending, instance).
+		if err := tx.NewSelect().Model(&rows).ColumnExpr("?TableAlias.*").Where("status = ? AND hub_instance <> ?", approvalStatusPending, instance).
 			OrderExpr(`created_at COLLATE "C", id COLLATE "C"`).For("UPDATE").Scan(ctx); err != nil {
 			return err
 		}
@@ -182,6 +187,9 @@ func (s *taskStore) cancelInterruptedApprovals(ctx context.Context, instance, de
 			entry, err := audit(*row, assetID)
 			if err != nil {
 				return err
+			}
+			if row.TaskID == "" && row.OwnerUserID != "" {
+				entry.owner = &row.OwnerUserID // 无任务的审批（普通对话）：审计落在会话所有者名下（§15.6）
 			}
 			if err := insertAuditTx(ctx, tx, entry); err != nil {
 				return err

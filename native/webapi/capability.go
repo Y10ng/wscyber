@@ -39,6 +39,8 @@ type Task struct {
 	Origins          []string `json:"origins"`
 	InitialSessionID string   `json:"initial_session_id"`
 	CreatedAt        string   `json:"created_at"`
+	// OwnerUserID 是任务所有者（P6a2，TENANCY §15；无所有者为空），只在读取时附带，不进入任务规范比较。
+	OwnerUserID string `json:"owner_user_id"`
 	// Policy 只在接口响应中附带当前测试策略，不进入任务规范比较。
 	Policy *TaskPolicy `json:"policy,omitempty"`
 	// Asset 只在接口响应中附带：从资产发起的任务为 {id,name}，否则 null。

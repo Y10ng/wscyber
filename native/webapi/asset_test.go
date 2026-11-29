@@ -257,8 +257,10 @@ type fakeLauncher struct {
 	sessions  map[string]*aop.Session
 	userTurns map[string]string
 	opens     []*aop.OpenSessionRequest
-	runs      []fakeRun
-	runReject *aop.Rejection
+	// openOwners 记录每次 OpenSession 时 ctx 身份的生效所有者（OwnerID，空则 UserID；P6a2 会话所有者核对）。
+	openOwners map[string]string
+	runs       []fakeRun
+	runReject  *aop.Rejection
 	// running 标记仍在运行的会话（SessionRunning 替身）；runningErr 非空时报错。
 	running    map[string]bool
 	runningAll bool
@@ -292,10 +294,20 @@ func (l *fakeLauncher) Session(_ context.Context, id string) (*aop.Session, erro
 	return l.sessions[id], nil
 }
 
-func (l *fakeLauncher) OpenSession(_ context.Context, requestID string, request *aop.OpenSessionRequest) (*aop.OpenSessionResponse, error) {
+func (l *fakeLauncher) OpenSession(ctx context.Context, requestID string, request *aop.OpenSessionRequest) (*aop.OpenSessionResponse, error) {
 	l.mu.Lock()
 	defer l.mu.Unlock()
 	l.opens = append(l.opens, request)
+	if identity, ok := webservice.IdentityFrom(ctx); ok {
+		owner := identity.OwnerID
+		if owner == "" {
+			owner = identity.UserID
+		}
+		if l.openOwners == nil {
+			l.openOwners = map[string]string{}
+		}
+		l.openOwners[request.SessionId] = owner
+	}
 	session := &aop.Session{Id: request.SessionId, NodeId: request.NodeId, State: "open"}
 	l.sessions[request.SessionId] = session
 	return &aop.OpenSessionResponse{Outcome: &aop.OpenSessionResponse_Accepted{Accepted: session}}, nil

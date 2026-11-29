@@ -12,6 +12,7 @@
 | `at` TEXT | 定宽 UTC 毫秒 `2006-01-02T15:04:05.000Z`（同 D2 `notifyTime`，字符串序即时间序） |
 | `actor` | `user`（登录用户的操作）/ `system`（调度器、计划后续、推送 goroutine、审批超时、访问密钥 bearer、命令行） |
 | `actor_user_id`（0011） | 操作者用户 ID；系统写入与访问密钥为空串 |
+| `owner_user_id`（0012，P6a2） | 事件所属对象的所有者（TENANCY §15.2）：未显式给出时触发器按任务→资产→当前所有者填；租户共享设置事件（`proxy.*`、`notify.settings`、`notify.test`、`vuln.sla`、`judge.*`、不带任务/资产的 `approval_rule.*`）写 `''`；平台事件多为 NULL。普通用户可见＝自己是操作者、或事件属自己的对象、或共享设置事件 |
 | `actor_name`（0011） | 写入时快照的展示名：用户为“显示名（用户名）”（显示名与用户名相同时只写用户名），用户改名不改历史；系统写入为固定文案：`计划任务`（计划发起/计划后续/`schedule.run`）、`自动验证`、`访问密钥`（bearer 脚本的人用操作，`actor` 记 `system`）、`命令行`（`wscyber-hub user/tenant`）、`登录限速`（`auth.login_locked`）、其它后台为 `系统`。0011 之前的旧行为空串 |
 | `action`、`target_kind`、`target_id` | 见下表 |
 | `task_id`、`asset_id` | 关联任务/资产；无则空串（登记时按 `webapi_asset_tasks` 补资产） |
@@ -80,6 +81,7 @@
 | `user.reset_password` | `wscyber-hub user set-password` | system / `命令行` | `username`、`must_change_password` |
 | `user.disable` / `user.enable` | `wscyber-hub user disable|enable`（停用同事务删除其全部会话） | system / `命令行` | `username` |
 | `tenant.create` | `wscyber-hub tenant add` | system / `命令行` | `id`、`name`；平台级 |
+| `owner.backfill` | 首个管理员出现时一次性把 0012 之前的无主数据归给最早的管理员（CLI `user add --admin` 同事务，或 Hub 启动时已有管理员，TENANCY §15.7） | system / `命令行` 或 `系统` | `owner_user_id`、`rows`（表 → 行数）、`total`；target_id = 该管理员 ID；平台级；存在即“已回填过” |
 | `model_config.update` / `model_config.activate` | 管理员经原生 ConfigService 保存研究模型配置 / 切换当前档（提交成功后，`cmd/wscyber-hub/model_config.go`） | user / 该管理员 | `procedure`（Connect 过程名）；不记请求体与密钥；平台级 |
 
 审批人工决定（`approval.approve`/`approval.deny`，经 `POST /approvals/{id}/resolve`）记决定人；经 Hub 控制通道（guardrail Resolve）转发的决定拿不到 HTTP 身份，`actor_name` 为空。

@@ -18,6 +18,8 @@ import (
 
 	"github.com/chainreactors/cyber/pkg/rpc"
 	webservice "github.com/chainreactors/cyber/pkg/web/service"
+
+	"wscyber/native/pgschema"
 )
 
 // Service 是正式认证组件（native/TENANCY.md §6），实现 overlay 的 webservice.RequestAuthenticator：
@@ -184,6 +186,11 @@ func (s *Service) Sweep(ctx context.Context) {
 	}
 }
 
+// BackfillOwners 是 Hub 启动时的一次性所有者回填（TENANCY §15.7，见 Store.BackfillOwners）。
+func (s *Service) BackfillOwners(ctx context.Context) (pgschema.OwnerBackfill, error) {
+	return s.store.BackfillOwners(ctx, s.now())
+}
+
 // ---- Authenticate / Authorize / Track ----
 
 // Authenticate 只依赖请求头（Connect 拦截器传只含头的请求，URL 为 nil）。
@@ -202,7 +209,8 @@ func identityOf(row *sessionRow) webservice.Identity {
 	if row.Role == RoleAdmin {
 		return webservice.Identity{Role: RoleAdmin, TenantID: row.ActiveTenantID, UserID: row.UserID}
 	}
-	return webservice.Identity{Role: RoleUser, TenantID: row.UserTenantID, UserID: row.UserID}
+	// 普通用户只能代表自己落库（TENANCY §15.2）。
+	return webservice.Identity{Role: RoleUser, TenantID: row.UserTenantID, UserID: row.UserID, OwnerID: row.UserID}
 }
 
 func tokenFromCookie(r *http.Request) ([]byte, bool) {

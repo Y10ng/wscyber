@@ -3,9 +3,12 @@ package webapi
 import (
 	"context"
 	"database/sql"
+	"slices"
 	"strings"
 
 	"github.com/uptrace/bun"
+
+	"wscyber/native/pgschema"
 )
 
 // 运营通知（V4）：待审批 / 计划运行失败 / 每周摘要。与漏洞通知共用 webapi_notifications 与投递；
@@ -87,7 +90,12 @@ func (s *taskStore) insertOpsNotificationIf(ctx context.Context, model *notifica
 		if err != nil || exists {
 			return err
 		}
-		if _, err := tx.NewInsert().Model(model).Exec(ctx); err != nil {
+		insert := tx.NewInsert().Model(model)
+		if slices.Contains(pgschema.SharedNotificationKinds, model.Kind) && model.TaskID == "" {
+			// 周报不属于任何对象：租户共享（owner ''，本租户成员都可见，TENANCY §15.4）；运营载荷随父行继承。
+			insert = insert.Value("owner_user_id", "''")
+		}
+		if _, err := insert.Exec(ctx); err != nil {
 			return err
 		}
 		ops.NotificationID = model.ID

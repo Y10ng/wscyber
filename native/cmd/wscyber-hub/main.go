@@ -325,6 +325,12 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	config.Management.Capabilities = append(config.Management.Capabilities, webapiCapability)
 	// 正式认证组件（native/TENANCY.md §6）：用户会话 + 访问密钥 bearer + 路径策略；在线复核随 Hub 生命周期运行。
 	authService := webapiCapability.AuthService(key)
+	// 用户内隔离（TENANCY §15.7）：0012 应用时库里已有管理员（升级的预览库）→ 启动时把无主数据回填给最早的管理员，只做一次。
+	if backfill, err := authService.BackfillOwners(ctx); err != nil {
+		return fmt.Errorf("回填数据所有者: %w", err)
+	} else if backfill.Done {
+		notice("已把升级前的数据归属首个管理员（%d 张表）", len(backfill.Rows))
+	}
 	authCtx, stopAuth := context.WithCancel(ctx)
 	authDone := make(chan struct{})
 	go func() { defer close(authDone); authService.Run(authCtx) }()

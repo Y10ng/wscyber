@@ -981,6 +981,33 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 18 | 演示 | `demo-stack.py up` 用 Hub CLI 建 `admin`、`alice@default`、`bob@t-beta`（随机口令 → `var/demo/users.json` 0600，`status` 打印路径）；为让口令文件一直可用，演示库里以 system 清掉两名普通用户的“须先改口令”。剧本照旧走访问密钥 bearer。浏览器在 P6b 前登不进演示环境（RUNNING.md 已写） |
 | 19 | 未做 | P7a 管理接口（`/api/webapi/admin/*` 目前不存在，路径策略已先拦）；所有者（P6a2）；`last_login_at` 已写，管理列表 P7a 读 |
 
+### 14.4 P6a2 实现说明（11-29）
+
+实现 §10 P6a2 行与 §15 全部（15.1–15.7）：迁移 `0012_owner.tx.up.sql`、身份 `OwnerID`、webapi 所有者落库/统计口径/后台身份/审计所有者/列表项 `owner_user_id`、首个管理员回填、演示 `carol`。下列为实现细节与偏差。
+
+| # | 项 | 说明 |
+|---|---|---|
+| 1 | 表划分 | 66 张业务表 = **59 张归属用户**（有 `owner_user_id`）+ **7 张租户共享**；连同身份组的 `webapi_counters`，共享白名单 `pgschema.SharedTables` 共 8 张：`webapi_counters`、`webapi_notify_settings`、`webapi_notify_ops_settings`、`webapi_vuln_sla`、`webapi_proxies`、`webapi_egress_settings`、`webapi_approval_builtin_state`、`webapi_judge_settings`。一致性测试 `TestOwnerColumnConsistency`：每张业务表恰居其一、归属表只有 `owner_rw`（审计 `audit_rw`）、都挂 `wscyber_owner_immutable`、新行所有者有来源（根表默认值或继承/专用触发器），共享表只有 `tenant_rw` |
+| 2 | 0012 写法 | 先 `ADD COLUMN owner_user_id text`（无默认，旧行 NULL），再对 5 张根表（`chat_sessions`、`aop_request_ledger`、`raw_artifacts`、`webapi_tasks`、`webapi_assets`）`SET DEFAULT wscyber_current_owner()`，避免按 STABLE 默认值改写全表。通用触发器函数靠新函数 `wscyber_has_owner(regclass)`（查 `pg_attribute`）决定是否处理所有者；PL/pgSQL 里对 `NEW/OLD.owner_user_id` 的引用都放在嵌套 IF 内（表没有该列时整条表达式不能求值） |
+| 3 | 继承/不可改/引用 | `wscyber_inherit_tenant`（及 `_nullable`、`wscyber_triage_tenant`）`CREATE OR REPLACE`：外键非空复制父行所有者（父行 NULL 即 NULL），显式不同值 `WT006`；外键为空且未给值回退 `wscyber_current_owner()`，**显式值保留**（周报 `''`）。不可改：0001 的触发器是 `UPDATE OF tenant_id`，所有者另挂 `wscyber_owner_immutable BEFORE UPDATE OF owner_user_id`（同一函数）：NULL→值允许，值→他值/NULL `WT007`。引用同所有者：双方都有列时核对；**被引用行所有者为 NULL 时只核对租户**（无主旧数据/访问密钥建的对象可被管理员按记录引用）；不一致同为 `WT005`（不区分“他人的”与“不存在”） |
+| 4 | 审批规则所有者 | 触发器 `wscyber_rule_owner`（函数 `wscyber_rule_scope_owner`，名字序在 `wscyber_tenant_zref_scope_id` 之前）：`global`＝`''`，`asset`/`task`＝该对象所有者；UPDATE 仅在 scope/scope_id 变化时重算（例如把自己的任务规则改成本租户范围 → `''`）。`UPDATE OF owner_user_id` 只看语句目标列，BEFORE 触发器改所有者不触发不可改检查，所以改范围可行；直接 `SET owner_user_id` 仍 `WT007` |
+| 5 | 审计 | `wscyber_audit_owner`：未显式给出时任务→资产→`wscyber_current_owner()`。租户共享设置事件由应用显式写 `''`：`pgschema.IsSharedAuditEvent`（`proxy.*`、`notify.settings`、`notify.test`、`vuln.sla`、`judge.*`、`approval_rule.*`，且不带任务/资产——任务/资产范围的规则事件随对象所有者）。`audit_rw`：本人是 actor，或 owner 为本人或 `''`。无任务审批（普通对话）的启动收尾 `approval.cancel` 审计显式写会话所有者 |
+| 6 | 不加 `''` 约束（偏差） | §15.2 说 `WITH CHECK` 保证普通用户只能写出自己的行或（仅限规则/通知/审计）`''`；实现只用 `wscyber_can_see_owned` 做 `WITH CHECK`，**没有**再加“其它表不得为 `''`”的约束：`''` 只会来自应用显式写入（规则触发器、周报、共享设置审计），根表默认与继承都不会产生 `''`，加约束只增加迁移面（不过度收紧） |
+| 7 | 身份 | `Identity.OwnerID` 生效：每事务第 4 个 GUC `app.owner_user_id`（webapi `store_tx.go`、overlay `identityGUCQuery`、认证组件写空）；`role=user` 时 OwnerID 为空即本人、给了他人即报错（webapi `validIdentity` 与 overlay `storeIdentity` 都校验，认证组件 `identityOf` 直接填本人）；数据库层另由 `WITH CHECK` 兜底（user 把 owner GUC 设成他人 → 根表 42501） |
+| 8 | overlay（偏差：多改一个文件） | §10 可写清单只列 `store_pg_identity.go`；`set_config` 与制品归档都在已替换的 `store_sqlite.go` 里，所以该文件也改了两处：事务首句改用 `identityGUCQuery`；`archiveArtifactEvents` 无租户时按事件会话的 **(租户, 所有者)** 分组写（`sessionScope`）。两者都已在清单里（上游哈希不变），不新增 overlay |
+| 9 | 按记录操作 `asRecord` | `route_tenancy.go`：A 类路由对 **admin/system**（不论是否已选租户）先 `recordScopeOf` 读记录 (租户, 所有者)，未选租户时补记录租户，OwnerID 换成记录所有者（代理档无所有者列＝空）；新根表行（从资产发起的任务、验证/复测/报告会话、启动会话）落所有者名下，审计 actor 仍是本人。记录无所有者（NULL）→ OwnerID 空＝按本人。普通用户直通（只看得到自己的）。T 类与“新建”照旧：管理员在所选租户新建＝自己的 |
+| 10 | 会话推断 | 缓存“会话→租户”扩为“会话→(租户, 所有者)”（`sessionScope`），节点侧工具/钩子/出口/观察者/用量的身份＝`system(t)`+会话所有者：无任务子表行（普通对话出口记录、审批、拦截记录、用量）落会话所有者名下 |
+| 11 | 共享对象统计 | `tenantWideTx`：同一事务内临时把 `app.role` 换成 system（租户不变）统计后还原——代理档引用数（列表/详情/删除前检查，`proxyReferencesTx`）与审批规则命中数（`ruleHits`）算全租户，只回计数 |
+| 12 | 后台所有者 | 计划调度、计划后续、计划失败待登记＝资产所有者（`assetScheduleModel`/`scheduleRunModel` scanonly 带出）；自动验证发起＝任务所有者（候选继承任务所有者）；运营通知待登记逐行带所有者；审批终态 backlog 带入队所有者。**所有者停用**（或用户行不存在）：计划本次 `failed`（“资产所有者已停用，计划未发起”）并登记 `schedule_failed`；自动验证记 `failed(owner_unavailable)`、同修订不重试。“无可用模型”留 P6c（模型按用户后才有该状态）。推送投递、周报、启动恢复、收尾仍 `system(t)`（只改已有行或写 `''`） |
+| 13 | 周报 | 周报通知（`weekly_digest`、无任务）显式写 `''`（`pgschema.SharedNotificationKinds`），运营载荷随父行继承；本租户成员都可见 |
+| 14 | 列表项 | `owner_user_id`：任务（`GET/PUT /tasks/{id}`、`task-list` 项）、资产（详情、列表）；无所有者为 `""`。其余列表（审批、推送记录、漏洞……）的所有者列与按用户筛选留 P7a/P7b |
+| 15 | 访问密钥数据 | bearer = `system(租户头)`，`UserID` 空：建出的根行 **无所有者（NULL）**，只有管理员与访问密钥可见、普通用户看不到；访问密钥对他人对象按记录操作（A 类）时与管理员相同落记录所有者。既有剧本照旧用访问密钥，行为不变 |
+| 16 | 回填 | `pgschema.BackfillOwners`（须在 `system("")` 事务内调用）：advisory lock → 已有 `owner.backfill` 审计即跳过（**只做一次**）→ 还没有管理员也跳过 → 取**最早创建的管理员** → 对每张有所有者列的表 `UPDATE … WHERE owner_user_id IS NULL`：本租户范围规则、周报及其运营载荷、共享设置审计写 `''`，其余归该管理员 → 登记平台级审计 `owner.backfill`（detail 含逐表行数）。调用点：CLI `user add --admin` 与插用户**同事务**（审计操作者“命令行”）；Hub 启动（`authService.BackfillOwners`，操作者“系统”，有回填时 notice 一行）。新库（演示/首发）建首个管理员时回填 0 行、只落标记，此后访问密钥建的无主数据保持 NULL |
+| 17 | 原生会话 | 无新增 overlay：RunTurn/CancelTurn/CloseSession 等经 `GetSession(ctx)` 受 `owner_rw`，WS ListEvents/WatchEvents/命令/guardrail/JEV/Upload 经 P5b 守卫，同租户他人一律 NOT_FOUND 类；Connect `ListEvents`（无守卫）对他人会话为空列表（同 P5b #4）。**偏差**：上游 `ResetSession` 的新会话由调用者 Open，管理员重置他人会话时新会话归管理员（§13.2 要求沿用原会话所有者）——需 P6c 在 dispatch 节点归属检查一并处理；普通用户只能重置自己的会话，不受影响 |
+| 18 | 请求 ID | 请求账本 `request_id` 全局唯一：他人已用的 ID 再用会得到 `save request ledger: duplicate key`（只泄露“该随机 ID 被用过”，与 §2.4 客户端 ID 撞库同类，接受）；测试里各连接的请求 ID 已错开 |
+| 19 | 测试 | `pgschema`：`owner_test.go`（一致性；同租户 u1/u2 逐表互不可见/不可改删/不可越权插入、子表继承、admin/system 全见、共享表双方可改、`WT007`；默认所有者来源、NULL 仅 admin/system、user 代表他人 42501、`WT006`、引用同所有者、规则所有者与改范围、周报/审计可见性、回填）、`migrate_0012_test.go`（停在 0011 有数据升级 + 回填）；`rls_test` 普通用户口径随 0012 调整。`pgschema/storetest/owner_test.go`（overlay：会话/事件/制品/账本所有者、他人不可见、user 代表他人报错）。`webapi`：`owner_routes_test.go`（从 `Capability.Routes` 枚举，carol 以 alice 的路径 ID 访问每条路由 404/`id_taken`/列表不含，alice 与管理员同路径 200；管理员按记录操作落所有者、审计 actor；共享设置双方可改、引用数与命中数全租户；审计可见性）、`owner_background_test.go`（计划以资产所有者、自动验证以任务所有者开会话；停用所有者失败）；`tenant_routes_test` 的种子抽成 `seedAs`。`cmd/wscyber-hub`：`owner_transport_test.go`（CLI 首个管理员回填、第二个管理员不重复；口令会话下 carol 对 alice 会话的 WS/Connect 全部 NOT_FOUND 类；Hub 启动回填）；schema 版本断言 11→12 |
+| 20 | 演示 | `demo-stack.py up` 增 `carol@default`（口令同写 `var/demo/users.json`，免首次改口令）；脚本支持 `with as_user(...)`（登录取 cookie，HTTP 与 AOP WebSocket 都带）；`tenant-demo` 末尾新增同租户交叉核对（见 `RUNNING.md` §4） |
+
 ---
 
 ## 15. 用户内隔离（11-28 补充 2）
@@ -1071,6 +1098,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | 2 | 建**第一个管理员**时（`wscyber-hub user add --admin`，或 0012 应用时已有管理员则 Hub 启动时）在一个事务里：以 `system("")` 对每张归属用户的表 `UPDATE … SET owner_user_id = <首个管理员> WHERE owner_user_id IS NULL`（升级前只有一个使用者，全量归给他无歧义；共享语义的行——本租户范围规则、周报通知、共享设置审计——写 `''`）；审计 `owner.backfill` |
 | 3 | 之后普通用户从零开始；管理员看得到并能按记录操作这些旧数据，模型用管理员（所有者）自己的 |
 | 4 | 与 §13.7 合并：P6c 导入 `cyber.yaml` 时不再回填所有者，只核对 |
+| 5 | **现有预览库升级（P6a2 实现，11-29）**：预览库在 0012 之前已由 CLI 建好管理员 `admin`。升级＝停 Hub → 换二进制 → 启动：迁移到 12 后旧行全部 NULL；Hub 启动时发现“已有管理员、尚未回填”（无 `owner.backfill` 审计）→ 同一事务把全部无主数据归**最早创建的管理员**（即 `admin`），共享语义行写 `''`，登记 `owner.backfill`（操作者“系统”）。结果：`admin` 看得到并能按记录操作全部旧任务/资产/计划（计划与自动验证以 `admin` 为所有者继续运行，P6c 起用 `admin` 的模型）；普通用户从零开始，看不到旧数据。若之后要把旧数据交给某个普通用户，属“转交”（Q16，本期不做）。CLI 在 Hub 停止时先建管理员也一样（CLI 同事务回填，Hub 启动时见标记跳过）。回填只做一次：之后访问密钥建的无主数据保持 NULL（仅管理员可见） |
 
 ### 15.8 拆片影响
 

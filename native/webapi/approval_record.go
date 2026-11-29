@@ -2,7 +2,6 @@ package webapi
 
 import (
 	"errors"
-	webservice "github.com/chainreactors/cyber/pkg/web/service"
 
 	"context"
 	"database/sql"
@@ -48,8 +47,9 @@ type approvalFinish struct {
 	final  approvalModel
 	audit  *auditEventModel
 	extras approvalFinishExtras
-	// tenant 是入队时调用身份的租户（TENANCY §4.3）：补写在投递 goroutine 里以 system(tenant) 执行。
-	tenant string
+	// tenant/owner 是入队时调用身份的租户与所有者（TENANCY §4.3、§15.6）：补写在投递 goroutine 里以
+	// system(tenant)+所有者执行（无任务审批的审计/登记落在会话所有者名下）。
+	tenant, owner string
 }
 
 type approvalBacklog struct {
@@ -175,8 +175,8 @@ func (c *Capability) finishApprovalRecord(ctx context.Context, draft *approvalDr
 		if c.backlog.items == nil {
 			c.backlog.items = map[string]approvalFinish{}
 		}
-		tenant, _ := c.store.identityTenant(ctx)
-		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit, extras: extras, tenant: tenant}
+		identity, _ := c.store.identityFor(ctx)
+		c.backlog.items[final.ID] = approvalFinish{final: final, audit: audit, extras: extras, tenant: identity.TenantID, owner: identity.OwnerID}
 		c.backlog.mu.Unlock()
 		c.wakeOps()
 	}
@@ -194,7 +194,7 @@ func (c *Capability) retryApprovalBacklog(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		attempt, cancel := context.WithTimeout(webservice.WithSystem(ctx, item.tenant), opsRegisterWait)
+		attempt, cancel := context.WithTimeout(recordScope{TenantID: item.tenant, OwnerID: item.owner}.bind(ctx), opsRegisterWait)
 		_, err := c.store.finishApprovalWith(attempt, item.final, item.audit, item.extras)
 		cancel()
 		if err != nil {

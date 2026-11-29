@@ -157,7 +157,7 @@ func (c *Capability) retryOpsRegistrations(ctx context.Context) {
 		}
 		// 逐行以记录租户登记（TENANCY §5）：读本租户开关/对象，通知行落本租户。
 		job := job
-		scoped := tenantScope(ctx, job.TenantID)
+		scoped := recordScope{TenantID: job.TenantID, OwnerID: job.OwnerUserID}.bind(ctx) // 登记出的通知落在对象所有者名下（§15.4）
 		attempt, cancel := context.WithTimeout(scoped, opsRegisterWait)
 		err := c.runRegistration(attempt, job)
 		cancel()

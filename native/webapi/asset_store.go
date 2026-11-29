@@ -27,6 +27,9 @@ type assetModel struct {
 	Archived    bool   `bun:"archived,notnull"`
 	CreatedAt   string `bun:"created_at,notnull"`
 	UpdatedAt   string `bun:"updated_at,notnull"`
+	// OwnerUserID 只读（scanonly，TENANCY §15）：资产所有者；写入由根表默认值（当前所有者）填。NULL（无所有者）读成 ""。
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
+	TenantID    string `bun:"tenant_id,scanonly"`
 
 	// 默认研究场景（M1）存 webapi_asset_scenarios，不是本表列；这里只供审计比较。
 	ScenarioKey  string `bun:"-"`
@@ -59,19 +62,21 @@ type assetTaskModel struct {
 
 // Asset 是资产接口视图；凭据只给 has_secret，永不返回 secret。
 type Asset struct {
-	ID          string            `json:"id"`
-	Name        string            `json:"name"`
-	Owner       string            `json:"owner"`
-	Environment string            `json:"environment"`
-	KnownInfo   string            `json:"known_info"`
-	Objective   string            `json:"objective"`
-	Origins     []string          `json:"origins"`
-	Forbidden   string            `json:"forbidden"`
-	Scope       string            `json:"scope"`
-	Approval    string            `json:"approval"`
-	Archived    bool              `json:"archived"`
-	CreatedAt   string            `json:"created_at"`
-	UpdatedAt   string            `json:"updated_at"`
+	ID          string   `json:"id"`
+	Name        string   `json:"name"`
+	Owner       string   `json:"owner"`
+	Environment string   `json:"environment"`
+	KnownInfo   string   `json:"known_info"`
+	Objective   string   `json:"objective"`
+	Origins     []string `json:"origins"`
+	Forbidden   string   `json:"forbidden"`
+	Scope       string   `json:"scope"`
+	Approval    string   `json:"approval"`
+	Archived    bool     `json:"archived"`
+	CreatedAt   string   `json:"created_at"`
+	UpdatedAt   string   `json:"updated_at"`
+	// OwnerUserID 是资产所有者用户 ID（P6a2；无所有者为空）。普通用户只看得到自己的资产。
+	OwnerUserID string            `json:"owner_user_id"`
 	Credentials []AssetCredential `json:"credentials"`
 	// Scenario 是资产默认研究场景（M1），发起任务与计划发起时拷贝到任务。
 	Scenario TaskScenario `json:"scenario"`
@@ -116,7 +121,7 @@ func (m *assetModel) toAsset(credentials []assetCredentialModel) (*Asset, error)
 	asset := &Asset{
 		ID: m.ID, Name: m.Name, Owner: m.Owner, Environment: m.Environment, KnownInfo: m.KnownInfo,
 		Objective: m.Objective, Origins: origins, Forbidden: m.Forbidden, Scope: m.Scope, Approval: m.Approval,
-		Archived: m.Archived, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, Credentials: []AssetCredential{},
+		Archived: m.Archived, CreatedAt: m.CreatedAt, UpdatedAt: m.UpdatedAt, OwnerUserID: m.OwnerUserID, Credentials: []AssetCredential{},
 	}
 	for _, credential := range credentials {
 		asset.Credentials = append(asset.Credentials, AssetCredential{
@@ -130,7 +135,7 @@ func (m *assetModel) toAsset(credentials []assetCredentialModel) (*Asset, error)
 func (s *taskStore) assetModel(ctx context.Context, id string) (*assetModel, error) {
 	var model assetModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&model).Where("id = ?", id).Limit(1).Scan(ctx)
+		return db.NewSelect().Model(&model).ColumnExpr("?TableAlias.*").Where("id = ?", id).Limit(1).Scan(ctx)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -187,7 +192,7 @@ func (s *taskStore) asset(ctx context.Context, id string) (*Asset, error) {
 func (s *taskStore) listAssets(ctx context.Context, archived bool) ([]*Asset, error) {
 	var models []assetModel
 	if err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&models).Where("archived = ?", archived).OrderExpr(`updated_at COLLATE "C" DESC, id COLLATE "C" ASC`).Scan(ctx)
+		return db.NewSelect().Model(&models).ColumnExpr("?TableAlias.*").Where("archived = ?", archived).OrderExpr(`updated_at COLLATE "C" DESC, id COLLATE "C" ASC`).Scan(ctx)
 	}); err != nil {
 		return nil, err
 	}

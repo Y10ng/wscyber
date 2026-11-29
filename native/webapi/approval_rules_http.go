@@ -80,15 +80,20 @@ func (s *taskStore) ruleHits(ctx context.Context, ids []string) (map[string]rule
 	if len(ids) == 0 {
 		return out, nil
 	}
-	err := s.queryRows(ctx, func(rows *sql.Rows) error {
-		var id string
-		var hit ruleHit
-		if err := rows.Scan(&id, &hit.count, &hit.last); err != nil {
-			return err
-		}
-		out[id] = hit
-		return nil
-	}, `SELECT rule_id, COUNT(*), MAX(created_at COLLATE "C") FROM webapi_gate_decisions WHERE rule_id IN (?) GROUP BY rule_id`, bun.In(ids))
+	// 本租户范围规则是共享对象（TENANCY §15.4）：命中统计以 system(当前租户) 计全租户（含同事任务上的拦截），只回计数。
+	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
+		return tenantWideTx(ctx, db, func() error {
+			return scanRows(db.QueryContext(ctx, `SELECT rule_id, COUNT(*), MAX(created_at COLLATE "C") FROM webapi_gate_decisions WHERE rule_id IN (?) GROUP BY rule_id`, bun.In(ids)))(func(rows *sql.Rows) error {
+				var id string
+				var hit ruleHit
+				if err := rows.Scan(&id, &hit.count, &hit.last); err != nil {
+					return err
+				}
+				out[id] = hit
+				return nil
+			})
+		})
+	})
 	return out, err
 }
 

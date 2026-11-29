@@ -54,7 +54,8 @@ func (r recordScope) bind(ctx context.Context) context.Context {
 	return webservice.WithIdentity(ctx, webservice.Identity{Role: identityRoleSystem, TenantID: r.TenantID, OwnerID: r.OwnerID})
 }
 
-// tenantScope 是只按租户的归属（P5c 全部后台任务；P6a2 换成带所有者的 recordScope）。
+// tenantScope 是只按租户的归属：处理不新建根表/无主子表行的后台步骤（投递、收尾、启动恢复等）；
+// 会新建行的后台步骤用带所有者的 recordScope（计划＝资产所有者、自动验证＝任务所有者，§15.6）。
 func tenantScope(ctx context.Context, tenantID string) context.Context {
 	return recordScope{TenantID: tenantID}.bind(ctx)
 }
@@ -119,6 +120,11 @@ func validIdentity(identity webservice.Identity) (webservice.Identity, error) {
 		if identity.TenantID == "" {
 			return webservice.Identity{}, fmt.Errorf("webapi 存储身份：角色 %q 必须带租户", identity.Role)
 		}
+		// 普通用户只能代表自己落库（TENANCY §15.2）：OwnerID 为空即本人，给了他人即编程错误。
+		if identity.OwnerID != "" && identity.OwnerID != identity.UserID {
+			return webservice.Identity{}, fmt.Errorf("webapi 存储身份：普通用户不能代表他人落库")
+		}
+		identity.OwnerID = identity.UserID
 	default:
 		return webservice.Identity{}, fmt.Errorf("webapi 存储身份：未知角色 %q", identity.Role)
 	}
@@ -131,12 +137,13 @@ func (s *taskStore) identityFor(ctx context.Context) (webservice.Identity, error
 		return validIdentity(identity)
 	}
 	if sessionID := operation.InvocationFromContext(ctx).SessionID; sessionID != "" {
-		tenant, err := s.sessionTenant(ctx, sessionID)
+		scope, err := s.sessionScope(ctx, sessionID)
 		if err != nil {
 			return webservice.Identity{}, err
 		}
 		// 会话尚无记录（见 withSessionTenant）：system("")，按会话 ID 的精确查询查不到即非任务会话。
-		return webservice.Identity{Role: identityRoleSystem, TenantID: tenant}, nil
+		// P6a2：所有者＝会话所有者（§15.4），无任务的子表行（普通对话出口记录、审批等）落在会话所有者名下。
+		return webservice.Identity{Role: identityRoleSystem, TenantID: scope.TenantID, OwnerID: scope.OwnerID}, nil
 	}
 	if fallback := testFallbackIdentity; fallback != nil {
 		if !calledFromTest() {
@@ -179,46 +186,57 @@ func callerChain() string {
 	return strings.Join(parts, " ← ")
 }
 
-// sessionTenantCap 是会话→租户缓存容量；租户不可改（WT004），缓存永不过期，只按容量淘汰。
+// sessionTenantCap 是会话→(租户, 所有者)缓存容量；租户与所有者不可改（WT004/WT007），缓存永不过期，只按容量淘汰。
+// 例外：所有者为 NULL 的旧会话回填后变为有值——回填只在 Hub 启动前/CLI 中进行，进程内缓存此时为空。
 const sessionTenantCap = 4096
 
-// sessionTenant 在 system("") 下解析会话所属租户（TENANCY §3.6）：Hub 会话行，或 webapi
+// sessionScope 在 system("") 下解析会话所属租户与所有者（TENANCY §3.6、§15.4）：Hub 会话行，或 webapi
 // 记录里的会话（任务首个会话、验证/复测/报告会话、子 Agent 会话——后者 Hub 无会话行）。
-// 找不到返回 ""（不缓存：会话可能稍后才建）。
-func (s *taskStore) sessionTenant(ctx context.Context, sessionID string) (string, error) {
+// 找不到返回零值（不缓存：会话可能稍后才建）。所有者为 NULL（无所有者）读成 ""。
+func (s *taskStore) sessionScope(ctx context.Context, sessionID string) (recordScope, error) {
 	sessionID = strings.TrimSpace(sessionID)
 	if sessionID == "" {
-		return "", nil
+		return recordScope{}, nil
 	}
 	if value, ok := s.sessionTenants.Load(sessionID); ok {
-		return value.(string), nil
+		return value.(recordScope), nil
 	}
-	var tenants []string
+	var rows []struct {
+		TenantID string         `bun:"tenant_id"`
+		OwnerID  sql.NullString `bun:"owner_user_id"`
+	}
 	err := s.inTx(webservice.WithSystem(ctx, ""), &sql.TxOptions{ReadOnly: true}, nil, func(ctx context.Context, tx bun.Tx) error {
-		return tx.NewRaw(`SELECT tenant_id FROM (
-  SELECT tenant_id, 1 AS rank FROM chat_sessions WHERE id = ?0
-  UNION ALL SELECT tenant_id, 2 FROM webapi_tasks WHERE initial_session_id = ?0
-  UNION ALL SELECT tenant_id, 3 FROM webapi_verifications WHERE session_id = ?0
-  UNION ALL SELECT tenant_id, 4 FROM webapi_retests WHERE session_id = ?0
-  UNION ALL SELECT tenant_id, 5 FROM webapi_reports WHERE session_id = ?0
-  UNION ALL SELECT tenant_id, 6 FROM webapi_task_subsessions WHERE session_id = ?0
-) found ORDER BY rank LIMIT 1`, sessionID).Scan(ctx, &tenants)
+		return tx.NewRaw(`SELECT tenant_id, owner_user_id FROM (
+  SELECT tenant_id, owner_user_id, 1 AS rank FROM chat_sessions WHERE id = ?0
+  UNION ALL SELECT tenant_id, owner_user_id, 2 FROM webapi_tasks WHERE initial_session_id = ?0
+  UNION ALL SELECT tenant_id, owner_user_id, 3 FROM webapi_verifications WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, owner_user_id, 4 FROM webapi_retests WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, owner_user_id, 5 FROM webapi_reports WHERE session_id = ?0
+  UNION ALL SELECT tenant_id, owner_user_id, 6 FROM webapi_task_subsessions WHERE session_id = ?0
+) found ORDER BY rank LIMIT 1`, sessionID).Scan(ctx, &rows)
 	})
-	if err != nil || len(tenants) == 0 {
-		return "", err
+	if err != nil || len(rows) == 0 {
+		return recordScope{}, err
 	}
+	scope := recordScope{TenantID: rows[0].TenantID, OwnerID: rows[0].OwnerID.String}
 	if s.sessionTenantCount.Add(1) > sessionTenantCap {
 		s.sessionTenants.Range(func(key, _ any) bool {
 			s.sessionTenants.Delete(key)
 			return s.sessionTenantCount.Add(-1) > sessionTenantCap/2
 		})
 	}
-	s.sessionTenants.Store(sessionID, tenants[0])
-	return tenants[0], nil
+	s.sessionTenants.Store(sessionID, scope)
+	return scope, nil
+}
+
+// sessionTenant 是 sessionScope 的租户部分。
+func (s *taskStore) sessionTenant(ctx context.Context, sessionID string) (string, error) {
+	scope, err := s.sessionScope(ctx, sessionID)
+	return scope.TenantID, err
 }
 
 // withSessionTenant 给没有 Hub 身份、但知道会话的节点侧入口（钩子、出口代理、事件观察者等）
-// 挂上 system(会话租户)；ctx 已有显式身份时不变。会话还没有任何记录（普通对话尚未落库、
+// 挂上 system(会话租户) + 会话所有者；ctx 已有显式身份时不变。会话还没有任何记录（普通对话尚未落库、
 // 测试/本机直连会话）时挂 system("")：这些入口都按会话 ID 精确查询，查不到即“非任务会话”，
 // 与 P5b 前语义一致；需要新建根表行的写入在 system("") 下仍会 WT001 失败，不会落错租户。
 // 查询失败时原样返回（随后存储按规则报错）。
@@ -226,11 +244,11 @@ func (s *taskStore) withSessionTenant(ctx context.Context, sessionID string) con
 	if _, ok := webservice.IdentityFrom(ctx); ok {
 		return ctx
 	}
-	tenant, err := s.sessionTenant(ctx, sessionID)
+	scope, err := s.sessionScope(ctx, sessionID)
 	if err != nil {
 		return ctx
 	}
-	return webservice.WithSystem(ctx, tenant)
+	return scope.bind(ctx)
 }
 
 // identityTenant 返回 ctx 身份的租户（"" = 全部租户视图 / system("")）。
@@ -239,17 +257,45 @@ func (s *taskStore) identityTenant(ctx context.Context) (string, error) {
 	return identity.TenantID, err
 }
 
-// asRecordTenant（TENANCY §3.4）：全部租户视图（admin 未选租户）下对既有记录操作时，
-// 身份换成 admin(记录租户)，后续写（启动会话、推送入队、审计）落记录租户。P5b 起访问密钥不带
-// X-WSCyber-Tenant 的 system("") 经 HTTP 入口时同样处理（否则按记录启动会话会 tenant_required）；
-// user 必带租户，不受影响。只由 HTTP 路由包装调用，后台 system("") 扫描不经过这里。
-func asRecordTenant(ctx context.Context, tenantID string) context.Context {
+// asRecord（TENANCY §3.4、§15.5）：管理员（或访问密钥 system）对既有记录操作时，按记录执行——
+//   - 未选租户（全部租户视图 admin("")、不带 X-WSCyber-Tenant 的 system("")）→ 换成记录租户，后续写
+//     （启动会话、推送入队、审计）落记录租户；
+//   - OwnerID 换成记录所有者：新根表行（从资产发起的任务、验证/复测/报告会话）落在所有者名下、会话用所有者的
+//     模型；审计 actor 仍是管理员本人（actor_user_id 取 UserID）。记录无所有者（NULL，旧数据/访问密钥建的）时
+//     OwnerID 清空＝按本人。
+//
+// user 只看得到自己的记录，不受影响。只由 HTTP 路由包装调用，后台 system("") 扫描不经过这里。
+func asRecord(ctx context.Context, record recordScope) context.Context {
 	identity, ok := webservice.IdentityFrom(ctx)
-	if !ok || tenantID == "" || identity.TenantID != "" || (identity.Role != identityRoleAdmin && identity.Role != identityRoleSystem) {
+	if !ok || record.TenantID == "" || (identity.Role != identityRoleAdmin && identity.Role != identityRoleSystem) {
 		return ctx
 	}
-	identity.TenantID = tenantID
+	if identity.TenantID == "" {
+		identity.TenantID = record.TenantID
+	}
+	identity.OwnerID = record.OwnerID
 	return webservice.WithIdentity(ctx, identity)
+}
+
+// tenantWideTx 在当前事务里临时以 system(当前租户) 执行 fn（TENANCY §15.4）：租户共享对象（代理档、本租户范围
+// 审批规则）的引用计数与命中统计要算上同事的资产/任务，调用方只回计数不回明细。只放宽所有者维度：租户 GUC
+// 不变（未选租户的全部租户视图仍跨租户）。非普通用户本就不受所有者限制，直接执行。fn 必须在返回前读完结果集。
+func tenantWideTx(ctx context.Context, db bun.IDB, fn func() error) error {
+	var role string
+	if err := db.QueryRowContext(ctx, `SELECT COALESCE(current_setting('app.role', true), '')`).Scan(&role); err != nil {
+		return err
+	}
+	if role != identityRoleUser {
+		return fn()
+	}
+	if _, err := db.ExecContext(ctx, `SELECT set_config('app.role', ?, true)`, identityRoleSystem); err != nil {
+		return err
+	}
+	err := fn()
+	if _, restoreErr := db.ExecContext(ctx, `SELECT set_config('app.role', ?, true)`, role); restoreErr != nil && err == nil {
+		err = restoreErr
+	}
+	return err
 }
 
 // isTenantRequired：未选租户却要新建根表行（WT001 或上游 ErrTenantRequired）。
@@ -327,8 +373,8 @@ func (c *Capability) usageCtx(ctx context.Context, sessionID string) context.Con
 		return ctx
 	}
 	if sessionID != "" {
-		if tenant, err := c.store.sessionTenant(ctx, sessionID); err == nil && tenant != "" {
-			return webservice.WithSystem(ctx, tenant)
+		if scope, err := c.store.sessionScope(ctx, sessionID); err == nil && scope.TenantID != "" {
+			return scope.bind(ctx) // P6a2：用量行所有者＝会话所有者（有任务时随任务继承）
 		}
 	}
 	return webservice.WithSystem(ctx, "")
@@ -352,4 +398,18 @@ func readSettingsRow[M any](ctx context.Context, s *taskStore, id string) (*M, e
 		}
 		return model, nil
 	})
+}
+
+// ownerAvailable 判断后台任务的对象所有者是否仍可代表其运行（TENANCY §15.6）：所有者为空（无所有者的旧数据、
+// 访问密钥建的对象）＝可用（以 system 运行）；用户存在且未停用＝可用；已停用或已不存在＝不可用。
+// 以 system("") 查用户表（users 策略：未设租户的 system 全见）。“无可用模型”的判断在 P6c 加入。
+func (s *taskStore) ownerAvailable(ctx context.Context, ownerID string) (bool, error) {
+	if strings.TrimSpace(ownerID) == "" {
+		return true, nil
+	}
+	var available bool
+	err := s.read(scanCtx(ctx), func(ctx context.Context, db bun.IDB) error {
+		return db.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM users WHERE id = ? AND NOT disabled)`, ownerID).Scan(&available)
+	})
+	return available, err
 }

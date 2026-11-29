@@ -15,6 +15,8 @@ import (
 
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/uptrace/bun"
+
+	"wscyber/native/pgschema"
 )
 
 // Store 是认证组件的数据访问（tenants/users/user_sessions 与审计追加）。每个事务以 system("")
@@ -44,7 +46,7 @@ func parseTime(value string) time.Time {
 
 func (s *Store) tx(ctx context.Context, readOnly bool, fn func(ctx context.Context, tx bun.Tx) error) error {
 	return s.db.RunInTx(ctx, &sql.TxOptions{ReadOnly: readOnly}, func(ctx context.Context, tx bun.Tx) error {
-		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.role', 'system', true), set_config('app.tenant_id', '', true), set_config('app.user_id', '', true)`); err != nil {
+		if _, err := tx.ExecContext(ctx, `SELECT set_config('app.role', 'system', true), set_config('app.tenant_id', '', true), set_config('app.user_id', '', true), set_config('app.owner_user_id', '', true)`); err != nil {
 			return fmt.Errorf("设置认证存储身份: %w", err)
 		}
 		return fn(ctx, tx)
@@ -372,14 +374,41 @@ VALUES (?, ?, ?, ?, ?, ?, false, ?, ?, ?, ?)`, id, tenant, in.Username, in.Displ
 			}
 			return err
 		}
-		return insertAudit(ctx, tx, &auditRow{Actor: actor, Action: "user.create", TargetKind: "user", TargetID: id, TenantID: "",
+		if err := insertAudit(ctx, tx, &auditRow{Actor: actor, Action: "user.create", TargetKind: "user", TargetID: id, TenantID: "",
 			Summary: fmt.Sprintf("新建%s：%s", roleLabel(in.Role), UserActorName(in.DisplayName, in.Username)),
-			Detail:  map[string]any{"username": in.Username, "display_name": in.DisplayName, "role": in.Role, "tenant_id": in.TenantID, "must_change_password": in.MustChangePassword}, At: now})
+			Detail:  map[string]any{"username": in.Username, "display_name": in.DisplayName, "role": in.Role, "tenant_id": in.TenantID, "must_change_password": in.MustChangePassword}, At: now}); err != nil {
+			return err
+		}
+		if in.Role != RoleAdmin {
+			return nil
+		}
+		// 首个管理员（TENANCY §15.7）：同事务把升级前的无主数据回填给最早的管理员（已回填过则跳过）。
+		_, err := pgschema.BackfillOwners(ctx, tx, actorLabel(actor), now)
+		return err
 	})
 	if err != nil {
 		return "", err
 	}
 	return id, nil
+}
+
+// BackfillOwners 在 Hub 启动时执行一次所有者回填（TENANCY §15.7：0012 应用时已有管理员的库，如预览）；
+// 没有管理员或已回填过时什么都不做。
+func (s *Store) BackfillOwners(ctx context.Context, now time.Time) (pgschema.OwnerBackfill, error) {
+	var result pgschema.OwnerBackfill
+	err := s.tx(ctx, false, func(ctx context.Context, tx bun.Tx) error {
+		var err error
+		result, err = pgschema.BackfillOwners(ctx, tx, ActorNameSystem, now)
+		return err
+	})
+	return result, err
+}
+
+func actorLabel(actor Actor) string {
+	if actor.Name != "" {
+		return actor.Name
+	}
+	return ActorNameSystem
 }
 
 func roleLabel(role string) string {

@@ -94,14 +94,22 @@ func (f *tenantFixture) must(status int, raw string, want ...int) {
 // seedTenantA 在 A 里建出全部路由要用的对象，返回路径参数值。
 func (f *tenantFixture) seedTenantA() map[string]string {
 	f.t.Helper()
-	ctxA := asTenant(context.Background(), identityDefaultTenant)
-	status, raw := f.asA("PUT", "/api/webapi/assets/A-ASSET", `{"name":"甲方资产","origins":["https://alpha.example.test"]}`)
+	return f.seedAs(func(ctx context.Context) context.Context { return asTenant(ctx, identityDefaultTenant) })
+}
+
+// seedAs 以给定身份（default 租户内）建出全部路由要用的对象：根对象（资产、任务、会话、代理档、规则）经 HTTP/存储
+// 以该身份写入，子表行直接写库、随父行继承租户与所有者（P6a2 同租户两用户测试复用）。
+func (f *tenantFixture) seedAs(identity func(context.Context) context.Context) map[string]string {
+	f.t.Helper()
+	ctxA := identity(context.Background())
+	asA := func(method, path, body string) (int, string) { return f.call(identity, method, path, body) }
+	status, raw := asA("PUT", "/api/webapi/assets/A-ASSET", `{"name":"甲方资产","origins":["https://alpha.example.test"]}`)
 	f.must(status, raw, 201)
-	status, raw = f.asA("PUT", "/api/webapi/assets/A-ASSET/credentials/A-CRED", `{"label":"演示账号","username":"alpha-user","secret":"alpha-Secret-1"}`)
+	status, raw = asA("PUT", "/api/webapi/assets/A-ASSET/credentials/A-CRED", `{"label":"演示账号","username":"alpha-user","secret":"alpha-Secret-1"}`)
 	f.must(status, raw, 200)
-	status, raw = f.asA("PUT", "/api/webapi/assets/A-ASSET/schedule", `{"cron":"0 3 * * *"}`)
+	status, raw = asA("PUT", "/api/webapi/assets/A-ASSET/schedule", `{"cron":"0 3 * * *"}`)
 	f.must(status, raw, 201)
-	status, raw = f.asA("PUT", "/api/webapi/tasks/A-TASK", validBody("甲方已知信息", "甲方目标", `"https://alpha.example.test"`))
+	status, raw = asA("PUT", "/api/webapi/tasks/A-TASK", validBody("甲方已知信息", "甲方目标", `"https://alpha.example.test"`))
 	f.must(status, raw, 201)
 	var created SaveResult
 	_ = json.Unmarshal([]byte(raw), &created)
@@ -127,18 +135,18 @@ func (f *tenantFixture) seedTenantA() map[string]string {
 		VALUES ('A-APPR', 'op-a', 'A-TASK', ?, '', 't', 'c', 'bash', '甲方命令', '演示', 'pending', '', '', 'hub-x', '2026-11-20T06:00:00Z', '2099-01-01T00:00:00Z')`, session)
 	f.exec(`INSERT INTO webapi_gate_decisions (id, task_id, session_id, parent_session_id, turn_id, call_id, tool, summary, outcome, decided_by, rule_id, rule_name, would_be, reason, approval_id, model_json, created_at)
 		VALUES ('A-GATE', 'A-TASK', ?, '', 't', 'c', 'bash', '甲方命令', 'deny', 'builtin', '', '', '', '演示', '', '', '2026-11-20T06:10:00Z')`, session)
-	status, raw = f.asA("POST", "/api/webapi/proxies", `{"name":"甲方代理","type":"http","host":"proxy.alpha.example.test","port":8080}`)
+	status, raw = asA("POST", "/api/webapi/proxies", `{"name":"甲方代理","type":"http","host":"proxy.alpha.example.test","port":8080}`)
 	f.must(status, raw, 201)
 	var proxy ProxyView
 	_ = json.Unmarshal([]byte(raw), &proxy)
-	status, raw = f.asA("POST", "/api/webapi/approval-rules", `{"name":"甲方规则","scope":"global","tool":"command","action":"deny","match":{"programs":["alpha-tool"]}}`)
+	status, raw = asA("POST", "/api/webapi/approval-rules", `{"name":"甲方规则","scope":"global","tool":"command","action":"deny","match":{"programs":["alpha-tool"]}}`)
 	f.must(status, raw, 201)
 	var rule struct {
 		ID string `json:"id"`
 	}
 	_ = json.Unmarshal([]byte(raw), &rule)
 	vulnID := ""
-	status, raw = f.asA("GET", "/api/webapi/assets/A-ASSET/vulns", "")
+	status, raw = asA("GET", "/api/webapi/assets/A-ASSET/vulns", "")
 	f.must(status, raw, 200)
 	var assetVulns struct {
 		Vulns []struct {

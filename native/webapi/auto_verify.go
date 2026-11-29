@@ -70,6 +70,8 @@ type autoVerifyRunModel struct {
 	EndedAt           string `bun:"ended_at,notnull"`
 	// TenantID 只读（scanonly）：后台跨租户收尾时带出记录租户（TENANCY §5）；写入由继承触发器填。
 	TenantID string `bun:"tenant_id,scanonly"`
+	// OwnerUserID 只读（scanonly）：继承自任务＝任务所有者（TENANCY §15）。
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 // FindingAutoVerify 是候选视图里的自动验证状态（只读派生）。
@@ -207,9 +209,9 @@ const autoVerifyPendingConditions = `NOT EXISTS (
 	WHERE a.finding_id = f.id AND a.finding_revision_id = f.current_revision_id AND a.status IN ('started', 'completed', 'failed')
 )`
 
-// autoVerifyTaskRef 是一个有待验证候选的任务及其租户。
+// autoVerifyTaskRef 是一个有待验证候选的任务及其租户、所有者（候选继承任务所有者）。
 type autoVerifyTaskRef struct {
-	TaskID, TenantID string
+	TaskID, TenantID, OwnerID string
 }
 
 // autoVerifyPendingTasks 返回有待验证候选的任务（带租户，按任务 ID）。后台以 system("") 扫描，
@@ -218,12 +220,12 @@ func (s *taskStore) autoVerifyPendingTasks(ctx context.Context) ([]autoVerifyTas
 	out := []autoVerifyTaskRef{}
 	err := s.queryRows(ctx, func(rows *sql.Rows) error {
 		var ref autoVerifyTaskRef
-		if err := rows.Scan(&ref.TaskID, &ref.TenantID); err != nil {
+		if err := rows.Scan(&ref.TaskID, &ref.TenantID, &ref.OwnerID); err != nil {
 			return err
 		}
 		out = append(out, ref)
 		return nil
-	}, `SELECT DISTINCT f.task_id, f.tenant_id FROM webapi_findings f WHERE `+autoVerifyPendingConditions+
+	}, `SELECT DISTINCT f.task_id, f.tenant_id, COALESCE(f.owner_user_id, '') FROM webapi_findings f WHERE `+autoVerifyPendingConditions+
 		` AND NOT EXISTS (SELECT 1 FROM tenants t WHERE t.id = f.tenant_id AND t.archived) ORDER BY f.task_id`)
 	return out, err
 }
@@ -366,6 +368,16 @@ func (c *Capability) launchAutoVerification(ctx context.Context, task *Task, can
 		log.Printf("webapi 自动验证：登记尝试失败（任务 %s 候选 %s）：%v", task.ID, candidate.FindingID, err)
 		return
 	}
+	// 任务所有者已停用：本次记 failed(owner_unavailable)，不换用他人身份/模型（TENANCY §5、§15.6）。
+	if available, err := c.store.ownerAvailable(ctx, task.OwnerUserID); err != nil || !available {
+		if err == nil {
+			log.Printf("webapi 自动验证：任务 %s 的所有者已停用，未发起（候选 %s）", task.ID, candidate.FindingID)
+			if finishErr := c.store.finishAutoVerifyRun(ctx, run.ID, autoVerifyFailed, "owner_unavailable"); finishErr != nil {
+				log.Printf("webapi 自动验证：记录失败尝试出错（%s）：%v", run.ID, finishErr)
+			}
+		}
+		return
+	}
 	if err := c.startVerificationSession(withSystemActor(ctx, auditNameAutoVerify), task, candidate.FindingID, candidate.RevisionID, run.VerificationID); err != nil {
 		kind := "start"
 		var launchErr *AssetLaunchError
@@ -449,7 +461,7 @@ func (c *Capability) stopAutoVerify() {
 
 // processAutoVerify 处理一轮：先收尾已结束/中断的 started 尝试，再给空闲任务各发起至多一个。
 // 不同任务之间不设全局上限（模型调用排队由节点串行处理）；同一任务由 started 行保证至多一个。
-// 多租户（TENANCY §5）：以 system("") 扫描，每个尝试/任务以记录租户 system(t) 处理（P6a2 起再带任务所有者）；
+// 多租户（TENANCY §5、§15.6）：以 system("") 扫描，每个尝试/任务以记录租户 system(t) 处理，发起时带任务所有者；
 // 归档租户的任务不发起。
 func (c *Capability) processAutoVerify(ctx context.Context) {
 	if c.launcher == nil {
@@ -469,7 +481,8 @@ func (c *Capability) processAutoVerify(ctx context.Context) {
 		if ctx.Err() != nil {
 			return
 		}
-		c.processAutoVerifyTask(tenantScope(ctx, ref.TenantID), ref.TaskID)
+		// 自动验证以任务所有者运行（TENANCY §15.6）：验证会话落在所有者名下、用所有者的模型。
+		c.processAutoVerifyTask(recordScope{TenantID: ref.TenantID, OwnerID: ref.OwnerID}.bind(ctx), ref.TaskID)
 	}
 }
 

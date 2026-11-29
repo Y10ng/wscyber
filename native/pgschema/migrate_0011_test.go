@@ -28,7 +28,7 @@ func TestMigrate0011OnPreviousWithData(t *testing.T) {
 	if _, err := execAs(ctx, db, "system", "default", `INSERT INTO webapi_audit_events (id, at, actor, action, target_kind, target_id, task_id, asset_id, summary, detail_json) VALUES ('au-1', 'x', 'user', 'a', 'k', '', '', '', '', '{}')`); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := pgschema.Migrate(ctx, db); err != nil || len(result.Applied) != 1 || result.Applied[0] != "0011" {
+	if result, err := pgschema.MigrateUpTo(ctx, db, "0011"); err != nil || len(result.Applied) != 1 || result.Applied[0] != "0011" {
 		t.Fatalf("应用 0011: %v %v", result.Applied, err)
 	}
 	var must bool

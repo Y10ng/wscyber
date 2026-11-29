@@ -22,7 +22,7 @@ import (
 //   - routeStatic：静态内容，与租户无关；
 //   - routeRead（R）：只读汇总，全部租户视图下 RLS 返回全部租户；
 //   - routeTenant（T）：租户设置/新建顶层对象，必须先选租户 → 409 tenant_required；
-//   - routeRecord（A）：对既有记录操作，按路径参数找到记录租户后以该租户执行（asRecordTenant）；
+//   - routeRecord（A）：对既有记录操作，按路径参数找到记录租户（与所有者）后以之执行（asRecord）；
 //     记录不存在照常交给处理器（404）；
 //   - routeRecordOrTenant：同 routeRecord，但记录不存在时是新建（T）→ 409 tenant_required。
 type routeClass int
@@ -177,6 +177,10 @@ var routeTenancies = map[string]routeTenancy{
 }
 
 // withTenancy 按 routeTenancies 包住处理器；未登记的路由原样返回（测试会失败）。
+//
+// 未选租户的身份（admin("")、不带租户头的 system("")）：T 类 409 tenant_required；A 类按记录租户执行。
+// P6a2（TENANCY §15.5）：admin/system 的 A 类操作不论是否选了租户，都按记录所有者执行（asRecord：新建的
+// 会话/任务落在所有者名下、用所有者的模型，审计 actor 仍是本人）；普通用户只看得到自己的记录，直通。
 func (c *Capability) withTenancy(pattern string, handler http.Handler) http.Handler {
 	tenancy, ok := routeTenancies[pattern]
 	if !ok || tenancy.class == routeStatic || tenancy.class == routeRead {
@@ -184,36 +188,41 @@ func (c *Capability) withTenancy(pattern string, handler http.Handler) http.Hand
 	}
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
 		identity, ok := webservice.IdentityFrom(r.Context())
-		if !ok || identity.TenantID != "" {
+		if !ok || identity.Role == identityRoleUser {
 			handler.ServeHTTP(w, r)
 			return
 		}
 		if tenancy.class == routeTenant {
-			writeJSON(w, http.StatusConflict, map[string]string{"error": "tenant_required"})
-			return
-		}
-		tenant, err := c.store.recordTenant(r.Context(), tenancy.root, r.PathValue(tenancy.root.param))
-		if err != nil {
-			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取记录所属租户失败"})
-			return
-		}
-		if tenant == "" {
-			if tenancy.class == routeRecordOrTenant {
+			if identity.TenantID == "" {
 				writeJSON(w, http.StatusConflict, map[string]string{"error": "tenant_required"})
 				return
 			}
-			handler.ServeHTTP(w, r) // 记录不存在：交给处理器按原语义 404
+			handler.ServeHTTP(w, r)
 			return
 		}
-		handler.ServeHTTP(w, r.WithContext(asRecordTenant(r.Context(), tenant)))
+		record, found, err := c.store.recordScopeOf(r.Context(), tenancy.root, r.PathValue(tenancy.root.param))
+		if err != nil {
+			writeJSON(w, http.StatusInternalServerError, map[string]string{"error": "读取记录归属失败"})
+			return
+		}
+		if !found {
+			if tenancy.class == routeRecordOrTenant && identity.TenantID == "" {
+				writeJSON(w, http.StatusConflict, map[string]string{"error": "tenant_required"})
+				return
+			}
+			handler.ServeHTTP(w, r) // 记录不存在：交给处理器按原语义 404（或在所选租户下新建，所有者＝本人）
+			return
+		}
+		handler.ServeHTTP(w, r.WithContext(asRecord(r.Context(), record)))
 	})
 }
 
-// recordTenant 在当前（未选租户）身份下找记录所属租户；不存在或不可见返回 ""。
-func (s *taskStore) recordTenant(ctx context.Context, root recordRoot, value string) (string, error) {
+// recordScopeOf 在当前身份下找记录所属租户与所有者；不存在或不可见 found=false。租户共享对象（代理档）
+// 没有所有者列，所有者为空；无所有者（NULL）读成 ""。
+func (s *taskStore) recordScopeOf(ctx context.Context, root recordRoot, value string) (recordScope, bool, error) {
 	value = strings.TrimSpace(value)
 	if value == "" {
-		return "", nil
+		return recordScope{}, false, nil
 	}
 	table, column := root.table, root.column
 	if root == rootVulnKey {
@@ -224,14 +233,24 @@ func (s *taskStore) recordTenant(ctx context.Context, root recordRoot, value str
 		}
 	}
 	if table == "" {
-		return "", fmt.Errorf("路由记录根未配置")
+		return recordScope{}, false, fmt.Errorf("路由记录根未配置")
 	}
-	var tenant string
+	owner := "owner_user_id"
+	if table == rootProxy.table {
+		owner = "''" // 租户共享（无所有者列）
+	}
+	var row struct {
+		TenantID string         `bun:"tenant_id"`
+		OwnerID  sql.NullString `bun:"owner_user_id"`
+	}
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Table(table).Column("tenant_id").Where("? = ?", bun.Ident(column), value).Limit(1).Scan(ctx, &tenant)
+		return db.NewSelect().Table(table).Column("tenant_id").ColumnExpr(owner+" AS owner_user_id").Where("? = ?", bun.Ident(column), value).Limit(1).Scan(ctx, &row)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
-		return "", nil
+		return recordScope{}, false, nil
 	}
-	return tenant, err
+	if err != nil {
+		return recordScope{}, false, err
+	}
+	return recordScope{TenantID: row.TenantID, OwnerID: row.OwnerID.String}, true, nil
 }

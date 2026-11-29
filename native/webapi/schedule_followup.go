@@ -99,7 +99,7 @@ func (c *Capability) loadFollowupStates(ctx context.Context) ([]*followupState, 
 	states := make([]*followupState, 0, len(rows))
 	for _, row := range rows {
 		state := &followupState{row: row}
-		ctx := tenantScope(ctx, row.Run.TenantID) // 扫描结果逐条以记录租户核对（TENANCY §5）
+		ctx := recordScope{TenantID: row.Run.TenantID, OwnerID: row.Run.OwnerUserID}.bind(ctx) // 扫描结果逐条以记录租户与资产所有者核对（TENANCY §5、§15.6）
 		if row.Marker != nil {
 			if state.items, err = c.store.runFollowups(ctx, row.Run.ID); err != nil {
 				return nil, 0, err
@@ -126,14 +126,14 @@ func (c *Capability) loadFollowupStates(ctx context.Context) ([]*followupState, 
 }
 
 // processFollowups 在计划研究之后处理后续（研究优先）；running 为当前已占用的全局并发名额。
-// 每个计划运行以其记录租户 system(t) 处理（P6a2 起再带资产所有者）。
+// 每个计划运行以其记录租户 system(t) + 资产所有者处理（TENANCY §15.6）。
 func (c *Capability) processFollowups(ctx context.Context, states []*followupState, running int) error {
 	var firstErr error
 	for _, state := range states {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		if err := c.processFollowupRun(tenantScope(ctx, state.row.Run.TenantID), state, &running); err != nil && firstErr == nil {
+		if err := c.processFollowupRun(recordScope{TenantID: state.row.Run.TenantID, OwnerID: state.row.Run.OwnerUserID}.bind(ctx), state, &running); err != nil && firstErr == nil {
 			firstErr = err
 		}
 	}

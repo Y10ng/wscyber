@@ -466,30 +466,29 @@ func proxyView(model *proxyModel, defaultID string, refs ProxyReferences) ProxyV
 		CreatedAt: model.CreatedAt, UpdatedAt: model.UpdatedAt}
 }
 
-// proxyReferencesTx 统计引用（资产/任务设置）；返回全部代理的计数。
+// proxyReferencesTx 统计引用（资产/任务设置）；返回全部代理的计数。代理档是租户共享对象（TENANCY §15.4）：
+// 以 system(当前租户) 统计全租户的引用（含同事的资产/任务），只回计数不回明细——否则普通用户删得掉被同事引用的代理档。
 func proxyReferencesTx(ctx context.Context, db bun.IDB) (map[string]ProxyReferences, error) {
 	out := map[string]ProxyReferences{}
-	rows, err := db.QueryContext(ctx, `SELECT proxy_id, 'asset', count(*) FROM webapi_asset_egress WHERE proxy_id <> '' GROUP BY proxy_id
-UNION ALL SELECT proxy_id, 'task', count(*) FROM webapi_task_egress WHERE proxy_id <> '' GROUP BY proxy_id`)
-	if err != nil {
-		return nil, err
-	}
-	defer rows.Close()
-	for rows.Next() {
-		var id, kind string
-		var count int
-		if err := rows.Scan(&id, &kind, &count); err != nil {
-			return nil, err
-		}
-		refs := out[id]
-		if kind == "asset" {
-			refs.Assets = count
-		} else {
-			refs.Tasks = count
-		}
-		out[id] = refs
-	}
-	return out, rows.Err()
+	err := tenantWideTx(ctx, db, func() error {
+		return scanRows(db.QueryContext(ctx, `SELECT proxy_id, 'asset', count(*) FROM webapi_asset_egress WHERE proxy_id <> '' GROUP BY proxy_id
+UNION ALL SELECT proxy_id, 'task', count(*) FROM webapi_task_egress WHERE proxy_id <> '' GROUP BY proxy_id`))(func(rows *sql.Rows) error {
+			var id, kind string
+			var count int
+			if err := rows.Scan(&id, &kind, &count); err != nil {
+				return err
+			}
+			refs := out[id]
+			if kind == "asset" {
+				refs.Assets = count
+			} else {
+				refs.Tasks = count
+			}
+			out[id] = refs
+			return nil
+		})
+	})
+	return out, err
 }
 
 func (s *taskStore) listProxies(ctx context.Context) ([]ProxyView, string, error) {

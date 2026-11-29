@@ -44,7 +44,7 @@ func TestMigrate0002OnBaselineWithData(t *testing.T) {
 		t.Fatalf("应用 0001: %v %v", result.Applied, err)
 	}
 	status, err := pgschema.Status(ctx, db)
-	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011"}) || status.Current() {
+	if err != nil || !slices.Equal(status.Pending, []string{"0002", "0003", "0004", "0005", "0006", "0007", "0008", "0009", "0010", "0011", "0012"}) || status.Current() {
 		t.Fatalf("停在 0001 的状态 %+v %v", status, err)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); !errors.Is(err, pgschema.ErrSchemaNotCurrent) {
@@ -165,7 +165,7 @@ VALUES ('approval:op-ap-1', 'approval_pending', 'ap-1', '{}', 0, '2026-11-23T00:
 		}
 	}
 	var migrations int
-	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 11 {
+	if err := db.NewRaw(`SELECT count(*) FROM wscyber_migrations`).Scan(ctx, &migrations); err != nil || migrations != 12 {
 		t.Fatalf("迁移表行数 %d %v", migrations, err)
 	}
 }

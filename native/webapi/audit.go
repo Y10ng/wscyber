@@ -16,6 +16,7 @@ import (
 	"github.com/uptrace/bun"
 
 	"wscyber/native/auth"
+	"wscyber/native/pgschema"
 )
 
 // 审计记录（B3）：平台自己的写操作实际生效后追加一行；只追加，无删除代码路径；唯一的更新是任务删除时置空旧行 task_id（task_delete.go）。契约见 native/AUDIT.md。
@@ -44,6 +45,8 @@ type auditEventModel struct {
 	// P6a（TENANCY §8）：操作者用户 ID 与写入时快照的展示名（“显示名（用户名）”或系统固定文案）。
 	ActorUserID string `bun:"actor_user_id,notnull"`
 	ActorName   string `bun:"actor_name,notnull"`
+	// owner 非空时显式写 owner_user_id（不是模型列：其余情况由触发器 wscyber_audit_owner 按任务→资产→当前所有者填）。
+	owner *string `bun:"-"`
 }
 
 type auditActorKey struct{}
@@ -144,9 +147,17 @@ func newAuditModel(entry auditEntry, at time.Time) (*auditEventModel, error) {
 }
 
 // insertAuditTx 在调用方的写事务里追加一条（同 id 已存在则不重复）；用于与业务状态同事务登记。
+// 所有者（TENANCY §15.2）：租户共享设置事件（代理档、企业微信/运营通知、SLA、判断模型、本租户范围审批规则与
+// 内置开关）写 ”（本租户成员都可见）；其余不写，由触发器 wscyber_audit_owner 按任务→资产→当前所有者填。
 func insertAuditTx(ctx context.Context, tx bun.Tx, model *auditEventModel) error {
 	stampAuditActor(ctx, model)
-	_, err := tx.NewInsert().Model(model).On("CONFLICT (id) DO NOTHING").Exec(ctx)
+	query := tx.NewInsert().Model(model).On("CONFLICT (id) DO NOTHING")
+	if pgschema.IsSharedAuditEvent(model.Action, model.TaskID, model.AssetID) {
+		query = query.Value("owner_user_id", "''")
+	} else if model.owner != nil {
+		query = query.Value("owner_user_id", "?", *model.owner)
+	}
+	_, err := query.Exec(ctx)
 	return err
 }
 

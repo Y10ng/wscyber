@@ -27,6 +27,10 @@ type taskModel struct {
 	OriginsJSON      string `bun:"origins_json,type:text,notnull"`
 	InitialSessionID string `bun:"initial_session_id,notnull"`
 	CreatedAt        string `bun:"created_at,notnull"`
+	// TenantID/OwnerUserID 只读（scanonly，TENANCY §2.2、§15）：任务租户与所有者；写入由根表默认值填。NULL 读成 ""。
+	// 读取它们须显式 ColumnExpr("?TableAlias.*")（scanonly 列默认不在 SELECT 里）。
+	TenantID    string `bun:"tenant_id,scanonly"`
+	OwnerUserID string `bun:"owner_user_id,scanonly"`
 }
 
 // requestModel 的 Flow 只进本库受保护业务行，不进入全局 Artifact archive。
@@ -273,6 +277,7 @@ func (m *taskModel) toTask() (*Task, error) {
 		Origins:          origins,
 		InitialSessionID: m.InitialSessionID,
 		CreatedAt:        m.CreatedAt,
+		OwnerUserID:      m.OwnerUserID,
 	}, nil
 }
 
@@ -288,7 +293,7 @@ func marshalOrigins(origins []string) (string, error) {
 func (s *taskStore) Get(ctx context.Context, id string) (*Task, error) {
 	var model taskModel
 	err := s.read(ctx, func(ctx context.Context, db bun.IDB) error {
-		return db.NewSelect().Model(&model).Where("id = ?", id).Limit(1).Scan(ctx)
+		return db.NewSelect().Model(&model).ColumnExpr("?TableAlias.*").Where("id = ?", id).Limit(1).Scan(ctx)
 	})
 	if errors.Is(err, sql.ErrNoRows) {
 		return nil, nil
@@ -333,7 +338,7 @@ func (s *taskStore) SaveWithScenario(ctx context.Context, id, knownInfo, objecti
 			return err
 		}
 		var existing taskModel
-		if err := tx.NewSelect().Model(&existing).Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
+		if err := tx.NewSelect().Model(&existing).ColumnExpr("?TableAlias.*").Where("id = ?", id).Limit(1).Scan(ctx); err != nil {
 			if errors.Is(err, sql.ErrNoRows) {
 				return errIDTaken // 插不进又读不到：ID 被他租户占用（TENANCY §2.4）
 			}

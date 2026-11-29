@@ -16,7 +16,7 @@ import (
 // webapi 存储的事务助手（native/POSTGRES.md §4.4、§5.3）。
 //
 // 每次访问都在自己的事务里执行，事务首句按身份（identity.go identityFor）
-// set_config('app.role'/'app.tenant_id'/'app.user_id', …, true)：is_local=true 只在本
+// set_config('app.role'/'app.tenant_id'/'app.user_id'/'app.owner_user_id', …, true)：is_local=true 只在本
 // 事务有效，连接归还池后不残留。
 //
 // 并发语义：业务代码（claim 的同指纹未决检查等；漏洞编号 P5a 起改用 webapi_counters 行锁）
@@ -44,8 +44,8 @@ func (s *taskStore) inTx(ctx context.Context, opts *sql.TxOptions, locks []strin
 	}
 	return s.orm.RunInTx(ctx, opts, func(ctx context.Context, tx bun.Tx) error {
 		if _, err := tx.ExecContext(ctx,
-			`SELECT set_config('app.role', ?, true), set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true)`,
-			identity.Role, identity.TenantID, identity.UserID); err != nil {
+			`SELECT set_config('app.role', ?, true), set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true), set_config('app.owner_user_id', ?, true)`,
+			identity.Role, identity.TenantID, identity.UserID, identity.OwnerID); err != nil {
 			return fmt.Errorf("设置 webapi 存储身份: %w", err)
 		}
 		for _, key := range locks {

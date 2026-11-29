@@ -15,6 +15,7 @@ type Actor struct {
 const (
 	ActorNameAccessKey = "访问密钥"
 	ActorNameCLI       = "命令行"
+	ActorNameSystem    = "系统"
 	ActorKindUser      = "user"
 	ActorKindSystem    = "system"
 )

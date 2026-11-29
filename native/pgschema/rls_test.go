@@ -11,6 +11,7 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"wscyber/native/internal/testdb"
+	"wscyber/native/pgschema"
 )
 
 // 两租户合成数据（TENANCY §10 P5a 验证）：t-alpha / t-beta，目标域名 example.test。
@@ -224,10 +225,16 @@ func TestRLSTenantIsolationEveryTable(t *testing.T) {
 				t.Errorf("admin(\"\") 应全见: %+v", got)
 			}
 			for _, role := range []string{"system", "admin", "user"} {
-				if got := countAs(t, db, role, "t-alpha", "", table); got != (rlsCounts{1, 1, 0}) {
+				wantAlpha, wantBeta := rlsCounts{1, 1, 0}, rlsCounts{1, 0, 1}
+				// 种子审批规则是本租户范围（scope=global → owner ''），对普通用户同样可见。
+				if role == "user" && !slices.Contains(pgschema.SharedTables, table) && table != "webapi_approval_rules" {
+					// 0012 起归属用户的表：种子行由 system(t) 写、无所有者（NULL），普通用户不可见（§15.2；所有者隔离见 owner_test.go）。
+					wantAlpha, wantBeta = rlsCounts{}, rlsCounts{}
+				}
+				if got := countAs(t, db, role, "t-alpha", "", table); got != wantAlpha {
 					t.Errorf("%s(t-alpha) 应只见 t-alpha: %+v", role, got)
 				}
-				if got := countAs(t, db, role, "t-beta", "", table); got != (rlsCounts{1, 0, 1}) {
+				if got := countAs(t, db, role, "t-beta", "", table); got != wantBeta {
 					t.Errorf("%s(t-beta) 应只见 t-beta: %+v", role, got)
 				}
 			}

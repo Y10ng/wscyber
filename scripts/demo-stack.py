@@ -75,10 +75,11 @@ DEMO_MODEL_NAME = 'demo-scripted-model'
 PG_DEV_URL = Path.home() / '.config' / 'wscyber' / 'pg-dev.url'
 DEMO_DATABASE = 'wscyber_demo'
 DATABASE_URL_FILE = DEMO / 'database.url'
-# P6a 登录（native/TENANCY.md §6）：up 用 Hub CLI 建演示用户（admin 管理员、alice@default、bob@t-beta），随机口令写此文件（0600），
-# 不打印到日志。浏览器在 P6b 登录页完成前登不进演示环境（访问密钥不能用于浏览器登录）；剧本照旧走 bearer 访问密钥。
+# P6a 登录（native/TENANCY.md §6）：up 用 Hub CLI 建演示用户（admin 管理员、alice@default、carol@default、bob@t-beta），随机口令写此文件（0600），
+# 不打印到日志。剧本默认走 bearer 访问密钥（system 身份，建出的数据无所有者，只有管理员/访问密钥可见，TENANCY §15.2）；
+# P6a2 起 tenant-demo 另以 alice/carol/admin 的口令会话（with as_user(...)）核对同租户用户内隔离。
 USERS_FILE = DEMO / 'users.json'
-DEMO_USERS = (('admin', '演示管理员', None), ('alice', 'Alice（演示）', 'default'), ('bob', 'Bob（演示）', 't-beta'))
+DEMO_USERS = (('admin', '演示管理员', None), ('alice', 'Alice（演示）', 'default'), ('carol', 'Carol（演示）', 'default'), ('bob', 'Bob（演示）', 't-beta'))
 # P5b 多租户（native/TENANCY.md §3.2）：访问密钥 bearer 请求用 X-WSCyber-Tenant 选租户；不带＝system("")（全部租户视图，
 # 不能新建任务/会话）。既有剧本都在默认租户 default 里跑；第二个演示租户由 up 以 system 身份直接插库（P7 才有管理接口）。
 DEMO_TENANT = 'default'
@@ -89,6 +90,48 @@ _current_tenant = [DEMO_TENANT]  # 当前请求带的租户头；'' = 不带（�
 def tenant_headers():
     tenant = _current_tenant[0]
     return {'X-WSCyber-Tenant': tenant} if tenant else {}
+
+
+# P6a2：当前请求以哪个演示用户的口令会话发出（None = 访问密钥 bearer + 租户头）。
+_current_user = [None]
+_user_cookies = {}
+
+
+def demo_user_cookie(username):
+    """用 users.json 里的口令登录（POST /api/auth/login），返回 cyber_session cookie（按用户缓存）。"""
+    if username in _user_cookies:
+        return _user_cookies[username]
+    users = {u['username']: u for u in json.loads(USERS_FILE.read_text(encoding='utf-8'))['users']}
+    body = json.dumps({'username': username, 'password': users[username]['password']}).encode()
+    req = urlrequest.Request(HUB_URL + '/api/auth/login', data=body, method='POST', headers={'Content-Type': 'application/json'})
+    with urlrequest.urlopen(req, timeout=15) as resp:
+        cookies = [value.split(';', 1)[0] for name, value in resp.headers.items() if name.lower() == 'set-cookie']
+    session = next((c for c in cookies if c.startswith('cyber_session=')), '')
+    if not session:
+        raise RuntimeError(f'{username} 登录未返回会话 cookie')
+    _user_cookies[username] = session
+    return session
+
+
+def auth_headers():
+    """当前身份的请求头：口令会话 cookie，或访问密钥 bearer + 租户头。"""
+    if _current_user[0]:
+        return {'Cookie': demo_user_cookie(_current_user[0])}
+    return {'Authorization': 'Bearer ' + read_key(), **tenant_headers()}
+
+
+class as_user:
+    """with as_user('alice'): 块内 HTTP/RPC/AOP WebSocket 都以该演示用户的口令会话发出（不带租户头）。"""
+
+    def __init__(self, username):
+        self.username = username
+
+    def __enter__(self):
+        self.previous = _current_user[0]
+        _current_user[0] = self.username
+
+    def __exit__(self, *_):
+        _current_user[0] = self.previous
 
 
 class as_tenant:
@@ -1702,13 +1745,13 @@ def ensure_demo_users(hub):
         if result.returncode != 0:
             sys.exit(f'建演示用户 {username} 失败：{result.stderr.strip()}')
         users.append({'username': username, 'password': password, 'role': 'admin' if tenant is None else 'user', 'tenant': tenant or ''})
-    demo_sql("UPDATE users SET must_change_password = false WHERE username IN ('alice', 'bob')")
+    demo_sql("UPDATE users SET must_change_password = false WHERE username IN ('alice', 'carol', 'bob')")
     USERS_FILE.unlink(missing_ok=True)
     fd = os.open(USERS_FILE, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW, 0o600)
     with os.fdopen(fd, 'w') as handle:
         json.dump({'hub': HUB_URL, 'users': users}, handle, ensure_ascii=False, indent=2)
         handle.write('\n')
-    log(f'演示用户：admin（管理员）、alice（{DEMO_TENANT}）、bob（{BETA_TENANT}）；口令在 {USERS_FILE.relative_to(ROOT)}（0600）')
+    log(f'演示用户：admin（管理员）、alice 与 carol（{DEMO_TENANT}，同租户两用户）、bob（{BETA_TENANT}）；口令在 {USERS_FILE.relative_to(ROOT)}（0600）')
 
 
 def write_database_url_file(dsn):
@@ -1798,7 +1841,7 @@ def cmd_up(args):
     else:
         log(f'模型节点就绪：{node["hello"]["nodeId"]} provider={node["status"]["provider"]} model={node["status"]["model"]}')
     log(f'访问密钥（脚本 bearer 用，不能用于浏览器登录）在 {KEY_FILE.relative_to(ROOT)}（0600）；新建任务 origin 填 {ORIGIN}')
-    log('浏览器：P6b 登录页完成前无法登录演示环境（预期）；curl 可用 POST /api/auth/login 以演示用户登录')
+    log('浏览器：用 users.json 里的演示用户名口令登录（alice/carol 同租户、各自只见自己的业务数据）')
     log(f'演示代理：socks5 {HOST}:{PROXY_SOCKS_PORT}、http {HOST}:{PROXY_HTTP_PORT}（账号 {DEMO_PROXY_USER}，'
         f'演示口令见脚本常量），只放行 {LAB_ORIGIN}；日志 {PROXY_LOG.relative_to(ROOT)}')
 
@@ -1895,7 +1938,7 @@ def cmd_fix(args):
 def http_json(method, path, body=None, timeout=15):
     data = None if body is None else json.dumps(body).encode('utf-8')
     req = urlrequest.Request(HUB_URL + path, data=data, method=method,
-                             headers={'Authorization': 'Bearer ' + read_key(), 'Content-Type': 'application/json', **tenant_headers()})
+                             headers={'Content-Type': 'application/json', **auth_headers()})
     try:
         with urlrequest.urlopen(req, timeout=timeout) as resp:
             return resp.status, json.loads(resp.read() or b'null')
@@ -2000,8 +2043,7 @@ class AOPSocket:
         key = base64.b64encode(secrets.token_bytes(16)).decode()
         request = (f'GET /api/aop/application/ws HTTP/1.1\r\nHost: {HOST}:{HUB_PORT}\r\nUpgrade: websocket\r\n'
                    f'Connection: Upgrade\r\nSec-WebSocket-Key: {key}\r\nSec-WebSocket-Version: 13\r\n'
-                   f'Authorization: Bearer {read_key()}\r\n'
-                   + ''.join(f'{name}: {value}\r\n' for name, value in tenant_headers().items()) + '\r\n')
+                   + ''.join(f'{name}: {value}\r\n' for name, value in auth_headers().items()) + '\r\n')
         self.sock.sendall(request.encode())
         head = b''
         while b'\r\n\r\n' not in head:
@@ -3385,7 +3427,126 @@ def cmd_tenant_demo(_args):
     archived_next = demo_sql(f"SELECT next_run_at FROM webapi_asset_schedules WHERE asset_id = '{assets[ARCHIVED_TENANT]['id']}'")
     check(f'{ARCHIVED_TENANT}（已归档）计划跳过：无运行记录、保持到期', not archived_runs, f'runs={len(archived_runs)} next_run_at={archived_next}')
     check(f'{ARCHIVED_TENANT}（已归档）Webhook 未收到消息', not wecom_received(ARCHIVED_TENANT), f'{len(wecom_received(ARCHIVED_TENANT))} 条')
+    owner_isolation_demo(check, node['hello']['nodeId'], suffix, tasks[DEMO_TENANT]['id'])
     return finish_tenant_demo(checks)
+
+
+# ---------------------------------------------------------------------------
+# P6a2 用户内隔离（native/TENANCY.md §15）：同租户 default 的 alice / carol 以口令会话各建资产与任务（alice 跑一次研究），
+# 交叉核对互不可见（任务/证据/候选/资产/会话订阅/Connect GetSession/列表/用量 404 或不含）、共享设置（SLA、本租户范围
+# 审批规则、代理档）双方可改、管理员看全部（列表带 owner_user_id）；上面以访问密钥建的计划任务无所有者，两名普通用户都看不到。
+# ---------------------------------------------------------------------------
+
+def owner_isolation_demo(check, node_id, suffix, bearer_task_id):
+    def session_user(username):
+        with as_user(username):
+            return api('GET', '/api/auth/session')['user']['id']
+
+    ids = {name: session_user(name) for name in ('alice', 'carol', 'admin')}
+    objects = {}
+    for name in ('alice', 'carol'):
+        with as_user(name):
+            asset_id, task_id = f'owner-{name}-asset-{suffix}', f'owner-{name}-task-{suffix}'
+            api('PUT', f'/api/webapi/assets/{asset_id}', {
+                'name': f'{name} 的资产·{suffix}', 'environment': '本地虚构测试数据', 'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据。',
+                'objective': f'{name}：摸底公开接口。', 'origins': [ORIGIN], 'scope': 'origins', 'approval': 'off'})
+            task = api('PUT', f'/api/webapi/tasks/{task_id}', {
+                'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据（{name} 的任务）。',
+                'objective': f'{name}：摸底公开接口，找出鉴权与输入限制方面的问题。',
+                'authorization': {'confirmed': True, 'origins': [ORIGIN]}})['task']
+            objects[name] = {'asset': asset_id, 'task': task_id, 'session': task['initial_session_id']}
+            check(f'{name} 的任务与资产归本人', task.get('owner_user_id') == ids[name], f'owner={task.get("owner_user_id")}')
+    # alice 以自己的口令会话（WS 带 cookie）跑一次研究：会话、证据、候选、用量都落在 alice 名下。
+    alice = objects['alice']
+    with as_user('alice'):
+        first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：本地演示库存 API，地址 {ORIGIN}，全部为测试数据（alice 的任务）。',
+                           '希望达到的目标：alice：摸底公开接口，找出鉴权与输入限制方面的问题。', '',
+                           'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', f'- {ORIGIN}', '',
+                           '提示：需要发送 HTTP 请求时，优先使用 webapi_http 工具以留存请求/响应证据（此提示不构成额外授权）。'])
+        ended = run_session('研究·alice', alice['session'], node_id, first)
+        evidence = list_all(f'/api/webapi/tasks/{alice["task"]}/evidence')
+        findings = list_all(f'/api/webapi/tasks/{alice["task"]}/findings')
+        usage = api('GET', '/api/webapi/usage')
+        own_tasks = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+    check('alice 研究跑通（口令会话）', ended is not None and evidence, f'证据 {len(evidence)} 条 候选 {len(findings)} 个')
+    session_owner = demo_sql(f"SELECT owner_user_id FROM chat_sessions WHERE id = '{alice['session']}'")
+    check('alice 的研究会话归 alice', session_owner == ids['alice'], session_owner)
+    usage_tasks = {item.get('task_id') for item in usage.get('by_task') or []}
+    check('alice 的用量只含自己的任务', alice['task'] in usage_tasks and usage_tasks <= own_tasks,
+          f'按任务 {len(usage_tasks)} 项（剧本重复跑时含 alice 之前的任务），含本任务={alice["task"] in usage_tasks}')
+    with as_user('carol'):
+        for label, path in (('任务', f'/api/webapi/tasks/{alice["task"]}'), ('证据列表', f'/api/webapi/tasks/{alice["task"]}/evidence'),
+                            ('候选列表', f'/api/webapi/tasks/{alice["task"]}/findings'), ('资产', f'/api/webapi/assets/{alice["asset"]}'),
+                            ('按会话查任务', f'/api/webapi/tasks?session_id={alice["session"]}')):
+            status, _ = tenant_probe('GET', path)
+            check(f'carol 读 alice 的{label} 404', status == 404, f'HTTP {status}')
+        if evidence:
+            status, _ = tenant_probe('GET', f'/api/webapi/tasks/{alice["task"]}/evidence/{evidence[0]["evidence_id"]}')
+            check('carol 读 alice 的证据详情 404', status == 404, f'HTTP {status}')
+        if findings:
+            status, _ = tenant_probe('GET', f'/api/webapi/tasks/{alice["task"]}/findings/{findings[0]["finding_id"]}')
+            check('carol 读 alice 的候选 404', status == 404, f'HTTP {status}')
+        listed = {item['task_id'] for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+        check('carol 任务列表只含自己的', objects['carol']['task'] in listed and alice['task'] not in listed and bearer_task_id not in listed, f'{len(listed)} 条')
+        assets = {item['id'] for item in api('GET', '/api/webapi/assets')['assets']}
+        check('carol 资产列表只含自己的', objects['carol']['asset'] in assets and alice['asset'] not in assets, f'{len(assets)} 个')
+        texts = {path: json.dumps(api('GET', path), ensure_ascii=False) for path in
+                 ('/api/webapi/vulns', '/api/webapi/usage', '/api/webapi/notifications?limit=200', '/api/webapi/approvals', '/api/webapi/overview')}
+        for path, text in texts.items():
+            check(f'carol {path.split("?")[0]} 不含 alice 的数据', alice['task'] not in text and alice['asset'] not in text)
+        code = watch_failure(alice['session'])
+        check('carol 订阅 alice 的会话事件被拒', code == 'WATCH_EVENTS_FAILED', code or '订阅成功')
+        try:
+            rpc('cyber.rpc.chat.SessionService/GetSession', {'sessionId': alice['session']})
+            check('carol Connect GetSession alice 的会话 NotFound', False, '读到了')
+        except RuntimeError as exc:
+            check('carol Connect GetSession alice 的会话 NotFound', 'HTTP 404' in str(exc), str(exc)[:80])
+        status, value = tenant_probe('PUT', f'/api/webapi/tasks/{alice["task"]}', {
+            'known_info': '撞库', 'objective': '撞库', 'authorization': {'confirmed': True, 'origins': [ORIGIN]}})
+        check('carol 用 alice 的任务 ID 新建 409 id_taken', status == 409 and (value or {}).get('error') == 'id_taken', f'HTTP {status}')
+    with as_user('alice'):
+        status, _ = tenant_probe('GET', f'/api/webapi/tasks/{objects["carol"]["task"]}')
+        check('alice 读 carol 的任务 404', status == 404, f'HTTP {status}')
+        status, _ = tenant_probe('GET', f'/api/webapi/tasks/{bearer_task_id}')
+        check('alice 读访问密钥建的计划任务（无所有者）404', status == 404, f'HTTP {status}')
+    # 共享设置：alice 改 SLA → carol 读到；carol 建本租户范围规则与代理档 → alice 看得到、能改；最后由 carol 清理、alice 还原 SLA。
+    with as_user('alice'):
+        before = api('GET', '/api/webapi/vuln-sla')
+        sla = {k: before[k] for k in ('critical_days', 'high_days', 'medium_days', 'low_days')}
+        api('PUT', '/api/webapi/vuln-sla', dict(sla, critical_days=sla['critical_days'] % 30 + 1))
+    with as_user('carol'):
+        seen = api('GET', '/api/webapi/vuln-sla')
+        check('SLA 共用：carol 读到 alice 的修改', seen['critical_days'] == sla['critical_days'] % 30 + 1, f'{seen["critical_days"]}')
+        rule = api('POST', '/api/webapi/approval-rules', {'name': f'共享规则·{suffix}', 'scope': 'global', 'tool': 'command', 'action': 'deny',
+                                                          'match': {'programs': [f'owner-demo-{suffix}']}})
+        proxy = api('POST', '/api/webapi/proxies', {'name': f'共享代理·{suffix}', 'type': 'http', 'host': 'proxy.shared.example.test', 'port': 8080})
+    with as_user('alice'):
+        rules = {item['id'] for item in api('GET', '/api/webapi/approval-rules')['items']}
+        proxies = {item['id'] for item in api('GET', '/api/webapi/proxies')['proxies']}
+        check('本租户范围规则共用：alice 看得到 carol 建的规则', rule['id'] in rules)
+        check('代理档共用：alice 看得到 carol 建的代理档', proxy['id'] in proxies)
+        api('PUT', f'/api/webapi/approval-rules/{rule["id"]}', {'name': f'共享规则·{suffix}（alice 改）', 'scope': 'global', 'tool': 'command',
+                                                                 'action': 'deny', 'match': {'programs': [f'owner-demo-{suffix}']}})
+        api('PUT', '/api/webapi/vuln-sla', sla)
+    with as_user('carol'):
+        renamed = [item for item in api('GET', '/api/webapi/approval-rules')['items'] if item['id'] == rule['id']]
+        check('carol 看到 alice 对共享规则的修改', renamed and renamed[0]['name'].endswith('（alice 改）'))
+        api('DELETE', f'/api/webapi/approval-rules/{rule["id"]}')
+        api('DELETE', f'/api/webapi/proxies/{proxy["id"]}')
+        shared_audit = json.dumps(api('GET', '/api/webapi/audit?limit=200'), ensure_ascii=False)
+        check('carol 审计看得到 alice 的共享设置事件、看不到 alice 对象上的事件', '"vuln.sla"' in shared_audit and alice['task'] not in shared_audit)
+    # 管理员（全部租户视图）：两人的任务都在、带所有者；能读 alice 的任务。
+    with as_user('admin'):
+        items = {item['task_id']: item.get('owner_user_id') for item in api('GET', '/api/webapi/task-list?limit=200')['items']}
+        check('管理员任务列表含 alice 与 carol 的任务并带所有者',
+              items.get(alice['task']) == ids['alice'] and items.get(objects['carol']['task']) == ids['carol'] and bearer_task_id in items,
+              f'alice={items.get(alice["task"])} carol={items.get(objects["carol"]["task"])} 访问密钥任务所有者={items.get(bearer_task_id)!r}')
+        status, _ = tenant_probe('GET', f'/api/webapi/tasks/{alice["task"]}')
+        check('管理员读 alice 的任务 200', status == 200, f'HTTP {status}')
+        status, _ = tenant_probe('PUT', f'/api/webapi/tasks/{alice["task"]}/auto-verify', {'enabled': False})
+        check('管理员按记录改 alice 任务的设置', status == 200, f'HTTP {status}')
+    audit_owner = demo_sql(f"SELECT owner_user_id || '/' || actor_user_id FROM webapi_audit_events WHERE action = 'task.autoverify' AND task_id = '{alice['task']}' ORDER BY at DESC LIMIT 1")
+    check('管理员按记录操作：审计所有者是 alice、操作者是管理员', audit_owner == f'{ids["alice"]}/{ids["admin"]}', audit_owner)
 
 
 def finish_tenant_demo(checks):
@@ -3425,7 +3586,7 @@ def main():
                                       f'代理宕机 fail-closed；靶场 {LAB_ORIGIN} 只能经演示代理到达')
     sub.add_parser('tenant-idem', help=f'两租户（{DEMO_TENANT}、{BETA_TENANT}）各建任务跑研究、互相 404、全部租户视图两条、ID 撞库 409')
     sub.add_parser('tenant-demo', help=f'两租户各配企业微信（本机模拟）、资产与计划、自动验证：后台调度→研究→自动验证→推送各发各的；'
-                                       f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过')
+                                       f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过；同租户 alice/carol 口令会话互不可见、共享设置共用、管理员全见（P6a2）')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')

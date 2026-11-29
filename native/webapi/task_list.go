@@ -59,6 +59,8 @@ type TaskListItem struct {
 	Policy            TaskListPolicy `json:"policy"`
 	Scenario          TaskScenario   `json:"scenario"`
 	Archived          bool           `json:"archived"`
+	// OwnerUserID 是任务所有者（P6a2；无所有者为空）。普通用户的列表只含自己的任务。
+	OwnerUserID string `json:"owner_user_id"`
 }
 
 // taskListRow 是全部任务的轻量行（过滤、状态与计数用），不含逐任务聚合。
@@ -78,7 +80,8 @@ func (s *taskStore) taskListRows(ctx context.Context, assetID string) ([]*taskLi
 		COALESCE(a.id, ''), COALESCE(a.name, ''), COALESCE(p.scope, ''), COALESCE(p.approval, ''),
 		COALESCE(sc.scenario, ''), COALESCE(sc.done_criteria, ''), COALESCE(ex.max_rounds, 0),
 		EXISTS (SELECT 1 FROM chat_aop_events e WHERE e.session_id = t.initial_session_id AND e.turn_id != ''),
-		COALESCE((SELECT cs.archived FROM chat_sessions cs WHERE cs.id = t.initial_session_id), false)
+		COALESCE((SELECT cs.archived FROM chat_sessions cs WHERE cs.id = t.initial_session_id), false),
+		COALESCE(t.owner_user_id, '')
 		FROM webapi_tasks t
 		LEFT JOIN webapi_asset_tasks l ON l.task_id = t.id
 		LEFT JOIN webapi_assets a ON a.id = l.asset_id
@@ -98,7 +101,7 @@ func (s *taskStore) taskListRows(ctx context.Context, assetID string) ([]*taskLi
 			var originsJSON, assetRefID, assetName, scope, approval, scenarioKey, doneCriteria string
 			var maxRounds int
 			if err := rows.Scan(&row.item.TaskID, &row.objective, &row.knownInfo, &originsJSON, &row.item.InitialSessionID, &row.item.CreatedAt,
-				&assetRefID, &assetName, &scope, &approval, &scenarioKey, &doneCriteria, &maxRounds, &row.hasTurn, &row.item.Archived); err != nil {
+				&assetRefID, &assetName, &scope, &approval, &scenarioKey, &doneCriteria, &maxRounds, &row.hasTurn, &row.item.Archived, &row.item.OwnerUserID); err != nil {
 				return err
 			}
 			out = append(out, taskListRowFrom(row, originsJSON, assetRefID, assetName, scope, approval, scenarioKey, doneCriteria, maxRounds))

@@ -3,7 +3,7 @@
 //
 // 存储身份（native/POSTGRES.md §4.4、native/TENANCY.md §3.5）：身份随 ctx 传递，
 // SQLiteStore 的每个读写方法在自己的事务开头执行 set_config('app.role'/'app.tenant_id'/
-// 'app.user_id', …, true)。is_local=true 使设置只在本事务内有效，连接归还连接池后不残留。
+// 'app.user_id'/'app.owner_user_id', …, true)。is_local=true 使设置只在本事务内有效，连接归还连接池后不残留。
 //
 // ctx 没有身份时视为 system("")（不设租户，跨租户可见，P5b 起）：上游后台路径
 // （事件持久化、制品归档、recap、会话查找）一律用 context.Background()，且需要跨租户。
@@ -23,8 +23,9 @@ import (
 
 // Identity 是一次存储访问的身份。Role 取 "admin"、"user" 或 "system"；
 // TenantID 为空表示不限定租户（admin/system 的跨租户视图，此时不能新建根表行）。
-// UserID/OwnerID 为后续片预留（P6a 登录填 UserID；P6a2 用户内隔离用 OwnerID＝“代表谁
-// 落库”），P5 恒为空，存储层暂不据此设置 GUC 之外的任何东西。
+// UserID 是登录用户（P6a）；OwnerID 是“代表谁落库”（P6a2，TENANCY §15.2）：新根表行的
+// owner_user_id 默认取 OwnerID，为空时取 UserID。role=user 时 OwnerID 只能等于 UserID
+// （为空即按 UserID）；admin 按记录操作＝记录所有者；后台＝对象所有者。
 type Identity struct {
 	TenantID string
 	UserID   string
@@ -83,10 +84,21 @@ func storeIdentity(ctx context.Context) (Identity, error) {
 		if identity.TenantID == "" {
 			return Identity{}, fmt.Errorf("store identity: role %q requires a tenant", identity.Role)
 		}
+		if identity.OwnerID != "" && identity.OwnerID != identity.UserID {
+			return Identity{}, fmt.Errorf("store identity: role %q cannot act on behalf of another owner", identity.Role)
+		}
+		identity.OwnerID = identity.UserID
 	default:
 		return Identity{}, fmt.Errorf("store identity: unknown role %q", identity.Role)
 	}
 	return identity, nil
+}
+
+// identityGUCQuery 是每个事务首句（is_local=true）：身份四项（TENANCY §3.5、§15.2）。
+const identityGUCQuery = `SELECT set_config('app.role', ?, true), set_config('app.tenant_id', ?, true), set_config('app.user_id', ?, true), set_config('app.owner_user_id', ?, true)`
+
+func identityGUCArgs(identity Identity) []any {
+	return []any{identity.Role, identity.TenantID, identity.UserID, identity.OwnerID}
 }
 
 // ArchiveArtifactEventsForTest 暴露节点制品归档路径（上游 agents_mux.go 以 Background 调用的
