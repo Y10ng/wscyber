@@ -86,12 +86,14 @@ export class APIError extends Error {
 
 export type { AuthSession, AuthTenantOption, AuthTenantRef, AuthUser } from './runtime/auth'
 export async function getAuthSession(): Promise<boolean> { return requireAuth().check() }
+/** P7b：仅刷新会话快照（用户管理后侧栏工作区列表），不切到登录状态。 */
+export async function refreshAuthSession(): Promise<void> { await requireAuth().refreshSession() }
 export async function login(username: string, password: string): Promise<void> {
   try { await requireAuth().login(username, password) }
   catch (error) { if (error instanceof AuthError) throw new APIError(error.message, error.status); throw error }
 }
 export async function logout(): Promise<void> { await requireAuth().logout() }
-/** 当前登录会话（角色/租户/可切换租户）；未登录为 null。侧栏与页面据此渲染。 */
+/** 当前登录会话（角色/工作区/可切换工作区）；未登录为 null。侧栏与页面据此渲染。 */
 export function useAuthSession(): import('./runtime/auth').AuthSession | null {
   return useObservable(requireAuth()).session
 }
@@ -560,7 +562,7 @@ async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit):
   const session = auth.getSnapshot().session
   const method = (init?.method ?? (input instanceof Request ? input.method : 'GET')).toUpperCase()
   let request = init
-  // P6b 多标签保护：写请求带上本页看到的租户（全部租户视图为 "*"），
+  // P6b 多标签保护：写请求带上本页看到的工作区（全部用户视图为 "*"），
   // 后端不符会回 409 tenant_changed（TENANCY §6.5）。
   if (session && method !== 'GET' && method !== 'HEAD') {
     const headers = new Headers(init?.headers)
@@ -577,7 +579,7 @@ async function authenticatedFetch(input: RequestInfo | URL, init?: RequestInit):
   return response
 }
 
-// tenant_changed：当前页面的租户视图已过期（其它标签页切换过租户）。
+// tenant_changed：当前页面的工作区视图已过期（其它标签页切换过工作区）。
 // 每个页面只提示一次（App 顶层的确认提示），避免多个并发写请求叠加。
 let tenantChangedHandled = false
 const tenantChangedListeners = new Set<() => void>()
@@ -594,7 +596,7 @@ function handleTenantChanged() {
 async function errorMessage(res: Response, fallback: string) {
   try {
     const body = await res.json();
-    // 全部租户视图下新建/租户设置后端只回错误码：换成可直接展示的提示。
+    // 全部用户视图下新建/工作区设置后端只回错误码：换成可直接展示的提示。
     if (body?.error === 'tenant_required') return i18n.t('app:tenantRequired')
     return body?.message || body?.error || fallback;
   } catch {
@@ -3207,6 +3209,9 @@ export interface WebApiAuditEvent {
   asset_id: string
   summary: string
   detail: Record<string, unknown>
+  /** P6a/P7b：操作者用户 ID 与展示名（系统操作为“计划任务”“访问密钥”等）。 */
+  actor_user_id?: string
+  actor_name?: string
 }
 
 export interface WebApiAuditList {
@@ -3238,6 +3243,75 @@ export async function listWebApiAudit(params: {
   if (params.cursor) query.set('cursor', params.cursor)
   const suffix = query.toString()
   return apiJSON<WebApiAuditList>(`/api/webapi/audit${suffix ? `?${suffix}` : ''}`, 'Failed to load audit log')
+}
+
+// --- 用户管理（P7b，契约 native/TENANCY.md §16.2）：仅系统管理员 ---
+export type AdminUserRole = 'admin' | 'user'
+export interface AdminUserItem {
+  id: string
+  username: string
+  display_name: string
+  role: AdminUserRole
+  workspace_id: string
+  workspace_name: string
+  own_workspace: boolean
+  disabled: boolean
+  must_change_password: boolean
+  last_login_at: string | null
+  created_at: string
+  is_self: boolean
+  task_count: number
+  month_tokens: number
+}
+export interface AdminUserList {
+  items: AdminUserItem[]
+  /** “本月”口径 YYYY-MM（Hub 本地时区）。 */
+  month: string
+  timezone: string
+}
+export interface AdminUserCreateInput {
+  username: string
+  display_name: string
+  role: AdminUserRole
+  /** 省略＝自动生成临时口令（只返回一次）。 */
+  password?: string
+}
+export interface AdminUserCreateResult {
+  user: AdminUserItem
+  temporary_password?: string
+}
+export interface AdminUserUpdateInput {
+  display_name?: string
+  role?: AdminUserRole
+  disabled?: boolean
+}
+
+export async function listAdminUsers(): Promise<AdminUserList> {
+  return apiJSON<AdminUserList>('/api/webapi/admin/users', 'Failed to load users')
+}
+
+export async function createAdminUser(input: AdminUserCreateInput): Promise<AdminUserCreateResult> {
+  return apiJSON<AdminUserCreateResult>('/api/webapi/admin/users', 'Failed to create user', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function updateAdminUser(id: string, input: AdminUserUpdateInput): Promise<AdminUserItem> {
+  return apiJSON<AdminUserItem>(`/api/webapi/admin/users/${encodeURIComponent(id)}`, 'Failed to update user', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function resetAdminUserPassword(id: string): Promise<AdminUserCreateResult> {
+  return apiJSON<AdminUserCreateResult>(`/api/webapi/admin/users/${encodeURIComponent(id)}/password`, 'Failed to reset password', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
 }
 
 // --- 审批记录（R2，只读）：GET /tasks/{id}/approvals 与 /approvals，契约 native/POLICY.md ---

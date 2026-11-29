@@ -93,6 +93,16 @@ const ACTION_LABELS: Record<string, string> = {
   'board.oracle.create': 'shell.auditActionBoardOracleCreate',
   'board.oracle.update': 'shell.auditActionBoardOracleUpdate',
   'tls.aia_fetch': 'shell.auditActionTlsAiaFetch',
+  'user.create': 'shell.auditActionUserCreate',
+  'user.update': 'shell.auditActionUserUpdate',
+  'user.disable': 'shell.auditActionUserDisable',
+  'user.enable': 'shell.auditActionUserEnable',
+  'user.reset_password': 'shell.auditActionUserResetPassword',
+  'workspace.backfill': 'shell.auditActionWorkspaceBackfill',
+  'auth.login': 'shell.auditActionAuthLogin',
+  'auth.logout': 'shell.auditActionAuthLogout',
+  'auth.password_change': 'shell.auditActionAuthPasswordChange',
+  'auth.login_locked': 'shell.auditActionAuthLoginLocked',
 }
 
 const TARGET_KIND_LABELS: Record<string, string> = {
@@ -352,10 +362,11 @@ export default function AuditPage({ webapiEnabled, onOpenTask, onOpenAsset, onOp
             <EmptyState title={invalidRange ? t('shell.auditDateInvalid') : filtered ? t('shell.auditFilterEmpty') : t('shell.auditEmpty')} />
           ) : (
             <div className="overflow-x-auto">
-              <table className="w-full min-w-[960px] table-fixed border-collapse text-[13px] min-[1440px]:min-w-0">
+              <table className="w-full min-w-[1090px] table-fixed border-collapse text-[13px] min-[1440px]:min-w-0">
                 <colgroup>
                   <col className="w-[132px]" />
                   <col className="w-[76px]" />
+                  <col className="w-[130px]" />
                   <col className="w-[170px]" />
                   <col />
                   <col className="w-[240px]" />
@@ -365,6 +376,7 @@ export default function AuditPage({ webapiEnabled, onOpenTask, onOpenAsset, onOp
                   <tr className="ws-table-head h-10 border-b border-border text-[12px] font-medium text-muted-foreground">
                     <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColTime')}</th>
                     <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColActor')}</th>
+                    <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColOperator')}</th>
                     <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColAction')}</th>
                     <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColSummary')}</th>
                     <th className="whitespace-nowrap px-3 text-left font-medium">{t('shell.auditColTarget')}</th>
@@ -384,6 +396,11 @@ export default function AuditPage({ webapiEnabled, onOpenTask, onOpenAsset, onOp
                           </td>
                           <td className="px-3 py-2.5">
                             <ActorBadge actor={item.actor} />
+                          </td>
+                          <td className="min-w-0 px-3 py-2.5">
+                            <span className="block truncate text-[12px] text-secondary-foreground" title={item.actor_name}>
+                              {item.actor_name || (item.actor === 'system' ? t('shell.auditActorSystem') : '—')}
+                            </span>
                           </td>
                           <td className="min-w-0 px-3 py-2.5">
                             {actionLabel
@@ -418,7 +435,7 @@ export default function AuditPage({ webapiEnabled, onOpenTask, onOpenAsset, onOp
                           </td>
                         </tr>
                         {expanded && (
-                          <tr key={`${item.id}-detail`} className="border-b border-border/70 bg-muted/20">                            <td colSpan={6} className="px-4 py-3">
+                          <tr key={`${item.id}-detail`} className="border-b border-border/70 bg-muted/20">                            <td colSpan={7} className="px-4 py-3">
                               <div className="space-y-2">
                                 <div className="flex flex-wrap items-center gap-2">
                                   {item.task_id && (

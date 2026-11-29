@@ -52,6 +52,8 @@ interface Props {
   onOpenTask: (sessionID: string) => void
   /** 资产漏洞库行点击打开漏洞卡（?page=vulns&vuln=）；带回资产 ID 以便后退时重新选中。 */
   onOpenAssetVulnCard?: (assetId: string, key: string) => void
+  /** 全部用户视图：新建资产禁用（P7b）。 */
+  noWorkspace?: boolean
   onOpenMenu?: () => void
 }
 
@@ -170,7 +172,7 @@ type AssetDetailTab = 'info' | 'vulns'
 
 // 资产视图：左列表（360px @≥1100px）+ 右详情。详情内为基本信息表单、测试账号、
 // 周期计划与关联任务，均为原生 /api/webapi 接口，不读其它来源。
-export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusConsumed, onFocusVulnConsumed, onOpenTask, onOpenAssetVulnCard, onOpenMenu }: Props) {
+export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusConsumed, onFocusVulnConsumed, onOpenTask, onOpenAssetVulnCard, noWorkspace = false, onOpenMenu }: Props) {
   const { t } = useTranslation('chat')
   const [assets, setAssets] = useState<WebApiAsset[]>([])
   // PX：资产表单的出口代理下拉需要代理档名称；加载失败只影响下拉，不阻塞资产。
@@ -334,10 +336,24 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
                 <RefreshCw className={cn('mr-1.5 h-3.5 w-3.5', loading && 'animate-spin')} />
                 {t('shell.refresh')}
               </Button>
-              <Button type="button" size="sm" className="h-9 gap-1.5" onClick={startCreate}>
-                <Plus className="h-4 w-4" />
-                {t('webapi.assetNew')}
-              </Button>
+              {noWorkspace ? (
+                <Tooltip>
+                  <TooltipTrigger asChild>
+                    <span className="inline-flex">
+                      <Button type="button" size="sm" className="h-9 gap-1.5" disabled>
+                        <Plus className="h-4 w-4" />
+                        {t('webapi.assetNew')}
+                      </Button>
+                    </span>
+                  </TooltipTrigger>
+                  <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+                </Tooltip>
+              ) : (
+                <Button type="button" size="sm" className="h-9 gap-1.5" onClick={startCreate}>
+                  <Plus className="h-4 w-4" />
+                  {t('webapi.assetNew')}
+                </Button>
+              )}
             </>
           )}
         >
@@ -382,7 +398,18 @@ export default function WebApiAssetsPanel({ focusAssetId, focusVulnId, onFocusCo
                   <EmptyState
                     icon={Archive}
                     title={t('webapi.assetEmptyTitle')}
-                    action={<Button type="button" size="xs" onClick={startCreate} className="gap-1"><Plus className="h-3.5 w-3.5" />{t('webapi.assetNew')}</Button>}
+                    action={noWorkspace ? (
+                      <Tooltip>
+                        <TooltipTrigger asChild>
+                          <span className="inline-flex">
+                            <Button type="button" size="xs" disabled className="gap-1"><Plus className="h-3.5 w-3.5" />{t('webapi.assetNew')}</Button>
+                          </span>
+                        </TooltipTrigger>
+                        <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+                      </Tooltip>
+                    ) : (
+                      <Button type="button" size="xs" onClick={startCreate} className="gap-1"><Plus className="h-3.5 w-3.5" />{t('webapi.assetNew')}</Button>
+                    )}
                     compact
                   />
                 ) : (

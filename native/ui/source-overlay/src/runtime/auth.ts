@@ -1,17 +1,28 @@
 import { Store } from './store'
 
 // P6b：登录改为用户名 + 口令，快照保留 /api/auth/session 的完整载荷，
-// 侧栏与页面据此判断角色、当前租户与可切换租户（native/TENANCY.md §6.6）。
+// 侧栏与页面据此判断角色、当前工作区与可切换工作区（native/TENANCY.md §6.6）。
 export type AuthRole = 'admin' | 'user'
 export interface AuthUser {
   id: string
   username: string
   display_name: string
   role: AuthRole
+  /** P7a：每次登录默认进入的工作区（管理员可能是 default）。 */
+  workspace_id?: string
+}
+export interface AuthTenantOwner {
+  id: string
+  username: string
+  display_name: string
+  disabled: boolean
 }
 export interface AuthTenantRef {
   id: string
   name: string
+  /** P7b：工作区主人（旧载荷可能没有）与“是否本人工作区”。 */
+  owner_user?: AuthTenantOwner | null
+  mine?: boolean
 }
 export interface AuthTenantOption extends AuthTenantRef {
   archived: boolean
@@ -131,7 +142,21 @@ export class AuthService extends Store<AuthSnapshot> {
     if (!response.ok) throw new AuthError(await failureMessage(response, ACTION_FAILED), response.status)
     await this.check()
   }
-  /** 管理员切换租户（""＝全部租户视图）；成功后整页重载，HTTP/Connect/WS 一起换身份。 */
+  /**
+   * 只刷新会话快照里的工作区列表（P7b 用户管理建/改用户后同步侧栏切换器），
+   * 不进入 checking 状态、不触发登录页/改口令页，也不重建运行树。
+   */
+  async refreshSession() {
+    if (this.getSnapshot().state !== 'authenticated') return
+    try {
+      const response = await fetch('/api/auth/session', { cache: 'no-store' })
+      const session = response.ok ? parseSession(await response.json()) : null
+      if (session && this.getSnapshot().state === 'authenticated') {
+        this.set({ ...this.getSnapshot(), session })
+      }
+    } catch { /* 刷新失败保留旧快照；下次页面加载再取 */ }
+  }
+  /** 管理员切换工作区（""＝全部用户视图）；成功后整页重载，HTTP/Connect/WS 一起换身份。 */
   async switchTenant(tenantId: string) {
     const response = await fetch('/api/auth/tenant', {
       method: 'POST',

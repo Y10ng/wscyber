@@ -36,6 +36,7 @@ import WebApiRepeaterPanel from './components/WebApiRepeaterPanel'
 import IntegrationsPage from './components/IntegrationsPage'
 import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
+import UsersPage from './components/UsersPage'
 import ApprovalsPage from './components/ApprovalsPage'
 import JudgeModelCard from './components/JudgeModelCard'
 import { assetMentionables } from './components/AssetPanel'
@@ -43,7 +44,7 @@ import MentionPicker from './components/MentionPicker'
 import { useObservations } from '@/viewer'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@cyber/ui'
 import { ThemeProvider } from '@cyber/theme'
-import { activateLLMProfile, APIError, getConfigStatus, getIOAOverview, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals, subscribeTenantChanged, useAuthSession } from './api'
+import { activateLLMProfile, APIError, getConfigStatus, getIOAOverview, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals, subscribeTenantChanged, switchTenant, useAuthSession } from './api'
 import type { IOAMessage, IOANode, LLMProviderView, ServerStatus, WebApiApproval, WebApiReportDetail, WebApiRetestDetail, WebApiTask, WebApiVerificationDetail } from './api'
 import type { SCONode } from '@cyber/cstx-easm'
 import type { MentionPopupApi } from './viewer'
@@ -60,10 +61,10 @@ import { useObservable, WorkbenchSlots } from './runtime/react'
 import type { HubServices } from './runtime/services'
 import type { CapabilityManifest } from './runtime/capabilities'
 
-export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'approvals' | 'reports' | 'models' | 'nodes' | 'proxies' | 'integrations' | 'audit'
+export type AppPage = 'overview' | 'tasks' | 'chats' | 'assets' | 'vulns' | 'approvals' | 'reports' | 'models' | 'nodes' | 'proxies' | 'integrations' | 'audit' | 'users'
 
 // 已实现页面：总览/任务/对话/资产/漏洞/报告/集成/审计/模型/节点；URL 里出现未实现的占位入口时归一为总览。
-const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'approvals', 'reports', 'models', 'nodes', 'proxies', 'integrations', 'audit']
+const IMPLEMENTED_PAGES: AppPage[] = ['overview', 'tasks', 'chats', 'assets', 'vulns', 'approvals', 'reports', 'models', 'nodes', 'proxies', 'integrations', 'audit', 'users']
 const sidebarCollapsedStorageKey = 'wscyber.sidebar.collapsed'
 
 const EMPTY_SEED = { text: '', nonce: 0 }
@@ -115,9 +116,13 @@ export default function App({ services }: { services: HubServices }) {
   const { t } = useTranslation('app')
   const { t: tc } = useTranslation('chat')
   const authSession = useAuthSession()
-  // 全部租户视图＝管理员且未选租户；主区域顶部细横条只读提示（TENANCY §8）。
+  // 全部用户视图＝管理员且未选工作区；主区域顶部细横条只读提示（TENANCY §8）。
   const allTenantsView = authSession?.user.role === 'admin' && authSession.tenant === null
-  // 写请求的期望租户与本页不符（其它标签页切换过租户）：一次性确认提示后刷新。
+  // P7b：管理员进入他人个人工作区时的提示；普通用户正常在自己的工作区。
+  const viewingOtherWorkspace = authSession?.user.role === 'admin' && !!authSession.tenant && authSession.tenant.mine !== true
+  const myWorkspace = authSession?.tenants.find((tenant) => tenant.mine)
+  const currentWorkspaceOwner = authSession?.tenant?.owner_user?.display_name || authSession?.tenant?.name || ''
+  // 写请求的期望工作区与本页不符（其它标签页切换过工作区）：一次性确认提示后刷新。
   const [tenantChanged, setTenantChanged] = useState(false)
   useEffect(() => subscribeTenantChanged(() => setTenantChanged(true)), [])
   const chat = useChatSession()
@@ -981,6 +986,19 @@ export default function App({ services }: { services: HubServices }) {
               </button>
             </div>
           )}
+          {viewingOtherWorkspace && (
+            <div className="flex h-8 shrink-0 items-center gap-2 border-b border-warning/40 bg-warning/10 px-3 text-[12px] leading-4 text-warning">
+              <AlertTriangle className="h-3.5 w-3.5 shrink-0" aria-hidden />
+              <span className="min-w-0 flex-1 truncate">{tc('workspace.otherBanner', { name: currentWorkspaceOwner })}</span>
+              <button
+                type="button"
+                onClick={() => { if (myWorkspace) void switchTenant(myWorkspace.id) }}
+                className="shrink-0 font-medium text-[var(--brand-primary)] transition-colors hover:underline focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {tc('workspace.backToMine')}
+              </button>
+            </div>
+          )}
           {chat.activeSessionID ? (
             webapiEnabled && sessionResolving ? (
               <div className="flex flex-1 items-center justify-center">
@@ -1331,6 +1349,7 @@ export default function App({ services }: { services: HubServices }) {
                   onOpenApprovals={() => { setApprovalsRequested(true); setSidebarOpen(true) }}
                   pendingApprovalCount={pendingApprovalItems.length}
                   onNewTask={() => setTaskDialogOpen(true)}
+                  noWorkspace={allTenantsView}
                   onOpenMenu={() => setSidebarOpen(true)}
                 />
               )}
@@ -1339,6 +1358,7 @@ export default function App({ services }: { services: HubServices }) {
                   webapiEnabled={webapiEnabled}
                   onOpenTask={openTaskSession}
                   onCreateTask={() => setTaskDialogOpen(true)}
+                  noWorkspace={allTenantsView}
                   onOpenAsset={(assetId) => { setFocusAssetId(assetId); navigate('assets') }}
                   onOpenMenu={() => setSidebarOpen(true)}
                   onArchive={async (id, archived) => {
@@ -1412,6 +1432,7 @@ export default function App({ services }: { services: HubServices }) {
                     onFocusVulnConsumed={() => setFocusVulnId(null)}
                     onOpenTask={openTaskSession}
                     onOpenAssetVulnCard={openVulnFromAsset}
+                    noWorkspace={allTenantsView}
                     onOpenMenu={() => setSidebarOpen(true)}
                   />
                 ) : (
@@ -1524,6 +1545,15 @@ export default function App({ services }: { services: HubServices }) {
                 ) : (
                   <Page>
                     <PageHeader title={tc('shell.navAudit')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')} />
+                  </Page>
+                )
+              )}
+              {page === 'users' && (
+                webapiEnabled && authSession?.user.role === 'admin' ? (
+                  <UsersPage onOpenMenu={() => setSidebarOpen(true)} />
+                ) : (
+                  <Page>
+                    <PageHeader title={tc('users.title')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')} />
                   </Page>
                 )
               )}

@@ -2,13 +2,13 @@ import { useCallback, useEffect, useRef, useState } from 'react'
 import { useTranslation } from 'react-i18next'
 import {
   Boxes, Building2, ChevronsUpDown, Cpu, FileText, Gauge, KeyRound, LayoutDashboard, ListChecks, LogOut, MessagesSquare, Network,
-  PanelLeftClose, PanelLeftOpen, ScrollText, Server, ShieldAlert, ShieldCheck, Webhook,
+  PanelLeftClose, PanelLeftOpen, ScrollText, Server, ShieldAlert, ShieldCheck, UsersRound, Webhook,
 } from 'lucide-react'
 import type { LucideIcon } from 'lucide-react'
 import {
   Button, Dialog, DialogContent, DialogTitle, DropdownMenu, DropdownMenuContent, DropdownMenuItem,
   DropdownMenuLabel, DropdownMenuSeparator, DropdownMenuTrigger,
-  Select, SelectContent, SelectItem, SelectTrigger, SelectValue,
+  Select, SelectContent, SelectItem, SelectSeparator, SelectTrigger, SelectValue,
   ThemeToggle, Tooltip, TooltipContent, TooltipTrigger,
 } from '@cyber/ui'
 import { cn, useTheme } from '@cyber/theme'
@@ -63,6 +63,8 @@ const CONFIG_NAV: NavDef[] = [
   { key: 'proxies', icon: Network, labelKey: 'shell.navProxies', enabled: true },
   { key: 'integrations', icon: Webhook, labelKey: 'shell.navIntegrations', enabled: true },
   { key: 'audit', icon: ScrollText, labelKey: 'shell.navAudit', enabled: true },
+  // P7b：用户管理仅系统管理员可见（见下方 configNav 过滤）。
+  { key: 'users', icon: UsersRound, labelKey: 'shell.navUsers', enabled: true },
 ]
 
 interface AppSidebarProps {
@@ -163,8 +165,8 @@ export default function AppSidebar({
   // 漏洞计数在有新发现时用红色圆形徽章（NavGroup 内渲染）。
   // 集成（企业微信推送）与审计依赖 webapi capability；未启用时不显示入口。
   // P6b：普通用户不显示“节点”与“模型”（模型待 P6d 改为“我的模型”后放开）；管理员不变。
-  const configNav = (webapiEnabled ? CONFIG_NAV : CONFIG_NAV.filter(item => item.key !== 'proxies' && item.key !== 'integrations' && item.key !== 'audit'))
-    .filter(item => isAdmin || (item.key !== 'nodes' && item.key !== 'models'))
+  const configNav = (webapiEnabled ? CONFIG_NAV : CONFIG_NAV.filter(item => item.key !== 'proxies' && item.key !== 'integrations' && item.key !== 'audit' && item.key !== 'users'))
+    .filter(item => isAdmin || (item.key !== 'nodes' && item.key !== 'models' && item.key !== 'users'))
   // 漏洞 / 报告 / 对话依赖 webapi capability；未启用时不显示入口。
   const operationsNav = webapiEnabled
     ? OPERATIONS_NAV
@@ -218,9 +220,9 @@ export default function AppSidebar({
           </Tooltip>
         </div>
 
-        {/* 租户区（品牌下方、模型选择器上方）：管理员下拉切换，普通用户只读展示。 */}
+        {/* 个人工作区（品牌下方、模型选择器上方）：只对管理员显示“查看”切换器；普通用户不显示任何工作区信息。 */}
         <div className={cn('shrink-0', rail ? 'flex justify-center px-2 pt-2' : 'px-2 pt-2')}>
-          <TenantSwitcher session={authSession} rail={rail} />
+          <WorkspaceSwitcher session={authSession} rail={rail} />
         </div>
 
         {/* 模型配置切换（整行，带状态圆点） */}
@@ -400,41 +402,38 @@ export function LLMProfileSwitcher({
   )
 }
 /**
- * 租户区（TENANCY §8）：管理员可切“全部租户”或任一租户（归档灰显）；
- * 普通用户只读展示自己的租户。折叠态只显示图标，tooltip 为租户名。
+ * 个人工作区切换器（TENANCY §16）：只对管理员显示。
+ * 选项顺序：我的工作区（带“我的”小标）→ 全部用户 → 分隔线 → 其余用户的工作区。
+ * 进入他人工作区时触发器底色改 warning，提醒当前不在自己的空间。
  */
-function TenantSwitcher({ session, rail }: { session: AuthSession | null; rail: boolean }) {
+function WorkspaceSwitcher({ session, rail }: { session: AuthSession | null; rail: boolean }) {
   const { t } = useTranslation('chat')
   const [error, setError] = useState('')
   const triggerRef = useRef<HTMLButtonElement>(null)
-  // 全部租户视图横条里的“选择租户”：聚焦本下拉（App 用窗口事件解耦侧栏）。
+  // 全部用户视图横条里的“切换查看”：聚焦本下拉（App 用窗口事件解耦侧栏）。
   useEffect(() => {
     const focus = () => triggerRef.current?.focus()
     window.addEventListener('wscyber:focus-tenant', focus)
     return () => window.removeEventListener('wscyber:focus-tenant', focus)
   }, [])
 
-  if (!session) return null
+  if (!session || session.user.role !== 'admin') return null
   const tenants = session.tenants ?? []
-  if (session.user.role !== 'admin') {
-    const label = session.tenant?.name ?? tenants[0]?.name ?? ''
-    const body = (
-      <div className={cn('flex h-9 items-center gap-2 rounded-md px-2 text-[13px] text-muted-foreground', rail && 'w-9 justify-center px-0')}>
-        <Building2 className="h-4 w-4 shrink-0" aria-hidden="true" />
-        {!rail && <span className="min-w-0 truncate">{label}</span>}
-      </div>
-    )
-    return rail ? (
-      <Tooltip>
-        <TooltipTrigger asChild>{body}</TooltipTrigger>
-        <TooltipContent side="right">{label}</TooltipContent>
-      </Tooltip>
-    ) : body
-  }
+  const myTenant = tenants.find((tenant) => tenant.mine)
+    ?? tenants.find((tenant) => tenant.id === session.user.workspace_id)
+  const others = tenants.filter((tenant) => tenant.id !== myTenant?.id && tenant.owner_user && !tenant.archived)
+  const current = session.tenant
+  const viewingOther = !!current && current.mine !== true
+  const ownerName = current?.owner_user?.display_name || current?.name || ''
+  const triggerLabel = !current
+    ? t('workspace.allUsers')
+    : current.mine
+      ? t('workspace.mine')
+      : t('workspace.view', { name: ownerName })
 
   async function changeTenant(value: string) {
     setError('')
-    const target = value === '*' ? '' : value
+    const target = value === ALL_USERS ? '' : value
     if (target === (session?.tenant?.id ?? '')) return
     try {
       await switchTenant(target)
@@ -443,28 +442,49 @@ function TenantSwitcher({ session, rail }: { session: AuthSession | null; rail: 
     }
   }
 
+  const labelBody = (owner: { display_name: string; username: string; disabled: boolean }) => (
+    <span className="flex min-w-0 flex-col">
+      <span className="flex min-w-0 items-center gap-1.5">
+        <span className="min-w-0 truncate text-[13px]">{owner.display_name}</span>
+        {owner.disabled && (
+          <span className="shrink-0 text-[10.5px] text-muted-foreground">{t('workspace.disabled')}</span>
+        )}
+      </span>
+      <span className="truncate text-[11px] leading-4 text-muted-foreground">{owner.username}</span>
+    </span>
+  )
+
   return (
     <div>
-      <Select value={session.tenant?.id ?? '*'} onValueChange={(value) => { void changeTenant(value) }}>
+      <Select value={current?.id ?? ALL_USERS} onValueChange={(value) => { void changeTenant(value) }}>
         <SelectTrigger
           ref={triggerRef}
-          aria-label={t('shell.tenantSwitch')}
+          aria-label={t('workspace.switchView')}
           className={cn(
-            'h-9 w-full gap-2 rounded-md border-border bg-muted/60 px-2 text-[13px] text-foreground shadow-none transition-colors hover:border-primary/50',
+            'h-9 w-full gap-2 rounded-md border-border px-2 text-[13px] text-foreground shadow-none transition-colors hover:border-primary/50',
+            viewingOther ? 'border-warning/40 bg-warning/10' : 'bg-muted/60',
             rail && 'w-9 justify-center px-0 [&>span]:hidden',
           )}
         >
-          <Building2 className="h-4 w-4 shrink-0 text-muted-foreground" aria-hidden="true" />
-          <SelectValue className="min-w-0 flex-1 truncate text-left font-medium" />
+          <Building2 className={cn('h-4 w-4 shrink-0', viewingOther ? 'text-warning' : 'text-muted-foreground')} aria-hidden="true" />
+          <SelectValue className="min-w-0 flex-1 truncate text-left font-medium">{triggerLabel}</SelectValue>
         </SelectTrigger>
         <SelectContent align="start">
-          <SelectItem value="*">{t('shell.tenantAll')}</SelectItem>
-          {tenants.map((tenant) => (
-            <SelectItem key={tenant.id} value={tenant.id} disabled={tenant.archived}>
-              <span className="flex items-center gap-2">
-                <span>{tenant.name}</span>
-                {tenant.archived && <span className="text-[11px] text-muted-foreground">{t('shell.tenantArchived')}</span>}
+          {myTenant && (
+            <SelectItem value={myTenant.id}>
+              <span className="flex min-w-0 items-center gap-1.5">
+                <span className="truncate">{t('workspace.mine')}</span>
+                <span className="shrink-0 rounded bg-[var(--brand-soft)] px-1 text-[10.5px] font-medium text-[var(--brand-primary)]">
+                  {t('workspace.mineBadge')}
+                </span>
               </span>
+            </SelectItem>
+          )}
+          <SelectItem value={ALL_USERS}>{t('workspace.allUsers')}</SelectItem>
+          {others.length > 0 && <SelectSeparator className="bg-border" />}
+          {others.map((tenant) => (
+            <SelectItem key={tenant.id} value={tenant.id}>
+              {labelBody(tenant.owner_user!)}
             </SelectItem>
           ))}
         </SelectContent>
@@ -474,8 +494,10 @@ function TenantSwitcher({ session, rail }: { session: AuthSession | null; rail: 
   )
 }
 
+const ALL_USERS = '*'
+
 /**
- * 账户区（TENANCY §8）：头像 + 显示名 + 角色/租户；菜单含修改口令与登出。
+ * 账户区（TENANCY §8）：头像 + 显示名 + 角色/工作区；菜单含修改口令与登出。
  * 折叠态只显示头像，tooltip 为显示名。
  */
 function AccountMenu({ session, rail, onPasswordChanged }: {
@@ -488,7 +510,8 @@ function AccountMenu({ session, rail, onPasswordChanged }: {
   if (!session) return null
   const displayName = session.user.display_name || session.user.username
   const initial = Array.from(displayName.trim())[0] ?? '?'
-  const subtitle = session.user.role === 'admin' ? t('shell.accountAdmin') : (session.tenant?.name ?? '')
+  // P7b：普通用户侧栏不显示任何工作区信息，只显示角色。
+  const subtitle = session.user.role === 'admin' ? t('shell.accountAdmin') : t('users.roleUser')
   const avatar = (
     <span className="flex h-8 w-8 shrink-0 items-center justify-center rounded-full bg-primary/10 text-[13px] font-semibold text-primary">
       {initial}

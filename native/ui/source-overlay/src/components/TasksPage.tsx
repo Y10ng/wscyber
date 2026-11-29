@@ -31,6 +31,8 @@ interface TasksPageProps {
   webapiEnabled: boolean
   onOpenTask: (sessionID: string) => void
   onCreateTask: () => void
+  /** 全部用户视图：新建任务禁用（P7b）。 */
+  noWorkspace?: boolean
   onOpenAsset: (assetId: string) => void
   onOpenMenu: () => void
   onArchive: (sessionId: string, archived: boolean) => Promise<void>
@@ -43,7 +45,7 @@ type PageMode = 'tasks' | 'schedules'
 
 const PAGE_LIMIT = 50
 
-export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onOpenAsset, onOpenMenu, onArchive, onTaskDeleted }: TasksPageProps) {
+export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, noWorkspace = false, onOpenAsset, onOpenMenu, onArchive, onTaskDeleted }: TasksPageProps) {
   const { t } = useTranslation('chat')
   const confirm = useConfirm()
   const [archivingId, setArchivingId] = useState<string | null>(null)
@@ -268,10 +270,24 @@ export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onO
                 {t('shell.refresh')}
               </Button>
               {webapiEnabled && (
-                <Button type="button" size="sm" className="h-9 gap-1.5" onClick={onCreateTask}>
-                  <Plus className="h-4 w-4" />
-                  {t('shell.newTask')}
-                </Button>
+                noWorkspace ? (
+                  <Tooltip>
+                    <TooltipTrigger asChild>
+                      <span className="inline-flex">
+                        <Button type="button" size="sm" className="h-9 gap-1.5" disabled>
+                          <Plus className="h-4 w-4" />
+                          {t('shell.newTask')}
+                        </Button>
+                      </span>
+                    </TooltipTrigger>
+                    <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+                  </Tooltip>
+                ) : (
+                  <Button type="button" size="sm" className="h-9 gap-1.5" onClick={onCreateTask}>
+                    <Plus className="h-4 w-4" />
+                    {t('shell.newTask')}
+                  </Button>
+                )
               )}
             </>
           )}
@@ -327,7 +343,18 @@ export default function TasksPage({ webapiEnabled, onOpenTask, onCreateTask, onO
               ) : items.length === 0 ? (
                 <EmptyState
                   title={t('shell.emptyTasks')}
-                  action={<Button type="button" size="sm" className="gap-1.5" onClick={onCreateTask}><Plus className="h-4 w-4" />{t('shell.newTask')}</Button>}
+                  action={noWorkspace ? (
+                    <Tooltip>
+                      <TooltipTrigger asChild>
+                        <span className="inline-flex">
+                          <Button type="button" size="sm" className="gap-1.5" disabled><Plus className="h-4 w-4" />{t('shell.newTask')}</Button>
+                        </span>
+                      </TooltipTrigger>
+                      <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+                    </Tooltip>
+                  ) : (
+                    <Button type="button" size="sm" className="gap-1.5" onClick={onCreateTask}><Plus className="h-4 w-4" />{t('shell.newTask')}</Button>
+                  )}
                 />
               ) : (
                 <>

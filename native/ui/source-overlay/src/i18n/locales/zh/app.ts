@@ -149,9 +149,9 @@ export default {
   changePasswordFailed: '修改口令失败，请稍后重试。',
   changePasswordSubmit: '修改口令并进入',
   changePasswordSubmitting: '正在修改…',
-  tenantRequired: '请先在左上角选择一个租户',
-  tenantChangedTitle: '租户已切换',
-  tenantChangedReload: '当前租户已在其它标签页切换，页面将刷新。',
+  tenantRequired: '请先在左上角选择一个工作区',
+  tenantChangedTitle: '查看对象已切换',
+  tenantChangedReload: '查看对象已在其它标签页切换，页面将刷新。',
   tenantChangedReloadAction: '刷新页面',
   logout: '登出',
 }

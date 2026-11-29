@@ -150,9 +150,9 @@ export default {
   changePasswordFailed: 'Could not change the password. Try again shortly.',
   changePasswordSubmit: 'Change password and continue',
   changePasswordSubmitting: 'Changing…',
-  tenantRequired: 'Select a tenant in the top-left first',
-  tenantChangedTitle: 'Tenant changed',
-  tenantChangedReload: 'The current tenant was switched in another tab. The page will refresh.',
+  tenantRequired: 'Select a workspace in the top-left first',
+  tenantChangedTitle: 'View changed',
+  tenantChangedReload: 'The selected view was changed in another tab. The page will refresh.',
   tenantChangedReloadAction: 'Refresh page',
   logout: 'Sign out',
 }

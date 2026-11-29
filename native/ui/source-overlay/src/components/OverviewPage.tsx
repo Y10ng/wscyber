@@ -39,6 +39,8 @@ interface OverviewPageProps {
   onOpenApprovals: () => void
   pendingApprovalCount: number
   onNewTask: () => void
+  /** 全部用户视图：新建任务禁用（P7b）。 */
+  noWorkspace?: boolean
   onOpenMenu: () => void
 }
 
@@ -508,7 +510,7 @@ function DailyBars({ data, height, tooltip }: {
 export default function OverviewPage({
   onNavigate, onOpenTask, onOpenAsset, onOpenAssetVuln, onOpenTaskFinding, onOpenVuln, onOpenUsage,
   onOpenVulnsOverdue, onOpenVulnsUnrated, onOpenIntegrationsPending, onOpenApprovals,
-  pendingApprovalCount, onNewTask, onOpenMenu,
+  pendingApprovalCount, onNewTask, noWorkspace = false, onOpenMenu,
 }: OverviewPageProps) {
   const { t } = useTranslation('chat')
   const [days, setDays] = useState<Days>(getInitialDays)
@@ -608,10 +610,24 @@ export default function OverviewPage({
             <RefreshCw className={cn('h-3.5 w-3.5', refreshingNow && 'animate-spin')} />
             {t('overview.refresh')}
           </Button>
-          <Button type="button" size="sm" className="h-8 gap-1.5" onClick={onNewTask}>
-            <Plus className="h-4 w-4" />
-            {t('overview.newTask')}
-          </Button>
+          {noWorkspace ? (
+            <Tooltip>
+              <TooltipTrigger asChild>
+                <span className="inline-flex">
+                  <Button type="button" size="sm" className="h-8 gap-1.5" disabled>
+                    <Plus className="h-4 w-4" />
+                    {t('overview.newTask')}
+                  </Button>
+                </span>
+              </TooltipTrigger>
+              <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+            </Tooltip>
+          ) : (
+            <Button type="button" size="sm" className="h-8 gap-1.5" onClick={onNewTask}>
+              <Plus className="h-4 w-4" />
+              {t('overview.newTask')}
+            </Button>
+          )}
         </>
       )}
     >
@@ -799,10 +815,24 @@ export default function OverviewPage({
             <Button type="button" variant="outline" size="sm" onClick={() => onNavigate('assets')}>
               {t('overview.importAssets')}
             </Button>
-            <Button type="button" size="sm" className="gap-1.5" onClick={onNewTask}>
-              <Plus className="h-3.5 w-3.5" />
-              {t('overview.createFirstTask')}
-            </Button>
+            {noWorkspace ? (
+              <Tooltip>
+                <TooltipTrigger asChild>
+                  <span className="inline-flex">
+                    <Button type="button" size="sm" className="gap-1.5" disabled>
+                      <Plus className="h-3.5 w-3.5" />
+                      {t('overview.createFirstTask')}
+                    </Button>
+                  </span>
+                </TooltipTrigger>
+                <TooltipContent>{t('workspace.needWorkspace')}</TooltipContent>
+              </Tooltip>
+            ) : (
+              <Button type="button" size="sm" className="gap-1.5" onClick={onNewTask}>
+                <Plus className="h-3.5 w-3.5" />
+                {t('overview.createFirstTask')}
+              </Button>
+            )}
           </div>
         </div>
       ) : (
