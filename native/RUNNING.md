@@ -4,7 +4,7 @@
 
 ## 0. 前提：PostgreSQL
 
-Hub 的全部数据（原生会话/事件、webapi 任务等）都在 PostgreSQL，没有连接串即启动失败。本机 PG18、开发角色 `wscyber_dev`（非超级用户、无 BYPASSRLS、可建库）与连接串文件 `~/.config/wscyber/pg-dev.url`、测试用 `~/.config/wscyber/pg-test.env` 的准备步骤见 `native/POSTGRES.md` §7.2。Hub 启动时自动迁移 schema；同一个库只能有一个 Hub（单实例锁，第二个启动即失败；运行中锁丢失则停止并以非 0 退出）。升级前先 `pg_dump` 备份。
+Hub 的全部数据（原生会话/事件、webapi 任务等）都在 PostgreSQL，没有连接串即启动失败。本机 PG18、开发角色 `wscyber_dev`（非超级用户、无 BYPASSRLS、可建库）与连接串文件 `~/.config/wscyber/pg-dev.url`、测试用 `~/.config/wscyber/pg-test.env` 的准备步骤见 `native/POSTGRES.md` §7.2。Hub 启动时自动迁移 schema；同一个库只能有一个 Hub（单实例锁，第二个启动即失败；运行中确认锁丢失则立即停止并以非 0 退出）。运行中每次锁检查独立限时 10 秒：查询超时/连接错误按周期重试，连续 3 次才停止，成功一次即清零，单次数据库变慢不会停服。升级前先 `pg_dump` 备份。
 
 ## 1. 构建 Hub（应用 overlay 替换文件）
 

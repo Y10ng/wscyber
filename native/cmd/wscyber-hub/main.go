@@ -173,28 +173,54 @@ var instanceLockCheckInterval = 30 * time.Second
 // errInstanceLockLost 表示运行中单实例锁丢失（PG 重启、连接被终止等）；Hub 正常走停止流程后以非 0 退出。
 var errInstanceLockLost = errors.New("PostgreSQL 单实例锁丢失，Hub 已停止")
 
-// watchInstanceLock 每 interval 检查一次锁；丢失时调用 lost 并结束。返回的 stop 取消检查并等待
-// 检查协程退出（须在释放锁之前调用，避免与 Release 并发使用锁连接）。
-func watchInstanceLock(ctx context.Context, lock *pgschema.InstanceLock, interval time.Duration, lost func(error)) (stop func()) {
+// errInstanceLockCheckFailed 表示连续检查失败，已无法确认锁仍由本进程持有。
+var errInstanceLockCheckFailed = errors.New("PostgreSQL 单实例锁检查连续失败，Hub 已停止")
+
+// instanceLockChecker 让看门狗测试可注入确定的检查结果。
+type instanceLockChecker interface {
+	Check(context.Context) error
+}
+
+// instanceLockCheckTimeout 限制每次检查；超时只计一次失败，不单独判定锁已丢失。
+var instanceLockCheckTimeout = 10 * time.Second
+
+// watchInstanceLock 每 interval 检查一次锁；明确丢失时立即调用 lost，其它错误连续
+// 三次才停止，成功一次即清零。返回的 stop 取消检查并等待检查协程退出（须在释放锁
+// 之前调用，避免与 Release 并发使用锁连接）。
+func watchInstanceLock(ctx context.Context, lock instanceLockChecker, interval time.Duration, lost func(error)) (stop func()) {
 	ctx, cancel := context.WithCancel(ctx)
 	done := make(chan struct{})
 	go func() {
 		defer close(done)
 		ticker := time.NewTicker(interval)
 		defer ticker.Stop()
+		consecutiveFailures := 0
 		for {
 			select {
 			case <-ctx.Done():
 				return
 			case <-ticker.C:
 			}
-			checkCtx, cancelCheck := context.WithTimeout(ctx, 10*time.Second)
+			checkCtx, cancelCheck := context.WithTimeout(ctx, instanceLockCheckTimeout)
 			err := lock.Check(checkCtx)
 			cancelCheck()
-			if err != nil && ctx.Err() == nil {
+			if ctx.Err() != nil {
+				return
+			}
+			if err == nil {
+				consecutiveFailures = 0
+				continue
+			}
+			if errors.Is(err, pgschema.ErrInstanceLockLost) {
 				lost(err)
 				return
 			}
+			consecutiveFailures++
+			if consecutiveFailures >= 3 {
+				lost(fmt.Errorf("单实例锁连续 %d 次检查失败，最后错误: %w", consecutiveFailures, err))
+				return
+			}
+			notice("单实例锁检查失败，稍后重试（连续 %d/3 次）：%v", consecutiveFailures, err)
 		}
 	}()
 	return func() { cancel(); <-done }
@@ -277,10 +303,16 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	ctx, cancelHub := context.WithCancel(ctx)
 	defer cancelHub()
 	stopWatch := watchInstanceLock(ctx, instance.Lock(), instanceLockCheckInterval, func(cause error) {
+		kind := errInstanceLockCheckFailed
+		message := "PostgreSQL 单实例锁检查连续失败（%v）；停止 Hub"
+		if errors.Is(cause, pgschema.ErrInstanceLockLost) {
+			kind = errInstanceLockLost
+			message = "PostgreSQL 单实例锁丢失（%v）；停止 Hub"
+		}
 		lostMu.Lock()
-		lostErr = fmt.Errorf("%w：%v", errInstanceLockLost, cause)
+		lostErr = fmt.Errorf("%w：%v", kind, cause)
 		lostMu.Unlock()
-		notice("PostgreSQL 单实例锁丢失（%v）；停止 Hub", cause)
+		notice(message, cause)
 		cancelHub()
 	})
 	defer func() {

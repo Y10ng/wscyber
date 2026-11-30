@@ -2,10 +2,14 @@ package pgschema_test
 
 import (
 	"context"
+	"database/sql/driver"
 	"errors"
 	"fmt"
 	"strings"
 	"testing"
+	"time"
+
+	"github.com/jackc/pgx/v5/pgconn"
 
 	"wscyber/native/internal/testdb"
 	"wscyber/native/pgschema"
@@ -37,12 +41,15 @@ func TestInstanceLockSingleHolder(t *testing.T) {
 	if err := lock.Release(); err != nil {
 		t.Fatal("重复 Release 应无害")
 	}
-	if err := lock.Check(ctx); err == nil {
-		t.Fatal("释放后 Check 应报错")
+	if err := lock.Check(ctx); !errors.Is(err, pgschema.ErrInstanceLockLost) {
+		t.Fatalf("释放后 Check 应返回锁丢失哨兵: %v", err)
 	}
 	again, err := pgschema.AcquireInstanceLock(ctx, second.DB)
 	if err != nil {
 		t.Fatalf("释放后应可再取: %v", err)
+	}
+	if err := lock.Check(ctx); !errors.Is(err, pgschema.ErrInstanceLockLost) {
+		t.Fatalf("锁已被他人取得时 Check 应返回锁丢失哨兵: %v", err)
 	}
 	defer again.Release()
 
@@ -53,6 +60,73 @@ func TestInstanceLockSingleHolder(t *testing.T) {
 		t.Fatalf("不同库的锁应互不影响: %v", err)
 	}
 	_ = otherLock.Release()
+}
+
+func TestInstanceLockConnectionFailureIsNotLossSentinel(t *testing.T) {
+	ctx := context.Background()
+	database := testdb.New(t)
+	db := database.Open(t, "lock-connection-failure")
+	lock, err := pgschema.AcquireInstanceLock(ctx, db.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+
+	var lockPID int
+	if err := db.QueryRowContext(ctx, `SELECT pid FROM pg_locks
+		WHERE locktype = 'advisory' AND granted AND classid = ?::int::oid AND objid = ?::int::oid
+		AND objsubid = 2 AND database = (SELECT oid FROM pg_database WHERE datname = current_database())`,
+		int32(0x77736379), int32(1)).Scan(&lockPID); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := db.ExecContext(ctx, `SELECT pg_terminate_backend(?)`, lockPID); err != nil {
+		t.Fatal(err)
+	}
+
+	checkCtx, cancel := context.WithTimeout(ctx, 5*time.Second)
+	defer cancel()
+	for {
+		err = lock.Check(checkCtx)
+		if err == nil {
+			t.Fatal("被终止的锁连接不应检查成功")
+		}
+		if errors.Is(err, pgschema.ErrInstanceLockLost) {
+			t.Fatalf("连接失败不应误报锁丢失哨兵: %v", err)
+		}
+		var pgErr *pgconn.PgError
+		if errors.As(err, &pgErr) && pgErr.Code == "57P01" {
+			break // 原样保留 PostgreSQL 终止会话错误。
+		}
+		if checkCtx.Err() != nil {
+			t.Fatalf("未收到连接错误: %v", err)
+		}
+	}
+
+	// 已丢失的锁可被另一个 Hub 取得；这不会被上面的连接错误混淆。
+	other, err := pgschema.AcquireInstanceLock(ctx, db.DB)
+	if err != nil {
+		t.Fatalf("原连接终止后新持有者应可获取锁: %v", err)
+	}
+	_ = other.Release()
+}
+
+func TestInstanceLockQueryTimeoutIsNotLossSentinel(t *testing.T) {
+	database := testdb.New(t)
+	db := database.Open(t, "lock-query-timeout")
+	lock, err := pgschema.AcquireInstanceLock(t.Context(), db.DB)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer lock.Release()
+	ctx, cancel := context.WithCancel(t.Context())
+	cancel() // 在驱动发起查询前取消，稳定模拟检查上下文失效（驱动可能先报坏连接）。
+	err = lock.Check(ctx)
+	if err == nil || errors.Is(err, pgschema.ErrInstanceLockLost) {
+		t.Fatalf("查询未完成不应成功或误报锁丢失: %v", err)
+	}
+	if !errors.Is(err, context.Canceled) && !errors.Is(err, driver.ErrBadConn) {
+		t.Fatalf("检查应保留上下文或连接错误: %v", err)
+	}
 }
 
 func TestStartSequence(t *testing.T) {

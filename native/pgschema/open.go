@@ -127,8 +127,12 @@ const (
 // ErrInstanceLocked 表示同一数据库已有另一个 Hub 持有单实例锁。
 var ErrInstanceLocked = errors.New("同一数据库已有 wscyber Hub 在运行（单实例锁被占用）")
 
+// ErrInstanceLockLost 表示已确认当前 Hub 不再持有单实例锁。
+// 查询或连接失败不是锁丢失的证据，Check 会把它们作为普通错误返回。
+var ErrInstanceLockLost = errors.New("单实例锁已丢失")
+
 // InstanceLock 是会话级 advisory lock，持有一条专用连接直到 Release。
-// 锁随连接存在：连接断开（PG 重启、网络中断）锁即失效，Lost() 可用于探测。
+// 锁随连接存在：连接断开（PG 重启、网络中断）锁即失效，Check() 可用于探测。
 type InstanceLock struct {
 	conn *sql.Conn
 }
@@ -152,10 +156,11 @@ func AcquireInstanceLock(ctx context.Context, db *sql.DB) (*InstanceLock, error)
 	return &InstanceLock{conn: conn}, nil
 }
 
-// Check 确认锁连接仍存活且仍持有锁。
+// Check 确认锁连接仍存活且仍持有锁。只有明确查询到未持锁才返回 ErrInstanceLockLost；
+// 查询超时、连接中断等错误原样包装返回，由调用方决定是否重试。
 func (l *InstanceLock) Check(ctx context.Context) error {
 	if l == nil || l.conn == nil {
-		return errors.New("单实例锁已释放")
+		return ErrInstanceLockLost
 	}
 	var held bool
 	err := l.conn.QueryRowContext(ctx, `SELECT EXISTS (SELECT 1 FROM pg_locks WHERE locktype = 'advisory' AND pid = pg_backend_pid() AND classid = $1::int::oid AND objid = $2::int::oid AND objsubid = 2 AND granted)`,
@@ -164,7 +169,7 @@ func (l *InstanceLock) Check(ctx context.Context) error {
 		return fmt.Errorf("检查单实例锁: %w", err)
 	}
 	if !held {
-		return errors.New("单实例锁已丢失")
+		return ErrInstanceLockLost
 	}
 	return nil
 }

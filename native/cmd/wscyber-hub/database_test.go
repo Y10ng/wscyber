@@ -223,7 +223,8 @@ func TestDatabaseURLNotExposed(t *testing.T) {
 	}
 }
 
-// 运行中单实例锁丢失（模拟 PG 重启：终止持锁会话）→ 记录提示、正常停止、以错误退出（无 stopped 事件）。
+// 运行中持锁会话被终止（模拟 PG 重启）后，连接错误先按周期重试；连续 3 次检查失败
+// 才正常停止并以错误退出（无 stopped 事件）。坏连接自动重取锁不在当前实现范围内。
 func TestInstanceLockLostStopsHub(t *testing.T) {
 	oldInterval, oldNotices := instanceLockCheckInterval, notices
 	t.Cleanup(func() { instanceLockCheckInterval, notices = oldInterval, oldNotices })
@@ -257,13 +258,13 @@ func TestInstanceLockLostStopsHub(t *testing.T) {
 	case <-time.After(15 * time.Second):
 		t.Fatal("hub did not stop after losing lock")
 	}
-	if !errors.Is(err, errInstanceLockLost) {
+	if !errors.Is(err, errInstanceLockCheckFailed) {
 		t.Fatalf("exit error: %v (events %v)", err, names)
 	}
 	if len(names) != 0 {
 		t.Fatalf("lock loss must not report stopped: %v", names)
 	}
-	if !strings.Contains(noticeText.String(), "单实例锁丢失") {
+	if !strings.Contains(noticeText.String(), "单实例锁检查失败，稍后重试") || !strings.Contains(noticeText.String(), "单实例锁检查连续失败") {
 		t.Fatalf("notices: %s", noticeText.String())
 	}
 	assertNoHubConnections(t, opts.database)
