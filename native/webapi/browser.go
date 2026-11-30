@@ -387,6 +387,71 @@ func playwrightDenied(args []string) string {
 	return ""
 }
 
+// playwrightFileFlags 是 playwright 参数里以文件路径为值、由 Hub 进程读写的选项。
+var playwrightFileFlags = map[string]bool{"--output": true, "--save-storage": true, "--save-har": true, "--load-storage": true}
+
+// playwrightFileArgs 返回 playwright 参数会读写的本机文件路径：上述选项的值，以及 state-save/state-load 的最后一个位置参数。
+func playwrightFileArgs(args []string) []string {
+	var paths []string
+	for i := 0; i < len(args); i++ {
+		name, value, hasValue := strings.Cut(args[i], "=")
+		if !playwrightFileFlags[name] {
+			continue
+		}
+		if !hasValue {
+			if i+1 >= len(args) {
+				continue
+			}
+			i++
+			value = args[i]
+		}
+		paths = append(paths, value)
+	}
+	if index := playwrightSubcommandIndex(args); index >= 0 && index < len(args) {
+		if sub := args[index]; sub == "state-save" || sub == "state-load" {
+			if last := args[len(args)-1]; len(args)-1 != index && last != "" {
+				paths = append(paths, last)
+			}
+		}
+	}
+	return paths
+}
+
+// playwrightPathDenied 在节点隔离启用时限制 playwright 的文件路径：解析符号链接后必须仍在会话工作目录内，
+// 否则返回拒绝原因。playwright 由 Hub 进程（Hub 用户）读写文件，不限制就能覆盖平台密钥或读到本机文件。
+func playwrightPathDenied(path, dir string) string {
+	path = strings.TrimSpace(path)
+	if path == "" || dir == "" {
+		return ""
+	}
+	root, err := filepath.Abs(dir)
+	if err != nil {
+		return ""
+	}
+	if resolved, err := filepath.EvalSymlinks(root); err == nil {
+		root = resolved
+	}
+	target := path
+	if !filepath.IsAbs(target) {
+		target = filepath.Join(root, target)
+	}
+	target = filepath.Clean(target)
+	inside := func(candidate string) bool {
+		rel, err := filepath.Rel(root, candidate)
+		return err == nil && rel != ".." && !strings.HasPrefix(rel, ".."+string(filepath.Separator))
+	}
+	if !inside(target) {
+		return "节点隔离已启用，浏览器只读写本次会话工作目录内的文件（" + path + "）"
+	}
+	if parent, err := filepath.EvalSymlinks(filepath.Dir(target)); err == nil && !inside(filepath.Join(parent, filepath.Base(target))) {
+		return "节点隔离已启用，浏览器只读写本次会话工作目录内的文件（" + path + " 的符号链接指向目录外）"
+	}
+	if resolved, err := filepath.EvalSymlinks(target); err == nil && !inside(resolved) {
+		return "节点隔离已启用，浏览器只读写本次会话工作目录内的文件（" + path + " 的符号链接指向目录外）"
+	}
+	return ""
+}
+
 // playwrightNavigation 是按位置参数打开地址的 playwright 子命令。
 var playwrightNavigation = map[string]bool{"goto": true, "content": true, "evaluate": true, "screenshot": true, "network": true, "pdf": true, "open": true}
 
@@ -445,6 +510,18 @@ func playwrightSubcommandIndex(args []string) int {
 func (x *browserExtension) runPlaywright(ctx context.Context, execution *coretool.Execution) (any, error) {
 	if reason := playwrightDenied(execution.Args); reason != "" {
 		return nil, fmt.Errorf("playwright: %s（wscyber 出口策略）", reason)
+	}
+	// 节点隔离启用时，playwright 由 Hub 用户读写文件；路径越出会话工作目录（含符号链接）即拒绝。
+	if x.isolationRoot() != "" {
+		dir := execution.Dir
+		if dir == "" {
+			dir = x.workDir
+		}
+		for _, path := range playwrightFileArgs(execution.Args) {
+			if reason := playwrightPathDenied(path, dir); reason != "" {
+				return nil, fmt.Errorf("playwright: %s", reason)
+			}
+		}
 	}
 	if _, err := chromiumPath(); err != nil {
 		return nil, fmt.Errorf("playwright: %w", err)

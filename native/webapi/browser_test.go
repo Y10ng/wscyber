@@ -7,6 +7,8 @@ import (
 	"io"
 	"net/http"
 	"net/url"
+	"os"
+	"path/filepath"
 	"strings"
 	"sync"
 	"testing"
@@ -95,6 +97,56 @@ func TestBrowserArgumentGuards(t *testing.T) {
 	env := withoutProxyEnv([]string{"HTTP_PROXY=http://t@h", "https_proxy=x", "SSL_CERT_FILE=/a", "PATH=/bin", "no_proxy=*"})
 	if strings.Join(env, ",") != "PATH=/bin" {
 		t.Fatalf("env = %v", env)
+	}
+}
+
+func TestPlaywrightFileArgs(t *testing.T) {
+	cases := []struct {
+		args []string
+		want []string
+	}{
+		{[]string{"screenshot", "http://a.example.test", "--output", "s.png"}, []string{"s.png"}},
+		{[]string{"screenshot", "http://a.example.test", "--output=s.png"}, []string{"s.png"}},
+		{[]string{"open", "http://a.example.test", "--save-storage", "s.json", "--save-har", "h.har"}, []string{"s.json", "h.har"}},
+		{[]string{"state-save", "s1", "s.json"}, []string{"s.json"}},
+		{[]string{"state-load", "s1", "s.json"}, []string{"s.json"}},
+		{[]string{"goto", "http://a.example.test"}, nil},
+	}
+	for _, c := range cases {
+		if got := playwrightFileArgs(c.args); strings.Join(got, ",") != strings.Join(c.want, ",") {
+			t.Errorf("playwrightFileArgs(%v) = %v, want %v", c.args, got, c.want)
+		}
+	}
+}
+
+func TestPlaywrightFilePathConfinedToWorkDir(t *testing.T) {
+	dir, outside := t.TempDir(), t.TempDir()
+	secret := filepath.Join(outside, "webapi-secrets.key")
+	if err := os.WriteFile(secret, []byte("k"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	if reason := playwrightPathDenied("shot.png", dir); reason != "" {
+		t.Errorf("工作目录内的相对路径被拒：%s", reason)
+	}
+	if reason := playwrightPathDenied(filepath.Join(dir, "sub", "shot.png"), dir); reason != "" {
+		t.Errorf("工作目录内的绝对路径被拒：%s", reason)
+	}
+	for _, path := range []string{"../shot.png", secret, filepath.Join(outside, "new.png"), "/etc/passwd"} {
+		if playwrightPathDenied(path, dir) == "" {
+			t.Errorf("目录外路径被放行：%s", path)
+		}
+	}
+	if err := os.Symlink(secret, filepath.Join(dir, "link.png")); err != nil {
+		t.Fatal(err)
+	}
+	if playwrightPathDenied("link.png", dir) == "" {
+		t.Error("指向目录外的文件符号链接被放行")
+	}
+	if err := os.Symlink(outside, filepath.Join(dir, "outdir")); err != nil {
+		t.Fatal(err)
+	}
+	if playwrightPathDenied("outdir/shot.png", dir) == "" {
+		t.Error("指向目录外的目录符号链接被放行")
 	}
 }
 
