@@ -1531,6 +1531,10 @@ class ModelHandler(BaseHTTPRequestHandler):
             return self._judge(body)
         try:
             kind, text, calls = scripted_reply(body)
+            # P6c：各用户模型档用不同 model 名，回复前缀标明“走了谁的模型”（演示默认模型不加前缀，既有剧本不变）。
+            requested = body.get('model') or DEMO_MODEL_NAME
+            if requested != DEMO_MODEL_NAME:
+                text = f'【{requested}】' + text
             if kind == 'subagent':
                 try:
                     delay = float(SUBAGENT_SLOW_FILE.read_text().strip())
@@ -1544,8 +1548,8 @@ class ModelHandler(BaseHTTPRequestHandler):
         tool_calls = [{'id': 'call_' + uuid.uuid4().hex[:24], 'type': 'function',
                        'function': {'name': name, 'arguments': json.dumps(args, ensure_ascii=False)}}
                       for name, args in calls]
-        sys.stdout.write('%s model kind=%s messages=%d stream=%s tool_calls=%s\n' % (
-            time.strftime('%H:%M:%S'), kind, len(body.get('messages') or []), bool(body.get('stream')),
+        sys.stdout.write('%s model=%s kind=%s messages=%d stream=%s tool_calls=%s\n' % (
+            time.strftime('%H:%M:%S'), body.get('model') or '-', kind, len(body.get('messages') or []), bool(body.get('stream')),
             ','.join(name for name, _ in calls) or '-'))
         sys.stdout.flush()
         finish = 'tool_calls' if tool_calls else 'stop'
@@ -1971,19 +1975,47 @@ def rpc(procedure, body):
     return value
 
 
+# P6c 按用户模型（native/TENANCY.md §13）：每个演示用户一个个人模型档（本机模拟模型，model 名不同，模拟模型按名加前缀）；
+# 平台默认档仍是 demo-scripted-model（管理员经上游 ConfigService 保存），“允许使用平台默认”保持默认关闭。
+# admin 也配个人档（既有剧本走访问密钥＝无主数据，开在最早管理员 admin 的节点上，用 admin 的模型）。
+DEMO_USER_MODELS = {'admin': DEMO_MODEL_NAME, 'alice': 'demo-model-alice', 'bob': 'demo-model-bob'}
+
+
 def configure_model():
     config = {'llm': {'activeProfile': 'demo', 'providers': [{
         'id': 'demo', 'name': '演示脚本模型', 'provider': 'openai', 'baseUrl': MODEL_ENDPOINT,
         'apiKey': 'demo-key-not-secret', 'model': DEMO_MODEL_NAME}]}}
-    rpc('cyber.rpc.config.ConfigService/UpdateConfig', {'config': config})
-    log('已经 Hub API 保存演示模型配置（openai 兼容，指向本地模拟模型）')
+    with as_user('admin'):
+        rpc('cyber.rpc.config.ConfigService/UpdateConfig', {'config': config})
+    log('已由管理员经 Hub API 保存平台默认模型档（openai 兼容，指向本地模拟模型；“允许使用平台默认”默认关闭）')
+    for username, model in DEMO_USER_MODELS.items():
+        with as_user(username):
+            api('POST', '/api/webapi/me/models', {'name': f'{username} 的演示模型', 'provider': 'openai', 'base_url': MODEL_ENDPOINT,
+                                                 'api_key': f'demo-key-{username}-not-secret', 'model': model, 'timeout': 60}, expect=(201,))
+            node = wait_for(lambda: (lambda v: v if v['node'].get('ready') else None)(api('GET', '/api/webapi/me/model')), 30, 0.5)
+            if not node:
+                log(f'警告：{username} 的模型节点 30 秒内未就绪；见 status')
+            else:
+                log(f'{username} 的个人模型档 {model} → 节点 {node["node"]["node_id"]} 就绪')
+
+
+def user_node(username):
+    """演示用户本人的模型节点 ID（GET /me/model 会按需启动节点）。"""
+    with as_user(username):
+        return api('GET', '/api/webapi/me/model')['node']['node_id']
 
 
 def demo_node():
+    """既有剧本（访问密钥，无主数据）用的节点：P6c 起无主数据开在最早管理员（admin）的节点上，用 admin 的模型。"""
     try:
         agents = rpc('cyber.rpc.agent.AgentService/ListAgents', {}).get('agents', [])
     except Exception:
         return None
+    try:
+        preferred = user_node('admin') if USERS_FILE.exists() else ''
+    except Exception:
+        preferred = ''
+    agents.sort(key=lambda a: a.get('hello', {}).get('nodeId') != preferred)
     for agent in agents:
         status, hello = agent.get('status', {}), agent.get('hello', {})
         if status.get('model') and not status.get('configError') and 'wscyber.webapi-http.v1' in hello.get('capabilities', []):
@@ -3228,7 +3260,7 @@ def cmd_tenant_idem(_args):
             first = '\n'.join(['开始探索任务。', '', f'目标／已知信息：{task["known_info"]}', f'希望达到的目标：{task["objective"]}', '',
                                'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', *[f'- {o}' for o in task['origins']], '',
                                '提示：需要发送 HTTP 请求时，优先使用 webapi_http 工具以留存请求/响应证据（此提示不构成额外授权）。'])
-            ended = run_session(f'研究·{name}', task['initial_session_id'], node_id, first)
+            ended = run_session(f'研究·{name}', task['initial_session_id'], user_node(name), first)
             evidence = list_all(f'/api/webapi/tasks/{task_id}/evidence')
             findings = list_all(f'/api/webapi/tasks/{task_id}/findings')
             tasks[name] = {'id': task_id, 'session': task['initial_session_id'], 'evidence': evidence, 'findings': findings}
@@ -3513,7 +3545,7 @@ def owner_isolation_demo(check, node_id, suffix):
                            '希望达到的目标：alice：摸底公开接口，找出鉴权与输入限制方面的问题。', '',
                            'HTTP(S) 授权范围（仅限以下 origin，出站请求不得超出）：', f'- {ORIGIN}', '',
                            '提示：需要发送 HTTP 请求时，优先使用 webapi_http 工具以留存请求/响应证据（此提示不构成额外授权）。'])
-        ended = run_session('研究·alice', alice['session'], node_id, first)
+        ended = run_session('研究·alice', alice['session'], user_node('alice'), first)
         evidence = list_all(f'/api/webapi/tasks/{alice["task"]}/evidence')
         findings = list_all(f'/api/webapi/tasks/{alice["task"]}/findings')
         usage = api('GET', '/api/webapi/usage')
@@ -3522,7 +3554,8 @@ def owner_isolation_demo(check, node_id, suffix):
     session_owner = demo_sql(f"SELECT owner_user_id || '/' || tenant_id FROM chat_sessions WHERE id = '{alice['session']}'")
     check('alice 的研究会话归 alice、在其工作区', session_owner == f'{ids["alice"]}/{workspace_of("alice")}', session_owner)
     usage_tasks = {item.get('task_id') for item in usage.get('by_task') or []}
-    check('alice 的用量只含自己的任务', alice['task'] in usage_tasks and usage_tasks <= own_tasks,
+    # task_id "" ＝不属于任务的会话（普通对话，P6c 起用户在自己的节点上普通对话也计入本人用量）。
+    check('alice 的用量只含自己的任务', alice['task'] in usage_tasks and usage_tasks - {''} <= own_tasks,
           f'按任务 {len(usage_tasks)} 项（剧本重复跑时含 alice 之前的任务），含本任务={alice["task"] in usage_tasks}')
     with as_user('carol'):
         for label, path in (('任务', f'/api/webapi/tasks/{alice["task"]}'), ('证据列表', f'/api/webapi/tasks/{alice["task"]}/evidence'),
@@ -3615,6 +3648,192 @@ def finish_tenant_demo(checks):
         sys.exit(1)
 
 
+# ---------------------------------------------------------------------------
+# model-demo（P6c 我的模型，native/TENANCY.md §13）：alice、bob 各配一个模拟模型档（up 已配，model 名不同）→ 各自从资产
+# 发起任务（服务端开在各自的模型节点）、各跑一次独立验证（客户端开在 /me/model 返回的本人节点）与一次普通对话 → 模拟模型
+# 日志按 model 名统计，断言 alice 的请求只打到 demo-model-alice、bob 的只打到 demo-model-bob；切档只影响下一轮；
+# 用量 by_user 各自只有自己；bob 在 alice 节点 OpenSession 被拒；carol 没配模型 → 发起 409 no_model（提示去「我的模型」），
+# 管理员打开“允许使用平台默认”后 carol 走平台默认（demo-scripted-model），关回去。
+# ---------------------------------------------------------------------------
+
+MODEL_LOG = DEMO / 'model.log'
+
+
+def model_log_counts(offset):
+    """模拟模型日志自 offset 起按 model 名计数。"""
+    counts = {}
+    with open(MODEL_LOG, 'rb') as handle:
+        handle.seek(offset)
+        for line in handle.read().decode('utf-8', 'replace').splitlines():
+            match = re.search(r' model=(\S+) kind=', line)
+            if match:
+                counts[match.group(1)] = counts.get(match.group(1), 0) + 1
+    return counts
+
+
+def chat_turn(session_id, node_id, text, open_first):
+    """普通对话一轮（口令会话 WS）：可选 Open，Run 后等本轮结束，返回本轮助手文本。"""
+    sock = AOPSocket()
+    try:
+        if open_first:
+            core_outcome(sock.request(pb_bytes(20, pb_bytes(2, session_id) + pb_bytes(3, node_id))), 21, 'OpenSession')
+        before = {d.get('event', {}).get('id') for d in rpc('cyber.rpc.chat.SessionService/ListEvents', {'sessionId': session_id, 'limit': 1000}).get('events', [])}
+        send_run(sock, session_id, text, 1)
+    finally:
+        sock.close()
+
+    def ended():
+        events = [d.get('event', {}) for d in rpc('cyber.rpc.chat.SessionService/ListEvents', {'sessionId': session_id, 'limit': 1000}).get('events', [])]
+        fresh = [e for e in events if e.get('id') not in before]
+        if not any('turnEnded' in e for e in fresh):
+            return None
+        return ''.join(part.get('text', {}).get('text', '') for e in fresh if (e.get('message') or {}).get('role') == 'assistant'
+                       for part in (e.get('message') or {}).get('content') or [])
+    reply = wait_for(ended, 90, 0.5)
+    if reply is None:
+        raise RuntimeError(f'普通对话 {session_id} 90 秒内未结束')
+    return reply
+
+
+def open_rejected(session_id, node_id):
+    """OpenSession 被拒时返回拒绝码；成功返回 ''。"""
+    sock = AOPSocket()
+    try:
+        message = sock.request(pb_bytes(20, pb_bytes(2, session_id) + pb_bytes(3, node_id)))
+    finally:
+        sock.close()
+    response = pb_decode(message.get(21, [b''])[0])
+    if 3 in response:
+        return pb_str(pb_decode(response[3][0]), 1)
+    if 41 in message:
+        return pb_str(pb_decode(message[41][0]), 1)
+    return ''
+
+
+def cmd_model_demo(_args):
+    if not MODEL_LOG.exists():
+        sys.exit('找不到模拟模型日志 var/demo/model.log；先 up')
+    checks = []
+
+    def check(label, ok, detail=''):
+        checks.append((label, bool(ok), detail))
+        log(f'[我的模型] {"通过" if ok else "失败"}：{label}' + (f'（{detail}）' if detail else ''))
+
+    suffix = uuid.uuid4().hex[:6]
+    people = ('alice', 'bob')
+    nodes, results = {}, {}
+    for name in people:
+        with as_user(name):
+            mine = api('GET', '/api/webapi/me/models')
+            check(f'{name} 有自己的模型档（密钥不回显）', mine['source'] == 'own' and all(i['api_key_set'] and 'api_key' not in i for i in mine['items']),
+                  f'当前档 {mine["effective"]["model"]}')
+            me = api('GET', '/api/webapi/me/model')
+            nodes[name] = me['node']['node_id']
+            check(f'{name} 的模型节点就绪', me['node']['ready'] and me['node']['model'] == DEMO_USER_MODELS[name], f'{nodes[name]} model={me["node"]["model"]}')
+    check('两人各有独立节点', nodes['alice'] != nodes['bob'], f'{nodes["alice"]} / {nodes["bob"]}')
+    usage_before = {}
+    for name in people:
+        with as_user(name):
+            usage_before[name] = api('GET', '/api/webapi/usage')['by_user']
+
+    offset = MODEL_LOG.stat().st_size
+    for name in people:
+        with as_user(name):
+            asset_id, task_id = f'model-{name}-asset-{suffix}', f'model-{name}-task-{suffix}'
+            api('PUT', f'/api/webapi/assets/{asset_id}', {
+                'name': f'{name} 的模型演示资产·{suffix}', 'environment': '本地虚构测试数据', 'known_info': f'本地演示库存 API，地址 {ORIGIN}，全部为测试数据。',
+                'objective': f'{name}：摸底公开接口，找出鉴权与输入限制方面的问题。', 'origins': [ORIGIN], 'scope': 'origins', 'approval': 'off'})
+            launched = api('PUT', f'/api/webapi/assets/{asset_id}/tasks/{task_id}', {})
+            check(f'{name} 的任务会话开在本人节点', launched['node_id'] == nodes[name], launched['node_id'])
+            ended = wait_turn_end(launched['session_id'])
+            findings = list_all(f'/api/webapi/tasks/{task_id}/findings')
+            check(f'{name} 研究跑通', ended is not None and findings, f'候选 {len(findings)} 个')
+            results[name] = {'task': task_id, 'session': launched['session_id'], 'findings': findings}
+            # 自动验证（后台以任务所有者发起，开在所有者节点）；没跑完的候选手动补一次验证（客户端按 /me/model 的本人节点开会话）。
+            verified = wait_auto_verifications(task_id, findings[:1]) if findings else {}
+            for finding in findings[:1]:
+                if finding['finding_id'] in verified:
+                    vid = verified[finding['finding_id']][0][0]
+                    session = api('GET', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}/verifications/{vid}')['session_id']
+                else:
+                    detail = api('GET', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}')
+                    saved = api('PUT', f'/api/webapi/tasks/{task_id}/findings/{finding["finding_id"]}/verifications/{uuid.uuid4()}',
+                                {'source_revision_id': detail['revision_id']})
+                    session = saved['verification']['session_id']
+                    run_session(f'验证·{name}', session, nodes[name], check_message([ORIGIN], detail, '验证'))
+                node = rpc('cyber.rpc.chat.SessionService/GetSession', {'sessionId': session})['session']['session']['nodeId']
+                check(f'{name} 的验证会话在本人节点', node == nodes[name], f'{"自动" if finding["finding_id"] in verified else "手动"}验证 node={node}')
+            reply = chat_turn(f'model-{name}-chat-{suffix}', nodes[name], '你好，请简单介绍你能做什么。', True)
+            check(f'{name} 普通对话回复来自本人模型', reply.startswith(f'【{DEMO_USER_MODELS[name]}】'), reply[:40])
+    counts = model_log_counts(offset)
+    check('模型请求按档分开：alice 只打 alice 的档、bob 只打 bob 的档、无其它档请求',
+          counts.get('demo-model-alice', 0) > 0 and counts.get('demo-model-bob', 0) > 0 and set(counts) <= {'demo-model-alice', 'demo-model-bob'},
+          json.dumps(counts, ensure_ascii=False))
+    # 他人节点 OpenSession 被拒。
+    with as_user('bob'):
+        code = open_rejected(f'model-bob-on-alice-{suffix}', nodes['alice'])
+        check('bob 在 alice 的节点 OpenSession 被拒', code == 'PERMISSION_DENIED', code or '被接受')
+    # 用量按用户：各自只见自己，且本轮各有增长。
+    for name in people:
+        with as_user(name):
+            by_user = api('GET', '/api/webapi/usage')['by_user']
+            before = sum(u['total_tokens'] for u in usage_before[name])
+            after = sum(u['total_tokens'] for u in by_user)
+            check(f'{name} 的用量只含自己且本轮增长', len(by_user) == 1 and by_user[0]['username'] == name and after > before,
+                  f'{before} → {after}')
+    with as_user('admin'):
+        api('POST', '/api/auth/tenant', {'tenant_id': ''})
+        totals = {u['username']: u['total_tokens'] for u in api('GET', '/api/webapi/usage')['by_user']}
+        api('POST', '/api/auth/tenant', {'tenant_id': workspace_of('admin')})
+        check('管理员全部用户视图用量按用户分开', 'alice' in totals and 'bob' in totals, json.dumps(totals, ensure_ascii=False))
+    # 切档只影响下一轮：alice 新建第二档并切换，同一对话下一轮走新档；切回。
+    with as_user('alice'):
+        second = api('POST', '/api/webapi/me/models', {'name': f'alice 的第二档·{suffix}', 'provider': 'openai', 'base_url': MODEL_ENDPOINT,
+                                                      'api_key': 'demo-key-alice2-not-secret', 'model': 'demo-model-alice-2'}, expect=(201,))
+        original = api('GET', '/api/webapi/me/models')['active_profile_id']
+        api('PUT', '/api/webapi/me/model', {'active_profile_id': second['id']})
+        wait_for(lambda: api('GET', '/api/webapi/me/model')['node']['model'] == 'demo-model-alice-2' or None, 15, 0.3)
+        reply = chat_turn(f'model-alice-chat-{suffix}', nodes['alice'], '再说一句。', False)
+        check('alice 切档后同一会话下一轮走新档', reply.startswith('【demo-model-alice-2】'), reply[:40])
+        api('PUT', '/api/webapi/me/model', {'active_profile_id': original})
+        api('DELETE', f'/api/webapi/me/models/{second["id"]}')
+    # carol 没配模型：发起 409 no_model；管理员打开平台默认后 carol 可用；关回去。
+    with as_user('carol'):
+        asset_id = f'model-carol-asset-{suffix}'
+        api('PUT', f'/api/webapi/assets/{asset_id}', {'name': f'carol 的资产·{suffix}', 'environment': '本地虚构测试数据',
+                                                      'known_info': f'本地演示库存 API，地址 {ORIGIN}。', 'objective': 'carol：摸底。', 'origins': [ORIGIN],
+                                                      'scope': 'origins', 'approval': 'off'})
+        status, value = http_json('PUT', f'/api/webapi/assets/{asset_id}/tasks/model-carol-task-{suffix}', {})
+        check('carol 无模型发起任务 409 no_model 并提示去「我的模型」', status == 409 and value.get('stage') == 'no_model' and '我的模型' in value.get('error', ''),
+              f'HTTP {status} {value.get("error", "")}')
+        me = api('GET', '/api/webapi/me/model')
+        check('carol /me/model 标明无可用模型', me['source'] == 'none' and me.get('message') == '请先在「我的模型」里配置模型')
+        status, _ = http_json('PUT', '/api/webapi/admin/platform-model/policy', {'allow_users': True})
+        check('普通用户不能改平台默认开关', status == 403, f'HTTP {status}')
+    with as_user('admin'):
+        api('PUT', '/api/webapi/admin/platform-model/policy', {'allow_users': True})
+    with as_user('carol'):
+        carol_node = wait_for(lambda: (lambda v: v if v['node'].get('ready') else None)(api('GET', '/api/webapi/me/model')), 20, 0.5)
+        reply = chat_turn(f'model-carol-chat-{suffix}', carol_node['node']['node_id'], '你好。', True) if carol_node else ''
+        check('打开“允许使用平台默认”后 carol 走平台默认档', carol_node and carol_node['source'] == 'platform' and not reply.startswith('【'), reply[:40])
+    with as_user('admin'):
+        users = {u['username']: u['source'] for u in api('GET', '/api/webapi/admin/model-users')['items']}
+        check('管理员看各用户模型来源', users.get('alice') == 'own' and users.get('bob') == 'own' and users.get('carol') == 'platform', json.dumps(users, ensure_ascii=False))
+        api('PUT', '/api/webapi/admin/platform-model/policy', {'allow_users': False})
+    with as_user('carol'):
+        check('关回开关后 carol 无可用模型', api('GET', '/api/webapi/me/model')['source'] == 'none')
+    finish_model_demo(checks)
+
+
+def finish_model_demo(checks):
+    failed = [c for c in checks if not c[1]]
+    log(f'[我的模型] 核对 {len(checks)} 项，失败 {len(failed)} 项')
+    for label, ok, detail in checks:
+        print(f'  {"✓" if ok else "✗"} {label}' + (f'  {detail}' if detail else ''))
+    if failed or not checks:
+        sys.exit(1)
+
+
 def main():
     parser = argparse.ArgumentParser(
         description='wscyber 本地演示环境（测试数据）', formatter_class=argparse.RawDescriptionHelpFormatter,
@@ -3644,6 +3863,8 @@ def main():
     sub.add_parser('tenant-idem', help='个人工作区：alice/bob 各在自己的工作区跑研究、互相 404；管理员自己的工作区不含、全部用户视图两条；ID 撞库 409')
     sub.add_parser('tenant-demo', help=f'个人工作区后台：alice/bob 各配企业微信（本机模拟）、资产与计划、自动验证：后台调度→研究→自动验证→推送各发各的；'
                                        f'周报各一份；归档租户 {ARCHIVED_TENANT} 的计划跳过；alice/carol 互不可见、设置不共用、管理员全见（P7a）')
+    sub.add_parser('model-demo', help='我的模型：alice/bob 各用自己的模拟模型档跑任务、验证、普通对话，请求与用量各自分开；切档只影响下一轮；'
+                                      '他人节点 OpenSession 被拒；carol 无模型 409，打开“允许使用平台默认”后可用')
     subagent_demo = sub.add_parser('subagent-demo', help='三个子 Agent 并行验证 Oracle，打印证据、候选与用量')
     subagent_demo.add_argument('--slow', type=float, default=0, metavar='N',
                                help='子 Agent 每次回复前延迟 N 秒（默认 0），供前端观察探索中状态')
@@ -3669,7 +3890,7 @@ def main():
      'browser-demo': cmd_browser_demo,
      'subagent-demo': cmd_subagent_demo, 'authz-demo': cmd_authz_demo,
      'proxy': cmd_proxy, 'proxy-demo': cmd_proxy_demo, 'tenant-idem': cmd_tenant_idem,
-     'tenant-demo': cmd_tenant_demo}[args.command](args)
+     'tenant-demo': cmd_tenant_demo, 'model-demo': cmd_model_demo}[args.command](args)
 
 
 if __name__ == '__main__':

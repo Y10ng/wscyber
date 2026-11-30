@@ -25,7 +25,7 @@ import (
 //   - routeRecord（A）：对既有记录操作，按路径参数找到记录租户（与所有者）后以之执行（asRecord）；
 //     记录不存在照常交给处理器（404）；
 //   - routeRecordOrTenant：同 routeRecord，但记录不存在时是新建（T）→ 409 tenant_required；
-//   - routePlatform：平台管理（用户管理，TENANCY §16.2）：仅系统管理员/访问密钥，与所选工作区无关，直通处理器
+//   - routePlatform：平台管理（用户管理，TENANCY §16.2）与按用户的“我的模型”（§13.5）：仅系统管理员/访问密钥，与所选工作区无关，直通处理器
 //     （处理器以 system("") 读写身份表）。租户/所有者隔离的路由表驱动测试不覆盖这一类（另有 admin_users_test.go）。
 type routeClass int
 
@@ -183,6 +183,15 @@ var routeTenancies = map[string]routeTenancy{
 	"GET /api/webapi/admin/users/{id}":                                                 tenancyPlatform(),
 	"PUT /api/webapi/admin/users/{id}":                                                 tenancyPlatform(),
 	"POST /api/webapi/admin/users/{id}/password":                                       tenancyPlatform(),
+	"GET /api/webapi/me/models":                                                        tenancyPlatform(),
+	"POST /api/webapi/me/models":                                                       tenancyPlatform(),
+	"PUT /api/webapi/me/models/{id}":                                                   tenancyPlatform(),
+	"DELETE /api/webapi/me/models/{id}":                                                tenancyPlatform(),
+	"POST /api/webapi/me/models/{id}/test":                                             tenancyPlatform(),
+	"GET /api/webapi/me/model":                                                         tenancyPlatform(),
+	"PUT /api/webapi/me/model":                                                         tenancyPlatform(),
+	"GET /api/webapi/admin/model-users":                                                tenancyPlatform(),
+	"PUT /api/webapi/admin/platform-model/policy":                                      tenancyPlatform(),
 }
 
 // platformRoute：平台管理路由（不参与租户/所有者隔离的表驱动测试）。

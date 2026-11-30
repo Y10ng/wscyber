@@ -18,14 +18,16 @@ import (
 	"github.com/uptrace/bun/dialect/pgdialect"
 
 	"wscyber/native/internal/testdb"
+	"wscyber/native/pgschema"
 	"wscyber/native/webapi"
 )
 
 // 不是租户业务表、因此不要求 tenant_id 的表（§4.2）。
-var tenantWhitelist = []string{"tenants", "user_sessions", "wscyber_migrations", "wscyber_migration_locks"}
+var tenantWhitelist = append([]string{"tenants", "user_sessions", "wscyber_migrations", "wscyber_migration_locks"}, pgschema.UserTables...)
 
 // 基线新增的非模型表。
-var extraTables = []string{"tenants", "users", "user_sessions", "webapi_counters", "wscyber_migrations", "wscyber_migration_locks"}
+// 0014 起另有按用户/平台的模型表（pgschema.UserTables，webapi 直接按 SQL 读写，不在 SchemaModule 声明）。
+var extraTables = append([]string{"tenants", "users", "user_sessions", "webapi_counters", "wscyber_migrations", "wscyber_migration_locks"}, pgschema.UserTables...)
 
 // tenant_id 允许为空的表：users（管理员不属租户）、审计（全局配置事件，§4.6）；
 // 0010 起请求账本与两张无法归属会话的用量表可为平台级（TENANCY §2.3 第 3 步）。
@@ -270,8 +272,8 @@ WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p')
 		t.Errorf("这些表未 ENABLE+FORCE ROW LEVEL SECURITY: %v", notForced)
 	}
 	var forced int
-	if err := db.NewRaw(`SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity`).Scan(ctx, &forced); err != nil || forced != 70 {
-		t.Errorf("强制 RLS 的表 %d 张（期望 66 张业务表 + 4 张身份表）: %v", forced, err)
+	if err := db.NewRaw(`SELECT count(*) FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relkind IN ('r', 'p') AND relrowsecurity AND relforcerowsecurity`).Scan(ctx, &forced); err != nil || forced != 73 {
+		t.Errorf("强制 RLS 的表 %d 张（期望 66 张业务表 + 4 张身份表 + 3 张按用户/平台的模型表）: %v", forced, err)
 	}
 	var migrationRLS []string
 	if err := db.NewRaw(`SELECT COALESCE(array_agg(relname::text), '{}') FROM pg_class WHERE relnamespace = 'public'::regnamespace AND relname IN ('wscyber_migrations', 'wscyber_migration_locks') AND (relrowsecurity OR relforcerowsecurity)`).Scan(ctx, pgdialect.Array(&migrationRLS)); err != nil {

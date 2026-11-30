@@ -98,7 +98,7 @@ func rlsBusinessTables(t *testing.T, db *bun.DB) []string {
 		if err := rows.Scan(&name); err != nil {
 			t.Fatal(err)
 		}
-		if !slices.Contains(migrationTables, name) && !slices.Contains(identityTables, name) {
+		if !slices.Contains(migrationTables, name) && !slices.Contains(identityTables, name) && !slices.Contains(pgschema.UserTables, name) {
 			tables = append(tables, name)
 		}
 	}

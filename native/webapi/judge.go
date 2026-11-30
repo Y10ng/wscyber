@@ -165,8 +165,9 @@ func openSealed(aead cipher.AEAD, aad []byte, stored string) (string, error) {
 
 // ---- 运行时：研究模型读取、Provider/JEV 客户端缓存、判断缓存 ----
 
-// ResearchModelReader 返回当前研究模型的连接配置（Hub 注入；每次判断现读）。Model 或 APIKey 为空＝未配置。
-type ResearchModelReader func(context.Context) (provider.ProviderConfig, error)
+// ResearchModelReader 返回某用户当前研究模型（生效档）的连接配置（Hub 注入；每次判断现读）。Model 或 APIKey 为空＝未配置。
+// P6c（TENANCY §13.8）：“沿用研究模型”＝沿用发起被判调用的会话所有者的生效档；试一试/测试连接无会话＝当前登录用户。
+type ResearchModelReader func(ctx context.Context, ownerUserID string) (provider.ProviderConfig, error)
 
 type judgeCacheEntry struct {
 	key, decision, reason string
@@ -351,12 +352,16 @@ func (c *Capability) judgeConnection(ctx context.Context, s judgeSettingsModel, 
 		if read == nil {
 			return conn, "研究模型未配置（本 Hub 未开启模型配置）"
 		}
-		config, err := read(ctx)
+		owner, err := c.judgeModelOwner(ctx)
+		if err != nil {
+			return conn, "读取研究模型配置失败"
+		}
+		config, err := read(ctx, owner)
 		if err != nil {
 			return conn, "读取研究模型配置失败"
 		}
 		if strings.TrimSpace(config.Model) == "" || strings.TrimSpace(config.APIKey) == "" {
-			return conn, "研究模型尚未配置（请先在模型页保存研究模型）"
+			return conn, "研究模型尚未配置（所有者需先在「我的模型」里配置模型）"
 		}
 		if protocol := provider.ProtocolOf(provider.NormalizeProvider(config.Provider)); protocol == "" {
 			return conn, "研究模型的接口类型不受支持"
@@ -386,6 +391,23 @@ func (c *Capability) judgeConnection(ctx context.Context, s judgeSettingsModel, 
 		return conn, ""
 	}
 	return conn, "接口类型不受支持"
+}
+
+// judgeModelOwner 是“沿用研究模型”的用户（§13.8）：身份所代表的所有者（节点侧＝被判调用所在会话的所有者；
+// 管理员按记录操作＝记录所有者）→ 本人（试一试/测试连接）→ 都没有（访问密钥、无主旧数据）＝最早的管理员
+// （与无主数据的会话开在首个管理员节点上一致）。
+func (c *Capability) judgeModelOwner(ctx context.Context) (string, error) {
+	identity, err := c.store.identityFor(ctx)
+	if err != nil {
+		return "", err
+	}
+	if identity.OwnerID != "" {
+		return identity.OwnerID, nil
+	}
+	if identity.UserID != "" {
+		return identity.UserID, nil
+	}
+	return c.store.firstAdmin(ctx)
 }
 
 // judgeAPIKey 解密已保存的自定义密钥；未设置为空串。

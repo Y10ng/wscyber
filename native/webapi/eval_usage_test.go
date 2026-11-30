@@ -243,25 +243,25 @@ func TestEvalUsageAttributionAmbiguousOrUnclaimed(t *testing.T) {
 	registry := newEvalClaimRegistry()
 	evaluation := agentprompt.EvaluationContext{Goal: "开始探索。", Criteria: "相同标准", Trace: "Turns: 1 | Messages: 3 | Context tokens: 1/2"}
 	prompt := "## Goal\n开始探索。\n\n## Acceptance Criteria\n相同标准\n\n## Execution Trace\nTurns: 1 | Messages: 3 | Context tokens: 1/2\n\n## 平台黑板\n\n同一黑板"
-	if _, ok := registry.match(prompt); ok {
+	if _, ok := registry.match(prompt, nil); ok {
 		t.Fatal("matched without claim")
 	}
 	registry.record("s-a", "ta", evaluation, "## 平台黑板\n\n同一黑板")
-	if claim, ok := registry.match(prompt); !ok || claim.taskID != "ta" || claim.sessionID != "s-a" {
+	if claim, ok := registry.match(prompt, nil); !ok || claim.taskID != "ta" || claim.sessionID != "s-a" {
 		t.Fatalf("unique claim = %+v %v", claim, ok)
 	}
 	// 黑板段不同：不命中。
-	if _, ok := registry.match(strings.Replace(prompt, "同一黑板", "别的黑板", 1)); ok {
+	if _, ok := registry.match(strings.Replace(prompt, "同一黑板", "别的黑板", 1), nil); ok {
 		t.Fatal("matched different board section")
 	}
 	// 两个会话的认领原文完全相同：不唯一 → 不归属。
 	registry.record("s-b", "tb", evaluation, "## 平台黑板\n\n同一黑板")
-	if claim, ok := registry.match(prompt); ok {
+	if claim, ok := registry.match(prompt, nil); ok {
 		t.Fatalf("ambiguous claim attributed: %+v", claim)
 	}
 	// 过期登记被清理。
 	registry.now = func() time.Time { return time.Now().Add(evalClaimTTL + time.Minute) }
-	if _, ok := registry.match(prompt); ok || len(registry.claims) != 0 {
+	if _, ok := registry.match(prompt, nil); ok || len(registry.claims) != 0 {
 		t.Fatalf("expired claims kept: %d", len(registry.claims))
 	}
 

@@ -20,6 +20,9 @@ const (
 	NotifyKindWeeklyDigest    = "weekly_digest"
 	// NotifyKindApprovalAutoRejected：无人值守任务需人工的操作被直接拒绝（AP1，复用“审批通知”开关 notify_approval）。
 	NotifyKindApprovalAutoRejected = "approval_auto_rejected"
+	// NotifyKindAutoVerifyNoModel：自动验证因任务所有者没有可用模型（或已停用）未发起（P6c，复用“计划运行失败”开关
+	// notify_schedule_failed——同属“后台运行失败”）。每个所有者每天至多一条。
+	NotifyKindAutoVerifyNoModel = "auto_verify_no_model"
 
 	notifyKeyApproval    = "approval:"
 	notifyKeyScheduleRun = "schedule_run:"
@@ -28,7 +31,7 @@ const (
 )
 
 // notifyOpsKinds：运营通知 kind（不关联候选/验证；内容存 webapi_notification_ops）。
-var notifyOpsKinds = map[string]bool{NotifyKindApprovalPending: true, NotifyKindScheduleFailed: true, NotifyKindWeeklyDigest: true, NotifyKindApprovalAutoRejected: true}
+var notifyOpsKinds = map[string]bool{NotifyKindApprovalPending: true, NotifyKindScheduleFailed: true, NotifyKindWeeklyDigest: true, NotifyKindApprovalAutoRejected: true, NotifyKindAutoVerifyNoModel: true}
 
 // notifyOpsSettingsModel 单行（id 固定 wecom），逻辑上属于企业微信推送配置。
 // weekly_digest_since：每周摘要开关最近一次由关变开的时间（notifyTime；关闭时为空）——更早的时间点不补发。

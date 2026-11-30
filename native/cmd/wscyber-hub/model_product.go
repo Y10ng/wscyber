@@ -3,24 +3,24 @@ package main
 import (
 	"context"
 	"errors"
-	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"sync"
 
 	"github.com/chainreactors/cyber/agent/provider"
+	agentsession "github.com/chainreactors/cyber/agent/session"
 	"github.com/chainreactors/cyber/aop"
 	"github.com/chainreactors/cyber/core/extension"
 	"github.com/chainreactors/cyber/core/namespaces"
 	coreproc "github.com/chainreactors/cyber/core/proc"
 	"github.com/chainreactors/cyber/core/telemetry"
-	cfg "github.com/chainreactors/cyber/pkg/config"
+	"github.com/chainreactors/cyber/core/types"
 	consoleapi "github.com/chainreactors/cyber/pkg/console/api"
 	"github.com/chainreactors/cyber/pkg/harness"
 	"github.com/chainreactors/cyber/pkg/node"
 	"github.com/chainreactors/cyber/pkg/profile"
 	"github.com/chainreactors/cyber/pkg/web/host"
+
+	"google.golang.org/protobuf/proto"
 
 	businesswebapi "wscyber/native/webapi"
 )
@@ -43,7 +43,13 @@ type productModelProfile struct {
 	namespaces *namespaces.Registry
 	protocols  *extension.Set
 	processes  *coreproc.Manager
-	desired    func() (provider.ProviderConfig, error)
+	runtime    *agentsession.Runtime
+	// desired 是节点期望的 Provider（P6c：所有者生效档，见 modelNodeManager）；非空时 ReloadProvider 忽略广播内容、
+	// 一律按 desired 解析（Hub 广播只当“该刷新了”的信号，TENANCY §13.4）。为空（单测直接装配）时按传入配置应用。
+	desired func() (provider.ProviderConfig, error)
+	// owner 是节点所有者（模型额度归属）；admit 在每个新轮次前核对所有者仍可用（停用即拒绝新轮次，§13.9 Q14）。
+	owner string
+	admit func(context.Context) error
 
 	closeMu  sync.Mutex // 串行整个 Load/Close，避免关闭后继续发布资源。
 	mu       sync.Mutex
@@ -62,6 +68,9 @@ func newProductModelProfile(request profile.Request, directory string, capabilit
 	}
 	session := *request.Session
 	session.NodeName, session.Logger = productModelNodeID, telemetry.NopLogger()
+	if request.Option != nil && request.Option.NodeID != "" {
+		session.NodeName = request.Option.NodeID
+	}
 	h, err := harness.New(harness.Config{
 		Base: harness.BaseConfig{
 			Directory: directory, Logger: telemetry.NopLogger(),
@@ -91,21 +100,72 @@ func (p *productModelProfile) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
+	p.runtime = runtime
 	p.processes, err = p.Processes()
 	if err != nil {
 		return err
 	}
 	p.namespaces = namespaces.New()
 	set, err := extension.New(p.namespaces, extension.Func{LoadFunc: func(scope *extension.Scope) error {
-		// 原生会话绑定 + 测试策略审批 Pending/Resolve（不绑定上游 guardrail.NewProtocol）。
-		return extension.Add(scope, append(runtime.NamespaceBindings(), p.capability.ApprovalBinding())...)
+		// 原生会话绑定（核心命名空间前加一道新轮次准入：无可用模型/所有者停用即拒绝）+ 原生命令 + 测试策略审批
+		// Pending/Resolve（不绑定上游 guardrail.NewProtocol）。
+		return extension.Add(scope,
+			aop.Shared(&aop.ProtocolMessage{}, p.handleCore),
+			aop.Shared(&types.CommandProtocolMessage{}, runtime.HandleCommandNamespace),
+			p.capability.ApprovalBinding())
 	}})
 	if err != nil {
 		return err
 	}
 	p.protocols = set
-	return set.Load(ctx)
+	if err := set.Load(ctx); err != nil {
+		return err
+	}
+	// 按所有者生效档应用 Provider（不等 Hub 广播：平台默认为空时上游首个广播会走“重建”而不调 ReloadProvider）。
+	if p.desired != nil {
+		if err := p.ReloadProvider(ctx, provider.ProviderConfig{}); err != nil {
+			// 应用失败不阻止节点上线：AgentStatus 报 ConfigError，新轮次被准入拒绝。
+			_ = err
+		}
+	}
+	return nil
 }
+
+// handleCore 是核心命名空间：RunTurn 先过准入（当前 Provider 存在、所有者仍启用），其余原样交给原生 Runtime。
+func (p *productModelProfile) handleCore(ctx context.Context, envelope *aop.Envelope, message proto.Message, send aop.SendFunc) error {
+	if value, ok := message.(*aop.ProtocolMessage); ok && value.GetRunTurnRequest() != nil {
+		if reason := p.turnDenied(ctx); reason != "" {
+			rejected := &aop.Rejection{Code: "FAILED_PRECONDITION", Message: reason}
+			return send(aop.Reply(envelope.Id, &aop.ProtocolMessage{Message: &aop.ProtocolMessage_RunTurnResponse{RunTurnResponse: &aop.RunTurnResponse{Outcome: &aop.RunTurnResponse_Rejected{Rejected: rejected}}}}))
+		}
+	}
+	return p.runtime.HandleCoreNamespace(ctx, envelope, message, send)
+}
+
+// turnDenied 返回新轮次被拒绝的原因（空＝放行）。
+func (p *productModelProfile) turnDenied(ctx context.Context) string {
+	if p.admit != nil {
+		if err := p.admit(ctx); err != nil {
+			return err.Error()
+		}
+	}
+	p.mu.Lock()
+	defer p.mu.Unlock()
+	if p.closing {
+		return "模型节点正在关闭，未发送模型请求"
+	}
+	state, err := p.Providers()
+	if err != nil {
+		return "模型节点尚未就绪，未发送模型请求"
+	}
+	if active, _ := state.Current(); active == nil {
+		return noModelTurnMessage
+	}
+	return ""
+}
+
+// noModelTurnMessage 是节点上无可用模型时新轮次的拒绝文案（与 webapi no_model 一致）。
+const noModelTurnMessage = "请先在「我的模型」里配置模型（当前没有可用模型，未发送模型请求）"
 
 func (p *productModelProfile) RegisterNamespaces(mux *aop.NamespaceMux) error {
 	return p.namespaces.Bind(mux)
@@ -143,6 +203,14 @@ func (p *productModelProfile) AgentStatus() *aop.AgentStatus {
 }
 
 func (p *productModelProfile) ReloadProvider(ctx context.Context, config provider.ProviderConfig) error {
+	if p.desired != nil {
+		// 不持锁读库：期望配置＝所有者生效档（忽略广播内容）。
+		desired, err := p.desired()
+		if err != nil {
+			return errors.New("无法读取所有者的模型配置；当前实例未被替换")
+		}
+		config = desired
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closing {
@@ -176,7 +244,8 @@ func (p *productModelProfile) ReloadProvider(ctx context.Context, config provide
 		return errors.New("无法构造模型供应商；当前实例未被替换")
 	}
 	// 只拦 ChatCompletion 中的上游评估调用（verdict），把其 usage 计入任务/全局用量；其余透传（见 webapi/eval_usage.go）。
-	client = p.capability.EvaluatorUsageProvider(client)
+	// P6c：标明节点所有者，评估/压缩用量记在所有者名下（TENANCY §13.6）。
+	client = p.capability.OwnedUsageProvider(client, p.owner)
 	if err := ctx.Err(); err != nil {
 		closeProductProvider(client)
 		return errors.New("节点配置应用已取消；旧实例不变")
@@ -229,52 +298,36 @@ func serveProductModelNode(ctx context.Context, config host.Config, stateDir, ke
 	if report == nil {
 		report = &modelNodeReport{}
 	}
-	directory, err := os.MkdirTemp(stateDir, "model-node-")
-	if err != nil {
+	// 旧全局模型配置（state-dir model-config/cyber.yaml）导入为平台默认档 + 首个管理员的个人档（§13.7），之后不再读。
+	if err := importLegacyModelConfig(ctx, stateDir, capability); err != nil {
 		return err
 	}
-	defer func() {
-		if report.ProfilesClosed != report.Profiles || !report.NoActiveProcesses {
-			return
-		}
-		err := os.RemoveAll(directory)
-		report.WorkspaceRemoved = err == nil
-		resultErr = errors.Join(resultErr, err)
-	}()
-	store := newModelConfigStore(stateDir)
-	store.committed = auditModelConfigCommit(capability)
-	capability.SetResearchModelReader(researchModelReader(store))
+	// 平台默认档：上游 ConfigService 仍是编辑入口（仅管理员），存数据库（§13.4）。
+	store := capability.PlatformConfigStore()
+	store.Committed = auditModelConfigCommit(capability)
+	capability.SetResearchModelReader(researchModelReaderFor(capability))
 	config.Management.ConfigStore = store
-	config.Management.ConfigAPI.Sections = store.native.Codec.Sections
-	var profiles []*productModelProfile
-	var nodeErr error
-	config.StartNode = func(nodeCtx context.Context, address string) error {
-		defer func() { report.NodeReturned = true }()
-		// 监听通配地址时改用 127.0.0.1 回连（见 nodeDialAddress）。
-		server := (&url.URL{Scheme: "http", Host: nodeDialAddress(address), User: url.User(key)}).String()
-		option := &cfg.Option{
-			Explicit:     map[string]bool{},
-			Context:      &cfg.Context{Directory: directory, Home: directory, Executable: filepath.Join(directory, "model-node"), LookupEnv: func(string) (string, bool) { return "", false }},
-			NodeOptions:  cfg.NodeOptions{NodeID: productModelNodeID, NodeName: productModelNodeID},
-			MiscOptions:  cfg.MiscOptions{DataDir: directory},
-			AgentOptions: cfg.AgentOptions{ServerURL: server, Timeout: 3600},
+	config.Management.ConfigAPI.Sections = host.SharedConfigCodec().Sections
+	manager := newModelNodeManager(capability, stateDir, key, []string{"wscyber.model.v1", "wscyber.webapi-http.v1"}, nil)
+	manager.build = func(request profile.Request, directory string, n *ownedNode) (ownedProfile, error) {
+		p, err := newProductModelProfile(request, directory, capability)
+		if err != nil {
+			return nil, err
 		}
-		err := node.RunWebSocketWithCapabilities(nodeCtx, func(request profile.Request) (profile.Profile, error) {
-			p, err := newProductModelProfile(request, directory, capability)
-			if err != nil {
-				return nil, err
-			}
-			p.desired = modelNodeDesired(store, option)
-			profiles = append(profiles, p)
-			return p, nil
-		}, option, telemetry.NopLogger(), "wscyber.model.v1", "wscyber.webapi-http.v1")
-		if err != nil && !errors.Is(err, context.Canceled) {
-			nodeErr = errors.New("正式原生模型节点退出失败；不输出含认证信息的底层错误")
-		}
-		return nodeErr
+		p.owner, p.desired, p.admit = n.owner, manager.desired(n), manager.admit(n)
+		return p, nil
 	}
-	resultErr = errors.Join(host.Serve(ctx, config), nodeErr)
-	return errors.Join(resultErr, closeProductModelProfiles(profiles, report))
+	capability.SetModelNodes(manager)
+	config.StartNode = manager.Serve
+	resultErr = host.Serve(ctx, config)
+	report.NodeReturned = true
+	profiles, dirs := manager.profilesAndDirs()
+	typed := make([]*productModelProfile, 0, len(profiles))
+	for _, p := range profiles {
+		typed = append(typed, p.(*productModelProfile))
+	}
+	resultErr = errors.Join(resultErr, closeProductModelProfiles(typed, report))
+	return errors.Join(resultErr, removeWorkspaces(dirs, report))
 }
 
 func closeProductModelProfiles(profiles []*productModelProfile, report *modelNodeReport) (resultErr error) {

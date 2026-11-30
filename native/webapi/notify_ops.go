@@ -535,6 +535,13 @@ func (c *Capability) buildOpsMessage(ctx context.Context, item notificationModel
 		}
 		markdown = composeOpsMarkdown("**【无人值守自动拒绝】"+capRunes(oneLine(payload.TaskTitle), opsTitleRunes)+"**",
 			[]opsField{{"> 工具：", payload.Tool}, {"> " + label, payload.Request}, {"> 原因：", payload.Reason}, {"> ", "无人值守任务中需人工审批的操作已直接拒绝、未执行"}}, tail)
+	case NotifyKindAutoVerifyNoModel:
+		tail := []string{}
+		if href := link("/?page=models"); href != "" {
+			tail = append(tail, "[去配置模型]("+href+")")
+		}
+		markdown = composeOpsMarkdown("**【自动验证未发起】"+capRunes(oneLine(payload.TaskTitle), opsTitleRunes)+"**",
+			[]opsField{{"> 原因：", payload.Reason}, {"> ", "配置好模型后可在任务里手动发起验证"}}, tail)
 	case NotifyKindWeeklyDigest:
 		markdown = composeDigestMarkdown(payload, link("/?page=overview"))
 	default:
@@ -627,4 +634,28 @@ func capBytes(content string) string {
 		cut--
 	}
 	return content[:cut] + "…"
+}
+
+// ---- auto_verify_no_model（P6c） ----
+
+// registerAutoVerifyNoModel 登记“自动验证因所有者无可用模型/已停用未发起”运营通知（开关 notify_schedule_failed）。
+// 去重键按所有者与本地日期：同一所有者一天至多一条（多个候选同时失败不刷屏）。失败只记日志（自动验证记录已落库）。
+func (c *Capability) registerAutoVerifyNoModel(ctx context.Context, task *Task, reason string) {
+	ops, err := c.opsSettings(ctx)
+	if err != nil || ops == nil || !ops.NotifyScheduleFailed {
+		return
+	}
+	owner := task.OwnerUserID
+	key := "auto_verify_no_model:" + owner + ":" + c.scheduleClock().In(c.scheduleLocation()).Format("2006-01-02")
+	if exists, err := c.store.notificationKeyExists(ctx, key); err != nil || exists {
+		return
+	}
+	message := "任务所有者没有可用模型（" + noModelMessage + "）"
+	if reason == runOwnerDisabled {
+		message = noModelOwnerUnavail
+	}
+	payload := opsPayload{TaskTitle: usageTitle(task.Objective), Reason: message}
+	if _, err := c.registerOps(ctx, NotifyKindAutoVerifyNoModel, key, task.ID, &notificationOpsModel{Title: payload.TaskTitle}, payload); err != nil {
+		log.Printf("webapi 自动验证：登记“无可用模型”运营通知失败（任务 %s）：%v", task.ID, err)
+	}
 }

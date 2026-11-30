@@ -29,6 +29,11 @@ var SharedTables = []string{
 	"webapi_judge_settings",
 }
 
+// UserTables 是按用户/平台的表（迁移 0014，TENANCY §13.3）：不带 tenant_id，属于用户（个人模型档、当前档）或平台
+// （平台默认档）。不参与租户/所有者一致性检查与所有者回填（webapi_model_profiles 的 owner_user_id 是 NOT NULL 的“档的主人”，
+// 不是业务数据所有者语义）。
+var UserTables = []string{"webapi_model_profiles", "webapi_user_models", "webapi_platform_model"}
+
 // sharedAuditActions：租户共享设置的审计动作（前缀以 "." 结尾时按前缀匹配）。这些事件不涉及任务/资产时
 // owner_user_id 写 ”（本租户成员都可见，§15.2、Q18）；审批规则只有“本租户范围”（不带任务/资产）的才共享。
 var sharedAuditActions = []string{"proxy.", "notify.settings", "notify.test", "vuln.sla", "judge.", "approval_rule."}
@@ -161,11 +166,12 @@ VALUES (?, ?, 'system', ?, 'user', ?, '', '', ?, ?, NULL, '', ?, ?)`,
 	return result, nil
 }
 
-// OwnedTables 列出 public 下有 owner_user_id 列的表（按名字排序）。
+// OwnedTables 列出 public 下有 owner_user_id 列的业务表（按名字排序；UserTables 除外）。
 func OwnedTables(ctx context.Context, db bun.IDB) ([]string, error) {
 	rows, err := db.QueryContext(ctx, `SELECT c.relname::text FROM pg_attribute AS a JOIN pg_class AS c ON c.oid = a.attrelid
 WHERE c.relnamespace = 'public'::regnamespace AND c.relkind IN ('r', 'p') AND a.attname = 'owner_user_id' AND a.attnum > 0 AND NOT a.attisdropped
-ORDER BY c.relname`)
+  AND c.relname::text NOT IN (?)
+ORDER BY c.relname`, bun.In(UserTables))
 	if err != nil {
 		return nil, err
 	}

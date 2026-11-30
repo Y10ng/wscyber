@@ -43,7 +43,7 @@ env -i PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8 \
 
 - `DB_URL_FILE`：属主私有（0600/0400）普通文件，单行 PostgreSQL 连接串（如 `~/.config/wscyber/pg-dev.url`，前提见 §0）。也可用环境变量 `WSCYBER_DATABASE_URL_FILE`（文件路径）或 `WSCYBER_DATABASE_URL`（连接串，读后即从进程环境删除）；优先级旗标 > 前者 > 后者，三者都没有则启动失败。连接串与口令不进日志/ready，ready 事件只给 `database` 的 host/port/database/user 与 `schema` 版本。
 - `KEY_FILE`：0600 普通文件，内容为访问密钥（节点与脚本 bearer 用，P6a 起不能用于浏览器登录）；`STATE_DIR` 首次须不存在，之后用同一目录重开（state-dir 只放凭据密钥、出口 CA、模型配置等文件，数据在库里；重开时库与 state-dir 要配套）。key 不放在 state/UI 目录内。
-- 不传 `--model-endpoint` 即正式模型节点；模型在页面“设置”中配置，保存不自动探测，“测试连接”才联网。
+- 不传 `--model-endpoint` 即正式模型节点。P6c 起研究模型**按用户**（见 §3.3）：每个用户在“我的模型”里配自己的模型档，管理员另可设平台默认档；保存不自动探测，“测试连接”才联网。
 - 停止：对 Hub PID 发 SIGTERM，等待 `stopped` 输出。不要两个进程共用一个 state 目录；同一个库第二个 Hub 会因单实例锁启动失败。
 
 ## 3.1 单二进制运行（`serve`，前端已嵌入）
@@ -122,7 +122,7 @@ curl -sS -b jar -H 'Content-Type: application/json' -d '{"current_password":"…
 curl -sS -b jar -X POST http://127.0.0.1:8080/api/auth/logout
 ```
 
-`GET /api/auth/session` 的 `tenants` 每项带 `owner_user`（工作区主人 `{id, username, display_name, disabled}`，运维租户为 null）与 `mine`（是否本人的工作区），`user.workspace_id` 是本人工作区。管理员的当前工作区保存在服务端会话里（登录时为自己的工作区；切换后该会话已连的 WebSocket 断开、重连即带新工作区）；普通用户固定在自己的工作区，带 `X-WSCyber-Tenant` 指向他租户 → 403 `tenant_header_not_allowed`。仅管理员：研究模型配置写入与探测（`ConfigService/UpdateConfig|ActivateProfile|TestLLM|ListModels|TestConnection`）、`/api/auth/agent-token`、节点 PTY、`/api/webapi/admin/*`；节点 WS 只认访问密钥。
+`GET /api/auth/session` 的 `tenants` 每项带 `owner_user`（工作区主人 `{id, username, display_name, disabled}`，运维租户为 null）与 `mine`（是否本人的工作区），`user.workspace_id` 是本人工作区。管理员的当前工作区保存在服务端会话里（登录时为自己的工作区；切换后该会话已连的 WebSocket 断开、重连即带新工作区）；普通用户固定在自己的工作区，带 `X-WSCyber-Tenant` 指向他租户 → 403 `tenant_header_not_allowed`。仅管理员：平台默认模型档写入与探测（`ConfigService/UpdateConfig|ActivateProfile|TestLLM|ListModels|TestConnection`；个人模型档见 §3.3）、`/api/auth/agent-token`、节点 PTY、`/api/webapi/admin/*`；节点 WS 只认访问密钥。
 
 **脚本/自动化**用访问密钥 bearer，并用请求头 `X-WSCyber-Tenant` 选租户：
 
@@ -145,9 +145,39 @@ curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
 - `/api/` 与 `/cyber.rpc.` 下无凭据一律 401。
 - 审计操作者：用户操作记 `actor_user_id` 与“显示名（用户名）”；访问密钥记 `system`/“访问密钥”；CLI 记“命令行”（见 `native/AUDIT.md`）。
 
+## 3.3 我的模型、平台默认与预览迁移（P6c，`native/TENANCY.md` §13、§16.1）
+
+公司给每人分配各自的模型 key、额度各算各的：**研究模型按用户配置**。每个用户（含管理员）有自己的模型档（多档、选一档为当前档），会话用**会话所有者**的模型（研究/验证/复测/报告/自动验证/计划/子 Agent/普通对话都一样；管理员对他人任务发起验证等仍用所有者的模型，审计记操作者为管理员）。
+
+**每个用户一个进程内模型节点**（节点 ID `wscyber-model-u-<用户 ID 前 12 位>`；首个管理员沿用旧节点 ID `wscyber-model-node`，升级前的会话仍绑在可用节点上）。节点只应用所有者的生效档：个人当前档 → （“允许使用平台默认”打开时）平台默认档 → 无可用模型。按需启动（`GET /api/webapi/me/model`、服务端发起会话时），Hub 启动只预启动近 7 天有会话的用户；不随空闲停止（旧会话下一轮要节点在线）；用户停用后立即拒绝新轮次、空闲后关闭其节点。普通用户只能在自己的节点上开会话（他人/外部节点 OpenSession → `PERMISSION_DENIED`），管理员不限。改档/切档提交即生效，**只影响之后的轮次**（进行中的轮次用已取的模型）。
+
+**无可用模型**：建任务/从资产发起/验证/复测等返回 409 `{"stage":"no_model","error":"请先在「我的模型」里配置模型；…"}`（管理员代他人操作时提示“所有者没有可用模型”）；在节点上直接发消息时轮次被拒、不发模型请求；计划任务本次记 `failed`（`no_model：…`）并登记 `schedule_failed` 运营通知；自动验证记 `failed(no_model)`、同修订不重试，并按“计划运行失败”开关登记一条“自动验证未发起”运营通知（每个所有者每天至多一条）。
+
+接口（只给登录用户本人；访问密钥没有个人模型 → 400 `user_required`；密钥只写不回显，只回 `api_key_set`）：
+
+```bash
+curl -sS -b jar http://127.0.0.1:8080/api/webapi/me/models                         # 我的档列表 + 当前档 + 平台默认摘要 + 生效来源 own/platform/none
+curl -sS -b jar -H 'Content-Type: application/json' -d '{"name":"主力","provider":"openai","base_url":"https://…/v1","api_key":"…","model":"…"}' \
+  http://127.0.0.1:8080/api/webapi/me/models                                        # 新建（名称本人内唯一，重名 409 name_taken）；第一档自动成为当前档
+curl -sS -b jar -X PUT -H 'Content-Type: application/json' -d '{"name":"主力","provider":"openai","base_url":"…","model":"…","timeout":60}' \
+  http://127.0.0.1:8080/api/webapi/me/models/mp_…                                   # 修改；api_key 省略＝保留原密钥
+curl -sS -b jar -X DELETE http://127.0.0.1:8080/api/webapi/me/models/mp_…          # 删当前档 → 当前档清空（回落平台默认或无模型）
+curl -sS -b jar -X PUT -H 'Content-Type: application/json' -d '{"active_profile_id":"mp_…"}' http://127.0.0.1:8080/api/webapi/me/model   # 切当前档（"" ＝不选）
+curl -sS -b jar http://127.0.0.1:8080/api/webapi/me/model                          # 生效档摘要 + 本人节点 node_id/online/ready（按需启动）
+curl -sS -b jar -X POST http://127.0.0.1:8080/api/webapi/me/models/mp_…/test       # 测试连接（发一次最小请求，用量记本人、不属任务）
+```
+
+**平台默认档（仅管理员）**：经上游配置接口（`ConfigService/GetConfig|UpdateConfig|ActivateProfile`，即原“模型”页）编辑，存数据库 `webapi_platform_model`（不再写 state-dir `cyber.yaml`；密钥加密存储）；普通用户写入 403。“允许没配模型的用户使用平台默认”开关**默认关闭**：`PUT /api/webapi/admin/platform-model/policy {"allow_users":true|false}`（规则对所有用户一致，管理员也一样）。`GET /api/webapi/admin/model-users` 列出各用户是否已配置、生效来源（own/platform/none）与生效档名称/供应商/模型、节点是否在运行，不含密钥。外部节点（“快速接入”）照旧收到平台默认档的配置下发。
+
+**审批判断模型“沿用研究模型”**＝沿用被判调用所在会话所有者的生效档；“试一试/测试连接”用当前登录用户的生效档；所有者无可用模型时判断不可用，按“不可用时”设置处理。
+
+**现有预览升级（schema 13 → 14）**：停 Hub → 换二进制 → 启动。迁移 0014 只建三张表。正式模式 Hub 启动时若 state-dir 有旧的 `model-config/cyber.yaml`：把它导入为**平台默认档**（开关关闭），并把其全部档复制为**最早的管理员的个人档**（当前档同 yaml 的当前档，节点 ID 沿用 `wscyber-model-node`），原文件改名 `cyber.yaml.imported`、之后不再读（开发期不另做备份）；stderr 一行提示。幂等：平台默认档已存在时只改名、不重复复制。库里还没有管理员时只导入平台默认档，首个管理员建出后（Hub 启动时或其节点首次启动前）自动补上个人档。升级后管理员原来的计划/自动验证照常以管理员的模型运行；普通用户从“我的模型”开始配。还没有任何管理员的新库（只用访问密钥的验收/测试）起一个“无主节点”（`wscyber-model-node`），用平台默认档。
+
+**资源（实测，演示环境，2026-11-30）**：每个模型节点是一套进程内 Harness（工具、出口端点、浏览器扩展、工作目录 `state-dir/model-node-u-…`），同在 Hub 进程内。Hub 起好 3 个节点（admin/alice/bob）时 RSS 约 277 MB；再按需起第 4 个空闲节点（carol）RSS 只增约 1 MB（空闲节点几乎不占内存，开销主要来自会话与工具实际运行）；4 个节点跑完 `model-demo` 与全部既有剧本后 RSS 约 320 MB（峰值约 350 MB）。节点数随“近 7 天有会话的用户”增长，内部平台规模可接受；用户多到需要时再加空闲回收。
+
 ## 4. 演示环境（全部测试数据）
 
-`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`，并经 Hub API 自动保存模型配置）。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。访问密钥在 `var/demo/access.key`（0600，脚本 bearer 用）。**演示用户（P7a 个人工作区）**：`up` 用 Hub CLI 建系统管理员 `admin`（首个管理员，接手 `default` 作为其个人工作区），再以 admin 的口令会话调管理接口 `POST /api/webapi/admin/users` 建 `alice`、`bob`、`carol`（各自的工作区 `ws-alice`、`ws-bob`、`ws-carol`），随机口令与工作区 ID 写 `var/demo/users.json`（0600，不打印到日志；`status` 打印该路径）；演示库里清掉了三名普通用户的“首次须改口令”标记，口令文件一直可用。浏览器用这些用户名口令登录：普通用户只见自己的工作区（数据与全部设置都是个人的）；admin 默认进自己的工作区，可切“全部用户”或某人的工作区。剧本默认用访问密钥 bearer（system 身份）在 `default`（admin 的工作区）里建数据——这些数据**没有所有者**（`owner_user_id` 为 NULL），只有管理员与访问密钥看得到。新建任务时 origin 填 `http://127.0.0.1:18080`。
+`python3 scripts/demo-stack.py up`：启动本地进程——模拟目标“演示库存 API” `http://127.0.0.1:18080`、按脚本回复的模拟模型 `http://127.0.0.1:18081/v1`、两个演示出口代理（SOCKS5 `18082`、HTTP CONNECT `18083`，见下）、模拟企业微信接收端（HTTPS `18084`，见 `tenant-demo`），以及独立临时 Hub `http://127.0.0.1:42460/`（走 `--model-endpoint` 受控分支；每次 `up` 新建 `var/demo/state-<时间戳>`）。**模型（P6c）**：`up` 以管理员经 Hub API 保存平台默认档（`demo-scripted-model`，“允许使用平台默认”保持关闭），并给 `admin`、`alice`、`bob` 各配一个个人模型档（`demo-scripted-model`、`demo-model-alice`、`demo-model-bob`，都指向同一个本机模拟模型）；`carol` 不配，用来演示“无可用模型”。本模式下个人档与平台默认档只能是 openai 兼容、地址为本机模拟端点、不设代理（保存即校验）。模拟模型对非默认 model 名的回复加前缀“【model 名】”，日志 `var/demo/model.log` 每行带 `model=`，便于核对“走了谁的模型”。数据库：`up` 用 `~/.config/wscyber/pg-dev.url` 的主机/角色/口令，以该角色重建库 `wscyber_demo`（`DROP … WITH (FORCE)` + `CREATE`，psql 凭据经 `PG*` 环境变量），演示连接串写 `var/demo/database.url`（0600）并以 `--database-url-file` 启动 Hub；`down` 不删库，下次 `up` 重建。访问密钥在 `var/demo/access.key`（0600，脚本 bearer 用）。**演示用户（P7a 个人工作区）**：`up` 用 Hub CLI 建系统管理员 `admin`（首个管理员，接手 `default` 作为其个人工作区），再以 admin 的口令会话调管理接口 `POST /api/webapi/admin/users` 建 `alice`、`bob`、`carol`（各自的工作区 `ws-alice`、`ws-bob`、`ws-carol`），随机口令与工作区 ID 写 `var/demo/users.json`（0600，不打印到日志；`status` 打印该路径）；演示库里清掉了三名普通用户的“首次须改口令”标记，口令文件一直可用。浏览器用这些用户名口令登录：普通用户只见自己的工作区（数据与全部设置都是个人的）；admin 默认进自己的工作区，可切“全部用户”或某人的工作区。剧本默认用访问密钥 bearer（system 身份）在 `default`（admin 的工作区）里建数据——这些数据**没有所有者**（`owner_user_id` 为 NULL），只有管理员与访问密钥看得到。新建任务时 origin 填 `http://127.0.0.1:18080`。
 
 - Hub 二进制默认用 `var/demo/wscyber-hub`，不存在时用 `var/wscyber-hub`，也可用 `--hub` 指定。日志在 `var/demo/{target,model,hub,proxy-socks5,proxy-http}.log`（代理连接记录另见 `proxy.log`），pid 在 `var/demo/pids.json`。
 - `status`；`fix on|off` 切换目标“已修复”模式（`/api/admin/config` 返回 401 或 200，供复测得出两种结论）；`down` 停止全部进程并释放端口。
@@ -158,6 +188,8 @@ curl -sS -X PUT http://127.0.0.1:42460/api/webapi/tasks/demo-1 \
 - **工作区与请求头**：脚本的 bearer 请求默认带 `X-WSCyber-Tenant: default`（admin 的工作区），`with as_tenant('<工作区>'):` 块内改带别的，`as_tenant('')` 不带（全部用户视图）；`with as_user('alice'):` 块内改用该演示用户的口令会话（HTTP 与 AOP WebSocket 都带 cookie）。
 - `tenant-idem`（P7a 改写）：alice、bob 以口令会话各在自己的工作区建任务并跑一次研究（登录即在自己的工作区、只见一个），交叉读对方任务/证据/候选/按会话查任务一律 404、任务列表不含对方、对方会话事件订阅 `WATCH_EVENTS_FAILED`、Connect `GetSession` NotFound、用对方任务 ID 新建 409 `id_taken`、普通用户切工作区 403；漏洞编号工作区内连号；admin 的会话列出各工作区主人，在自己的工作区看不到两人的任务、切“全部用户”两条都在且可读、新建 409 `tenant_required`、进入 bob 的工作区只见 bob 的；访问密钥带不存在的工作区头 400。打印逐项核对表，有失败非 0 退出。可重复运行。
 - `tenant-demo`（P5c → P7a 改写）：alice、bob 以口令会话在各自的工作区配企业微信 Webhook（指向 `up` 启动的本机模拟企业微信接收端 `https://127.0.0.1:18084/tenant/<工作区>/cgi-bin/webhook/send`，自签证书 `var/demo/wecom-mock.{crt,key}`，只有演示 Hub 经 `SSL_CERT_FILE=var/demo/hub-roots.pem`〔系统根 + 该证书〕信任它；收到的消息逐行记 `var/demo/wecom/<工作区>.jsonl`，图片只记 md5）、各一个资产与 cron 计划（自动验证开）；运维租户 `t-archived` 以访问密钥同样配好后归档；以 system 身份把三个计划的 `next_run_at` 拨到现在；等后台以资产所有者调度发起研究（任务归本人、落其工作区）→ 自动验证 → 推送，断言两人各自 Webhook 收到自己的新确认漏洞推送、不含对方资产/任务、推送记录与资产互相不可见；再把 `weekly_digest_since` 拨早，断言两人各收到恰好一份只含自己工作区资产的周报；归档租户无运行记录、计划保持到期、Webhook 无消息。最后 alice/carol 交叉核对用户间隔离：各建资产与任务（均归本人），alice 跑一次研究（会话归 alice、在其工作区）；carol 读 alice 的任务/证据/候选/资产/按会话查任务 404、列表只含自己的（不含访问密钥在 `default` 建的无主任务）、漏洞/用量/推送记录/审批/总览不含 alice 的数据、订阅与 Connect 被拒、ID 撞库 409；**设置全部个人**：alice 改 SLA 不影响 carol，carol 建的审批规则与代理档 alice 看不到、改不了（404），审计互不可见；admin 切“全部用户”后任务列表含两人的任务并带 `owner_user_id`，按记录改 alice 任务的设置后审计所有者是 alice、操作者是管理员、落 alice 的工作区。打印逐项核对表，有失败非 0 退出。可重复运行（每次新资产；重跑前清掉已登记的周报）。
+- `model-demo`（P6c 我的模型）：alice、bob 以口令会话核对各自有档（密钥不回显）、各自节点就绪且不同；各从资产发起任务（服务端开在本人节点）→ 研究 → 自动验证（后台以任务所有者开在本人节点）→ 一次普通对话（客户端用 `/me/model` 的本人节点）；按模拟模型日志断言 alice 的请求只打到 `demo-model-alice`、bob 的只打到 `demo-model-bob`；bob 在 alice 的节点 OpenSession 被拒；用量 `by_user` 各自只有自己且本轮增长、管理员全部用户视图按用户分开；alice 新建第二档并切换，同一对话下一轮走新档（切回并删除）；carol 无模型发起任务 409 `no_model`、`/me/model` 标明无可用模型、改平台开关 403；管理员打开“允许使用平台默认”后 carol 走平台默认档、`admin/model-users` 显示各人来源，关回后 carol 又无模型。打印逐项核对表，有失败非 0 退出。可重复运行。
+- 既有剧本（访问密钥 bearer、无主数据）P6c 起开在最早管理员（`admin`）的节点上、用 admin 的个人档（`demo-scripted-model`），行为不变；`tenant-idem`/`tenant-demo` 里 alice、bob 的研究开在各自节点上。
 - `proxy off|on`：只停止 / 重新启动两个演示代理（pid 写回 `pids.json`），演示“代理宕机”：此时经代理的请求记 `proxy_failed`、`sent=false`、`proxy_connect_failed`，回合照常结束。
 - `proxy-demo`：经 Hub API 跑出口代理全链并打印每步“期望/实际/通过”摘要——建（或同名复用）代理档 `演示 SOCKS5`、`演示 HTTP` 并测试连通（另建临时错口令档演示 `proxy_auth_failed` 后删除，及代理拒绝非白名单目标 `proxy_target_refused`）；任务 origin `http://inventory.lab.example` 出口设 `演示 SOCKS5` 跑研究（证据均标注经代理）；同任务改 `演示 HTTP` 跑终端 curl（路径 B，靶场 allowed 并标注，18089 仍 denied）；g) 剧本“代理演示·工具”：终端里不读代理变量的原始 TCP（`python3 -I` socket 到 `inventory.lab.example:80`，经 proxychains）与 `curl -sk https://inventory.lab.example/api/health`，出口记录含 `CONNECT tcp://inventory.lab.example:80` 且标注代理（PX1b）；h) 剧本“代理演示·HTTPS”：`webapi_http` 访问 `https://inventory.lab.example/api/health` 照常完成、证据 `tls_warning=tls_unknown_authority`、工具结果首行固定提示；任务 origins 为 `http://inventory.lab.example` 与 `https://inventory.lab.example`；全局默认设 SOCKS5 时任务级“直连”对照（本机 DNS 失败、无标注）；`proxy off` 后同任务再发一次请求验证 fail-closed，随后 `proxy on`；最后全局默认回直连，保留代理档与任务供页面查看。可重复运行。模拟模型的可选剧本标记“代理演示·单请求”“代理演示·终端”“代理演示·工具”“代理演示·HTTPS”可出现在首条或同一会话后续用户消息中，不影响其它剧本。
 

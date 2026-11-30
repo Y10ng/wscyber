@@ -533,6 +533,16 @@ func (c *Capability) Routes(api *managementapi.API) []web.Route {
 		{Pattern: "GET /api/webapi/admin/users/{id}", Handler: http.HandlerFunc(c.handleAdminUserGet)},
 		{Pattern: "PUT /api/webapi/admin/users/{id}", Handler: http.HandlerFunc(c.handleAdminUserUpdate)},
 		{Pattern: "POST /api/webapi/admin/users/{id}/password", Handler: http.HandlerFunc(c.handleAdminUserPassword)},
+		// 我的模型（TENANCY §13.5，按用户；与所选工作区无关）。
+		{Pattern: "GET /api/webapi/me/models", Handler: http.HandlerFunc(c.handleMeModels)},
+		{Pattern: "POST /api/webapi/me/models", Handler: http.HandlerFunc(c.handleMeModelCreate)},
+		{Pattern: "PUT /api/webapi/me/models/{id}", Handler: http.HandlerFunc(c.handleMeModelUpdate)},
+		{Pattern: "DELETE /api/webapi/me/models/{id}", Handler: http.HandlerFunc(c.handleMeModelDelete)},
+		{Pattern: "POST /api/webapi/me/models/{id}/test", Handler: http.HandlerFunc(c.handleMeModelTest)},
+		{Pattern: "GET /api/webapi/me/model", Handler: http.HandlerFunc(c.handleMeModelGet)},
+		{Pattern: "PUT /api/webapi/me/model", Handler: http.HandlerFunc(c.handleMeModelSelect)},
+		{Pattern: "GET /api/webapi/admin/model-users", Handler: http.HandlerFunc(c.handleAdminModelUsers)},
+		{Pattern: "PUT /api/webapi/admin/platform-model/policy", Handler: http.HandlerFunc(c.handleAdminModelPolicy)},
 	}
 	// 全部租户视图下按路由分类处理（TENANCY §4.2、§7.2，见 route_tenancy.go）。
 	for index := range routes {

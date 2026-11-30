@@ -27,11 +27,8 @@ func TestMigrate0013OnPreviousWithData(t *testing.T) {
 	if _, err := execAs(ctx, db, "system", "default", `INSERT INTO webapi_tasks (id, known_info, objective, origins_json, initial_session_id, created_at) VALUES ('task-old', '', '', '[]', 'sess-old', 'x')`); err != nil {
 		t.Fatal(err)
 	}
-	if result, err := pgschema.Migrate(ctx, db); err != nil || len(result.Applied) != 1 || result.Applied[0] != "0013" {
+	if result, err := pgschema.MigrateUpTo(ctx, db, "0013"); err != nil || len(result.Applied) != 1 || result.Applied[0] != "0013" {
 		t.Fatalf("应用 0013: %v %v", result.Applied, err)
-	}
-	if err := pgschema.RequireCurrent(ctx, db); err != nil {
-		t.Fatal(err)
 	}
 	// 迁移本身不改数据：default 仍无主、管理员仍无工作区。
 	if got := ownerOf(t, db, `SELECT COALESCE(workspace_user_id, '-') || '|' || name FROM tenants WHERE id = 'default'`); got != "-|默认租户" {

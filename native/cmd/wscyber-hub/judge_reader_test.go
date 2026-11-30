@@ -8,7 +8,7 @@ import (
 func TestResearchModelReaderReadsActiveProfile(t *testing.T) {
 	store := newModelConfigStore(t.TempDir())
 	read := researchModelReader(store)
-	config, err := read(t.Context())
+	config, err := read(t.Context(), "")
 	if err != nil || config.Model != "" || config.APIKey != "" {
 		t.Fatalf("empty store = %+v %v", config, err)
 	}
@@ -21,7 +21,7 @@ func TestResearchModelReaderReadsActiveProfile(t *testing.T) {
 	if err := store.CommitDistributeConfig(t.Context(), prepared); err != nil {
 		t.Fatal(err)
 	}
-	config, err = read(t.Context())
+	config, err = read(t.Context(), "")
 	if err != nil || config.Model != "h4a-config-a" || config.APIKey != key || config.Provider != "openai" || config.BaseURL != "http://127.0.0.1:1/judge-not-running/v1" {
 		t.Fatalf("active profile = %+v %v", config.Model, err)
 	}
@@ -32,7 +32,7 @@ func TestResearchModelReaderReadsActiveProfile(t *testing.T) {
 	if err := store.CommitDistributeConfig(t.Context(), prepared); err != nil {
 		t.Fatal(err)
 	}
-	if config, err = read(t.Context()); err != nil || config.Model != "h4a-config-b" {
+	if config, err = read(t.Context(), ""); err != nil || config.Model != "h4a-config-b" {
 		t.Fatalf("switched profile = %+v %v", config.Model, err)
 	}
 }

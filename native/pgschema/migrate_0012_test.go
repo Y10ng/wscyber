@@ -38,7 +38,7 @@ func TestMigrate0012OnPreviousWithData(t *testing.T) {
 			t.Fatalf("%s: %v", query, err)
 		}
 	}
-	if result, err := pgschema.Migrate(ctx, db); err != nil || len(result.Applied) != 2 || result.Applied[0] != "0012" {
+	if result, err := pgschema.Migrate(ctx, db); err != nil || len(result.Applied) != 3 || result.Applied[0] != "0012" || result.Applied[2] != "0014" {
 		t.Fatalf("应用 0012: %v %v", result.Applied, err)
 	}
 	if err := pgschema.RequireCurrent(ctx, db); err != nil {

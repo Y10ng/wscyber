@@ -53,6 +53,15 @@ type UsageModel struct {
 	UsageTotals
 }
 
+// UsageUser 是“按用户”的一行（P6c，TENANCY §13.6）：模型额度按人，用量按会话/节点所有者归属。
+// UserID 为空＝无所有者（访问密钥建的或升级前未回填的数据，以及无法归属的平台级调用）。
+type UsageUser struct {
+	UserID      string `json:"user_id"`
+	Username    string `json:"username"`
+	DisplayName string `json:"display_name"`
+	UsageTotals
+}
+
 type UsageTask struct {
 	TaskID string `json:"task_id"`
 	Title  string `json:"title"`
@@ -80,6 +89,7 @@ type UsageReport struct {
 	ByModel       []UsageModel    `json:"by_model"`
 	ByTask        *[]UsageTask    `json:"by_task,omitempty"`
 	BySession     *[]UsageSession `json:"by_session,omitempty"`
+	ByUser        []UsageUser     `json:"by_user"`
 	SkippedEvents int             `json:"skipped_events"`
 }
 
@@ -271,7 +281,7 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 			return nil, nil
 		}
 	}
-	report := &UsageReport{Timezone: localZoneName(), ByDay: []UsageDay{}, ByModel: []UsageModel{}}
+	report := &UsageReport{Timezone: localZoneName(), ByDay: []UsageDay{}, ByModel: []UsageModel{}, ByUser: []UsageUser{}}
 
 	var taskIDs []string
 	if taskID != "" {
@@ -288,6 +298,7 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 	days := map[string]*UsageTotals{}
 	models := map[string]*UsageTotals{}
 	tasks := map[string]*UsageTotals{}
+	users := map[string]*UsageTotals{}
 	bucket := func(m map[string]*UsageTotals, key string) *UsageTotals {
 		if m[key] == nil {
 			m[key] = &UsageTotals{}
@@ -297,9 +308,10 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 	// 按会话的键：会话 ID + 登记表自带角色（评估调用与其研究会话分行显示）。
 	type sessionKey struct{ session, role string }
 	bySessionRole := map[sessionKey]*UsageTotals{}
-	report.SkippedEvents, err = s.scanUsage(ctx, sessions, taskIDs, start, end, nil, func(session, role, task string, at time.Time, usage *aop.TokenUsage) {
+	report.SkippedEvents, err = s.scanUsage(ctx, sessions, taskIDs, start, end, nil, func(session, role, task, owner string, at time.Time, usage *aop.TokenUsage) {
 		at = at.In(time.Local)
 		report.Totals.add(usage)
+		bucket(users, owner).add(usage)
 		bucket(days, at.Format("2006-01-02")).add(usage)
 		bucket(models, usage.GetModel()).add(usage)
 		if taskID != "" {
@@ -325,6 +337,17 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 	}
 	sort.Slice(report.ByModel, func(i, j int) bool {
 		return byTotalDesc(report.ByModel[i].UsageTotals, report.ByModel[j].UsageTotals, report.ByModel[i].Model, report.ByModel[j].Model)
+	})
+	names, err := s.userNames(ctx, users)
+	if err != nil {
+		return nil, err
+	}
+	for user, totals := range users {
+		name := names[user]
+		report.ByUser = append(report.ByUser, UsageUser{UserID: user, Username: name[0], DisplayName: name[1], UsageTotals: *totals})
+	}
+	sort.Slice(report.ByUser, func(i, j int) bool {
+		return byTotalDesc(report.ByUser[i].UsageTotals, report.ByUser[j].UsageTotals, report.ByUser[i].UserID, report.ByUser[j].UserID)
 	})
 	if taskID != "" {
 		list := []UsageSession{}
@@ -355,6 +378,29 @@ func (s *taskStore) Usage(ctx context.Context, taskID string, from, to time.Time
 		report.ByTask = &list
 	}
 	return report, nil
+}
+
+// userNames 在 system("") 下取用户名与显示名（用量“按用户”展示用；只回调用者本就能看到其用量的用户）。
+func (s *taskStore) userNames(ctx context.Context, users map[string]*UsageTotals) (map[string][2]string, error) {
+	out := map[string][2]string{}
+	ids := make([]string, 0, len(users))
+	for id := range users {
+		if id != "" {
+			ids = append(ids, id)
+		}
+	}
+	if len(ids) == 0 {
+		return out, nil
+	}
+	err := s.queryRows(scanCtx(ctx), func(rows *sql.Rows) error {
+		var id, username, display string
+		if err := rows.Scan(&id, &username, &display); err != nil {
+			return err
+		}
+		out[id] = [2]string{username, display}
+		return nil
+	}, `SELECT id, username, display_name FROM users WHERE id IN (?)`, bun.In(ids))
+	return out, err
 }
 
 // byTotalDesc 按 total 降序，同值按键升序保证输出确定。

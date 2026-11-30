@@ -427,14 +427,42 @@ func (c *Capability) startSession(ctx context.Context, sessionID, subject string
 		return false, launchFail(http.StatusInternalServerError, "first_message", err.Error(), result)
 	}
 
+	// 会话用所有者的模型（TENANCY §13.2）：已有会话＝会话所有者，新会话＝身份代表的所有者（本人/记录所有者/后台对象所有者）。
+	// 无所有者（访问密钥、未回填旧数据）＝最早的管理员（其节点即 P6c 之前唯一的正式节点）。
+	// 所有者停用或无可用模型 → 不发起（409 no_model；后台据此记失败）。只在装了模型节点管理器时检查（fixture/单测沿用旧行为）。
+	owner := sessionOwner(ctx)
+	if session != nil {
+		if scope, err := c.store.sessionScope(ctx, sessionID); err == nil && scope.OwnerID != "" {
+			owner = scope.OwnerID
+		}
+	}
+	if c.modelNodes() != nil {
+		if reason, err := c.ownerCanRun(ctx, owner); err != nil {
+			return false, launchFail(http.StatusInternalServerError, "select_node", "暂不能核对所有者的模型配置，"+subject+"已保存但未启动；可重试", result)
+		} else if reason == runNoModel {
+			return false, noModelLaunchFail(ctx, owner, subject, result)
+		} else if reason == runOwnerDisabled {
+			return false, launchFail(http.StatusConflict, "no_model", noModelOwnerUnavail+"；"+subject+"已保存但未启动", result)
+		}
+	}
 	var node *types.AgentView
 	if session != nil {
 		node = findAgent(agents, session.GetNodeId())
+		if node == nil && c.modelNodes() != nil && owner != "" {
+			// 节点按需启动（§13.4）：已存在会话找不到节点时先拉起所有者节点（Hub 重启后旧会话）。
+			if nodeID, err := c.modelNodes().Ensure(ctx, owner); err == nil && nodeID == session.GetNodeId() {
+				node = findAgent(c.launcher.Agents(), nodeID)
+			}
+		}
 		if node == nil {
 			return false, launchFail(http.StatusConflict, "run_turn", "会话绑定的节点 "+session.GetNodeId()+" 当前不在线，"+subject+"与会话已保存但未启动；节点上线后重试", result)
 		}
 	} else {
-		node = pickWebAPINode(agents)
+		var nodeID string
+		node, nodeID, err = c.nodeForOwner(ctx, owner, agents)
+		if err != nil {
+			return false, launchFail(http.StatusConflict, "select_node", "所有者的模型节点 "+nodeID+" 未能启动，"+subject+"已保存但未启动；可重试", result)
+		}
 		if node == nil {
 			return false, launchFail(http.StatusConflict, "select_node", "当前没有已提供 webapi_http 工具的在线节点，"+subject+"已保存但未启动；请先启动或连接模型节点后重试", result)
 		}

@@ -60,3 +60,18 @@ func (a *Auth) authenticator() RequestAuthenticator {
 	}
 	return accessKeyAuthenticator{key: a.accessKey}
 }
+
+// NodeAuthorizer 是认证器可选实现的节点归属检查（P6c，native/TENANCY.md §13.4）：Application WS 的 OpenSession
+// 只能开在调用者有权使用的节点上（普通用户＝自己的模型节点；admin/system 不限）。认证器未实现时不限制。
+type NodeAuthorizer interface {
+	AllowNode(identity Identity, nodeID string) bool
+}
+
+// allowNode 按已装入认证器判定节点归属；未装入或未实现 NodeAuthorizer 时放行（与 P6c 之前一致）。
+func (a *Auth) allowNode(identity Identity, nodeID string) bool {
+	if a == nil {
+		return true
+	}
+	authorizer, ok := a.authenticator().(NodeAuthorizer)
+	return !ok || authorizer.AllowNode(identity, nodeID)
+}

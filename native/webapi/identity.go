@@ -365,8 +365,9 @@ func sessionParent(event agenthooks.SessionEvent) string {
 	return event.SessionID
 }
 
-// usageCtx 是评估/压缩用量登记的身份（TENANCY §2.2、§3.6）：认领到会话 → system(会话租户)；
-// 认领不到（并发无法确定）→ system("")，用量行 tenant_id 为 NULL（平台级，仅管理员全部租户视图可见）。
+// usageCtx 是评估/压缩用量登记的身份（TENANCY §2.2、§3.6、§13.6）：认领到会话 → system(会话租户)+会话所有者；
+// 认领不到但知道节点所有者（P6c 每用户一个模型节点）→ system(所有者工作区)+所有者；都没有（外部节点、无管理器）
+// → system("")，用量行 tenant_id 为 NULL（平台级，仅管理员全部租户视图可见）。
 func (c *Capability) usageCtx(ctx context.Context, sessionID string) context.Context {
 	ctx = context.WithoutCancel(ctx)
 	if _, ok := webservice.IdentityFrom(ctx); ok {
@@ -377,7 +378,51 @@ func (c *Capability) usageCtx(ctx context.Context, sessionID string) context.Con
 			return scope.bind(ctx) // P6a2：用量行所有者＝会话所有者（有任务时随任务继承）
 		}
 	}
+	if owner := nodeOwnerFrom(ctx); owner != "" {
+		tenant, err := c.store.userTenant(ctx, owner)
+		if err == nil && tenant != "" {
+			return recordScope{TenantID: tenant, OwnerID: owner}.bind(ctx)
+		}
+		// 所有者没有工作区（0013 之前的管理员尚未回填）：平台级，带所有者（§13.6“管理员节点上匹配不到”）。
+		return webservice.WithIdentity(ctx, webservice.Identity{Role: identityRoleSystem, OwnerID: owner})
+	}
 	return webservice.WithSystem(ctx, "")
+}
+
+type nodeOwnerKey struct{}
+
+// withNodeOwner 标明本次模型调用发生在哪个用户的模型节点上（用量归属用）。
+func withNodeOwner(ctx context.Context, ownerUserID string) context.Context {
+	return context.WithValue(ctx, nodeOwnerKey{}, ownerUserID)
+}
+
+func nodeOwnerFrom(ctx context.Context) string {
+	owner, _ := ctx.Value(nodeOwnerKey{}).(string)
+	return owner
+}
+
+// ownedBy 返回“会话属于本节点所有者”的过滤（无节点所有者＝不过滤）；会话所有者查不到时不接受。
+func (c *Capability) ownedBy(ctx context.Context) func(string) bool {
+	owner := nodeOwnerFrom(ctx)
+	if owner == "" {
+		return nil
+	}
+	return func(sessionID string) bool {
+		scope, err := c.store.sessionScope(context.WithoutCancel(ctx), sessionID)
+		return err == nil && scope.OwnerID == owner
+	}
+}
+
+// userTenant 在 system("") 下读用户的工作区（users.tenant_id；NULL 读成 ""）。
+func (s *taskStore) userTenant(ctx context.Context, userID string) (string, error) {
+	var tenant sql.NullString
+	err := s.read(scanCtx(ctx), func(ctx context.Context, db bun.IDB) error {
+		return db.QueryRowContext(ctx, `SELECT tenant_id FROM users WHERE id = ?`, userID).Scan(&tenant)
+	})
+	if errors.Is(err, sql.ErrNoRows) {
+		return "", nil
+	}
+	return tenant.String, err
 }
 
 // currentTenantClause 把单行设置读取收窄到当前身份的租户（TENANCY §3.4）：RLS 下 system("")/

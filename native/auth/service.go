@@ -45,7 +45,28 @@ type Service struct {
 
 	// SweepInterval：在线连接复核周期（CLI 停用/改口令、归档、过期后踢掉已连 WebSocket）；测试可调小。
 	SweepInterval time.Duration
+
+	// nodeAuthorizer：OpenSession 节点归属（P6c，TENANCY §13.4；由 webapi 装入，nil＝不限）。
+	nodeMu         sync.RWMutex
+	nodeAuthorizer func(webservice.Identity, string) bool
 }
+
+// SetNodeAuthorizer 装入节点归属检查（webapi 模型节点管理器就绪时调用）。
+func (s *Service) SetNodeAuthorizer(allow func(webservice.Identity, string) bool) {
+	s.nodeMu.Lock()
+	s.nodeAuthorizer = allow
+	s.nodeMu.Unlock()
+}
+
+// AllowNode 实现 overlay webservice.NodeAuthorizer：Application WS 的 OpenSession 只能开在调用者能用的节点上。
+func (s *Service) AllowNode(identity webservice.Identity, nodeID string) bool {
+	s.nodeMu.RLock()
+	allow := s.nodeAuthorizer
+	s.nodeMu.RUnlock()
+	return allow == nil || allow(identity, nodeID)
+}
+
+var _ webservice.NodeAuthorizer = (*Service)(nil)
 
 // PasswordVerifier 是口令校验扩展点（§6.2）：以后 LDAP/企业微信只替换校验与用户来源，
 // 会话/租户/角色逻辑不变。默认实现核对 users.password_hash（argon2id）。

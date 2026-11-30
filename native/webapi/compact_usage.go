@@ -75,8 +75,8 @@ func (t *compactionTracker) observe(event *aop.Event) {
 	}
 }
 
-// only 返回唯一正在压缩的会话；零个或多个返回 false。
-func (t *compactionTracker) only() (string, bool) {
+// only 返回唯一正在压缩的会话；零个或多个返回 false。keep 非空时只考虑它接受的会话（本节点所有者的会话）。
+func (t *compactionTracker) only(keep func(sessionID string) bool) (string, bool) {
 	if t == nil {
 		return "", false
 	}
@@ -88,6 +88,9 @@ func (t *compactionTracker) only() (string, bool) {
 	for sessionID, startedAt := range t.active {
 		if now.Sub(startedAt) > compactionTTL {
 			delete(t.active, sessionID)
+			continue
+		}
+		if keep != nil && !keep(sessionID) {
 			continue
 		}
 		found = sessionID
@@ -120,7 +123,7 @@ func (c *Capability) recordCompactionUsage(ctx context.Context, request *provide
 		return
 	}
 	var sessionID, taskID string
-	if session, ok := c.compactions.only(); ok {
+	if session, ok := c.compactions.only(c.ownedBy(ctx)); ok {
 		sessionID = session
 		lookup, cancel := context.WithTimeout(c.usageCtx(ctx, session), 5*time.Second)
 		task, err := c.store.egressTaskForSession(lookup, session) // 研究/验证/复测/子 Agent/报告会话 → 所属任务

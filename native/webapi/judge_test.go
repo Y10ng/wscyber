@@ -467,7 +467,7 @@ func TestJudgeHTTPDenyRecordsDeniedAndCache(t *testing.T) {
 	saveJudgeRow(t, capability, judgeSettingsModel{ID: judgeSettingsID, Enabled: true, Source: judgeSourceResearch, Provider: judgeProviderOpenAI,
 		TimeoutSeconds: 3, Strictness: judgeStandard, OnError: gateReview, UpdatedAt: notifyTime(time.Now())})
 	// 沿用研究模型：注入读取函数（替身作为研究模型连接）。
-	capability.SetResearchModelReader(func(context.Context) (provider.ProviderConfig, error) {
+	capability.SetResearchModelReader(func(context.Context, string) (provider.ProviderConfig, error) {
 		return provider.ProviderConfig{Provider: "openai", BaseURL: stub.server.URL + "/v1", APIKey: "sk-research-synthetic", Model: "research-synthetic"}, nil
 	})
 	// deny：webapi_http 记 denied（sent=false），不锁轮。
@@ -618,11 +618,11 @@ func TestJudgeNotReadyKeepsHuman(t *testing.T) {
 	}
 	// 研究模型读取返回空配置 → ready=false；有配置 → ready=true。
 	putJudge(t, j.f, `{"enabled":true,"source":"research_model"}`)
-	j.c.SetResearchModelReader(func(context.Context) (provider.ProviderConfig, error) { return provider.ProviderConfig{}, nil })
+	j.c.SetResearchModelReader(func(context.Context, string) (provider.ProviderConfig, error) { return provider.ProviderConfig{}, nil })
 	if _, view, _ := j.f.do("GET", "/api/webapi/judge", ""); view["ready"] != false || !strings.Contains(view["ready_reason"].(string), "研究模型尚未配置") {
 		t.Fatalf("empty research = %v", view)
 	}
-	j.c.SetResearchModelReader(func(context.Context) (provider.ProviderConfig, error) {
+	j.c.SetResearchModelReader(func(context.Context, string) (provider.ProviderConfig, error) {
 		return provider.ProviderConfig{Provider: "openai", BaseURL: j.stub.server.URL + "/v1", APIKey: "sk-research", Model: "research-m"}, nil
 	})
 	if _, view, raw := j.f.do("GET", "/api/webapi/judge", ""); view["ready"] != true || view["active"] != true || view["research_model"].(map[string]any)["model"] != "research-m" || strings.Contains(raw, "sk-research") {

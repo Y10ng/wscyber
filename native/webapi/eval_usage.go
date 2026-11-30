@@ -97,8 +97,9 @@ func (r *evalClaimRegistry) pruneLocked(now time.Time) {
 	}
 }
 
-// match 返回评估请求唯一对应的认领；零条或多条命中返回 false。
-func (r *evalClaimRegistry) match(prompt string) (evalClaim, bool) {
+// match 返回评估请求唯一对应的认领；零条或多条命中返回 false。keep 非空时只考虑它接受的会话（P6c：只看本节点
+// 所有者的会话——评估调用发生在哪个节点就是谁的模型，他人节点上的会话不可能是本次评估的来源）。
+func (r *evalClaimRegistry) match(prompt string, keep func(sessionID string) bool) (evalClaim, bool) {
 	if r == nil || prompt == "" {
 		return evalClaim{}, false
 	}
@@ -107,6 +108,9 @@ func (r *evalClaimRegistry) match(prompt string) (evalClaim, bool) {
 	r.pruneLocked(r.now())
 	var found []evalClaim
 	for _, claim := range r.claims {
+		if keep != nil && !keep(claim.sessionID) {
+			continue
+		}
 		hit := len(claim.fragments) > 0
 		for _, fragment := range claim.fragments {
 			if !strings.Contains(prompt, fragment) {
@@ -152,7 +156,7 @@ func (c *Capability) recordEvaluatorUsage(ctx context.Context, request *provider
 		return
 	}
 	var sessionID, taskID string
-	if claim, ok := c.evalClaims.match(evaluatorPrompt(request)); ok {
+	if claim, ok := c.evalClaims.match(evaluatorPrompt(request), c.ownedBy(ctx)); ok {
 		sessionID, taskID = claim.sessionID, claim.taskID
 	}
 	model := usage.GetModel()
@@ -183,7 +187,26 @@ func (c *Capability) EvaluatorUsageProvider(inner provider.Provider) provider.Pr
 	if inner == nil {
 		return nil
 	}
-	base := &evalUsageProvider{inner: inner, record: c.recordEvaluatorUsage, compact: c.recordCompactionUsage}
+	return c.OwnedUsageProvider(inner, "")
+}
+
+// OwnedUsageProvider 同 EvaluatorUsageProvider，并标明节点所有者（P6c，TENANCY §13.6）：评估/压缩调用发生在
+// 哪个用户的模型节点就记在谁名下——归属会话只在该所有者的会话里找；找不到会话时记在所有者的工作区（带所有者）。
+// ownerUserID 为空＝不按所有者（外部节点/旧行为）。
+func (c *Capability) OwnedUsageProvider(inner provider.Provider, ownerUserID string) provider.Provider {
+	if inner == nil {
+		return nil
+	}
+	record, compact := c.recordEvaluatorUsage, c.recordCompactionUsage
+	if ownerUserID != "" {
+		record = func(ctx context.Context, request *provider.ChatCompletionRequest, usage *aop.TokenUsage) {
+			c.recordEvaluatorUsage(withNodeOwner(ctx, ownerUserID), request, usage)
+		}
+		compact = func(ctx context.Context, request *provider.ChatCompletionRequest, usage *aop.TokenUsage) {
+			c.recordCompactionUsage(withNodeOwner(ctx, ownerUserID), request, usage)
+		}
+	}
+	base := &evalUsageProvider{inner: inner, record: record, compact: compact}
 	if streaming, ok := inner.(provider.StreamingProvider); ok {
 		return &evalUsageStreamingProvider{evalUsageProvider: base, streaming: streaming}
 	}

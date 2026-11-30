@@ -8,7 +8,10 @@
 //     GetSession，不可见 → COMMAND_FAILED（session not found）；
 //   - PTY（节点终端＝Hub 主机 shell）：连接身份不是 admin/system → PTY_DENIED；
 //   - ListEvents：上游 Sessions.ListEvents 不先查会话、直接按 session_id 读事件（RLS 下他租户为空列表），
-//     这里先 GetSession，不可见 → LIST_EVENTS_FAILED（与 Run/Cancel/Close 的 NOT_FOUND 语义一致）。
+//     这里先 GetSession，不可见 → LIST_EVENTS_FAILED（与 Run/Cancel/Close 的 NOT_FOUND 语义一致）；
+//   - OpenSession 节点归属（P6c，TENANCY §13.4）：node_id 必须是调用者能用的节点（认证器 NodeAuthorizer：
+//     普通用户只能用自己的模型节点，外部/他人节点拒绝；admin/system 不限）→ 否则拒绝回执 PERMISSION_DENIED。
+//     ResetSession 不经本文件（Connect SessionService），新会话由上游开在原会话节点上，见 TENANCY §14.6。
 
 package service
 
@@ -137,6 +140,11 @@ func (s *Service) serveApplication(connection *aopconn.Connection, registerNames
 			workers.Add(1)
 			go func() {
 				defer workers.Done()
+				if identity, ok := IdentityFrom(ctx); ok && !s.auth.allowNode(identity, payload.OpenSessionRequest.GetNodeId()) {
+					rejected := &aop.Rejection{Code: "PERMISSION_DENIED", Message: "node belongs to another user; open sessions on your own model node"}
+					_ = send(envelope.Id, "", &aop.ProtocolMessage{Message: &aop.ProtocolMessage_OpenSessionResponse{OpenSessionResponse: &aop.OpenSessionResponse{Outcome: &aop.OpenSessionResponse_Rejected{Rejected: rejected}}}})
+					return
+				}
 				response, err := sessions.OpenSession(ctx, envelope.Id, payload.OpenSessionRequest)
 				if err != nil {
 					fail(envelope.Id, "OPEN_SESSION_FAILED", err)

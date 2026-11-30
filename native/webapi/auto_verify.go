@@ -378,6 +378,17 @@ func (c *Capability) launchAutoVerification(ctx context.Context, task *Task, can
 		}
 		return
 	}
+	// 任务所有者没有可用模型（P6c）：本次记 failed(no_model)，同修订不重试；所有者配好模型后可人工发起验证。
+	if c.modelNodes() != nil {
+		if reason, err := c.ownerCanRun(ctx, task.OwnerUserID); err == nil && reason != runOK {
+			logNoModel("自动验证", task.ID, task.OwnerUserID)
+			if finishErr := c.store.finishAutoVerifyRun(ctx, run.ID, autoVerifyFailed, reason); finishErr != nil {
+				log.Printf("webapi 自动验证：记录失败尝试出错（%s）：%v", run.ID, finishErr)
+			}
+			c.registerAutoVerifyNoModel(ctx, task, reason)
+			return
+		}
+	}
 	if err := c.startVerificationSession(withSystemActor(ctx, auditNameAutoVerify), task, candidate.FindingID, candidate.RevisionID, run.VerificationID); err != nil {
 		kind := "start"
 		var launchErr *AssetLaunchError

@@ -6,8 +6,6 @@ import (
 	"errors"
 	"net/netip"
 	"net/url"
-	"os"
-	"path/filepath"
 	"reflect"
 	"strings"
 	"sync"
@@ -151,8 +149,13 @@ type modelNodeProfile struct {
 	runtime    *agentsession.Runtime
 	processes  *coreproc.Manager
 
-	// desired只读唯一ConfigStore，装配后不变；不是第二份期望状态。
-	desired  func() (provider.ProviderConfig, error)
+	// desired 是节点期望的 Provider（P6c：所有者生效档，由节点管理器装好）；非空时 ReloadProvider 忽略广播内容、
+	// 一律按 desired 解析。单测直接装配时可为只读 ConfigStore 的解析函数。
+	desired func() (provider.ProviderConfig, error)
+	// managed：由按所有者的节点管理器装配（ReloadProvider 用 desired，Load 后主动应用）。
+	managed  bool
+	owner    string
+	admit    func(context.Context) error
 	mu       sync.Mutex // 发布与开始关闭共用；不在此锁内等待session排空。
 	closeMu  sync.Mutex // 串行整个 Load/Close，避免关闭后继续发布资源。
 	closing  bool
@@ -172,6 +175,9 @@ func newModelNodeProfile(request profile.Request, directory, endpoint string, ca
 	p := &modelNodeProfile{endpoint: endpoint, capability: capability}
 	session := *request.Session
 	session.NodeName, session.SkipBaseSkills, session.Logger = modelNodeID, true, telemetry.NopLogger()
+	if request.Option != nil && request.Option.NodeID != "" {
+		session.NodeName = request.Option.NodeID
+	}
 	session.MaxPending = 1
 	h, err := harness.New(harness.Config{
 		Base: harness.BaseConfig{
@@ -220,7 +226,13 @@ func (p *modelNodeProfile) Load(ctx context.Context) error {
 	if err != nil {
 		return err
 	}
-	return p.protocols.Load(ctx)
+	if err := p.protocols.Load(ctx); err != nil {
+		return err
+	}
+	if p.managed {
+		_ = p.ReloadProvider(ctx, provider.ProviderConfig{}) // 应用失败由 AgentStatus 报告，新轮次被准入拒绝
+	}
+	return nil
 }
 
 func (p *modelNodeProfile) RegisterNamespaces(mux *aop.NamespaceMux) error {
@@ -279,21 +291,6 @@ func modelNodeDesired(store webservice.ConfigStore, option *cfg.Option) func() (
 	}
 }
 
-// researchModelReader 是审批判断模型“沿用研究模型”的配置读取（AP2，见 webapi/judge.go）：每次判断现读已保存的模型配置，
-// 取当前启用的 LLM 档；未保存（模型或密钥为空）时判断模型 ready=false。只读，不创建 Provider、不发请求。
-func researchModelReader(store webservice.ConfigStore) businesswebapi.ResearchModelReader {
-	return func(ctx context.Context) (provider.ProviderConfig, error) {
-		_, _, value, err := store.GetDistributeConfig(ctx)
-		if err != nil {
-			return provider.ProviderConfig{}, err
-		}
-		if value == nil || value.GetLlm() == nil {
-			return provider.ProviderConfig{}, nil
-		}
-		return cloneModelNodeConfig(cfg.ProviderConfigFromProto(value.GetLlm())), nil
-	}
-}
-
 func cloneModelNodeConfig(config provider.ProviderConfig) provider.ProviderConfig {
 	if config.Images != nil {
 		images := *config.Images
@@ -303,6 +300,13 @@ func cloneModelNodeConfig(config provider.ProviderConfig) provider.ProviderConfi
 }
 
 func (p *modelNodeProfile) ReloadProvider(ctx context.Context, config provider.ProviderConfig) error {
+	if p.managed && p.desired != nil {
+		desired, err := p.desired()
+		if err != nil {
+			return errors.New("无法读取所有者的模型配置；当前实例未被替换")
+		}
+		config = desired
+	}
 	p.mu.Lock()
 	defer p.mu.Unlock()
 	if p.closing {
@@ -442,6 +446,11 @@ func (p *modelNodeProfile) handleCore(ctx context.Context, envelope *aop.Envelop
 	value, _ := message.(*aop.ProtocolMessage)
 	reason := "本机模型节点仅接受无扩展Open/Run及Cancel/Close；Run须1至3回合，不支持模型覆盖、eval或continue"
 	allowed := modelNodeCoreAllowed(value)
+	if allowed && value.GetRunTurnRequest() != nil && p.admit != nil {
+		if err := p.admit(ctx); err != nil {
+			allowed, reason = false, err.Error()
+		}
+	}
 	if allowed && value.GetRunTurnRequest() != nil {
 		p.mu.Lock()
 		state, err := p.Providers()
@@ -453,7 +462,7 @@ func (p *modelNodeProfile) handleCore(ctx context.Context, envelope *aop.Envelop
 		}
 		p.mu.Unlock()
 		if !allowed {
-			reason = "本机节点未应用有效模型配置或正在关闭；未发送模型请求"
+			reason = noModelTurnMessage
 		}
 	}
 	if allowed {
@@ -474,57 +483,57 @@ func serveModelNode(ctx context.Context, config host.Config, stateDir, key, endp
 	if report == nil {
 		report = &modelNodeReport{}
 	}
-	directory, err := os.MkdirTemp(stateDir, "model-node-")
-	if err != nil {
-		return err
-	}
-	defer func() {
-		if report.ProfilesClosed != report.Profiles || !report.NoActiveProcesses {
-			return // 未排空不删仍被使用的工作区，由操作者按本次归属处理。
+	// 本机受控验收：平台默认档与个人档同样存数据库，按所有者各起一个节点（§13.4“演示/测试模式”）；
+	// 本模式的模型端点只能是启动参数给的本机模拟端点（平台默认档与个人档都校验）。
+	store := capability.PlatformConfigStore()
+	store.Committed = auditModelConfigCommit(capability)
+	store.Validate = func(value *types.DistributeConfig) error {
+		for _, entry := range value.GetLlm().GetProviders() {
+			if entry.GetProvider() != provider.ProviderOpenAI || entry.GetBaseUrl() != endpoint || entry.GetProxy() != "" ||
+				strings.TrimSpace(entry.GetModel()) == "" || strings.TrimSpace(entry.GetApiKey()) == "" {
+				return webapi.Errorf(webapi.CodeInvalidArgument, "%s", errModelNodeConfig)
+			}
 		}
-		err := os.RemoveAll(directory)
-		report.WorkspaceRemoved = err == nil
-		resultErr = errors.Join(resultErr, err)
-	}()
-	store := newModelNodeConfigStore(stateDir, endpoint)
-	store.committed = auditModelConfigCommit(capability)
-	capability.SetResearchModelReader(researchModelReader(store))
+		return nil
+	}
+	capability.SetModelEndpointRule(func(base, providerName, proxy string) error {
+		if providerName != provider.ProviderOpenAI || base != endpoint || proxy != "" {
+			return errModelNodeConfig
+		}
+		return nil
+	})
+	capability.SetResearchModelReader(researchModelReaderFor(capability))
 	config.Management.ConfigStore = store
-	config.Management.ConfigAPI.Sections = store.native.Codec.Sections
-	// RuntimeLLM/InitialProfile/BuildProfile均不安装；只广播原始store配置。
+	config.Management.ConfigAPI.Sections = host.SharedConfigCodec().Sections
+	// RuntimeLLM/InitialProfile/BuildProfile均不安装；节点只按所有者生效档应用。
 	config.Extensions = append(config.Extensions, modelProbeDenialExtension())
-	var profiles []*modelNodeProfile
-	var nodeErr error
-	config.StartNode = func(nodeCtx context.Context, address string) error {
-		defer func() { report.NodeReturned = true }()
-		server := (&url.URL{Scheme: "http", Host: address, User: url.User(key)}).String()
-		option := &cfg.Option{
-			Explicit:     map[string]bool{},
-			Context:      &cfg.Context{Directory: directory, Home: directory, Executable: filepath.Join(directory, "model-node"), LookupEnv: func(string) (string, bool) { return "", false }},
-			NodeOptions:  cfg.NodeOptions{NodeID: modelNodeID, NodeName: modelNodeID},
-			MiscOptions:  cfg.MiscOptions{DataDir: directory},
-			AgentOptions: cfg.AgentOptions{ServerURL: server, Timeout: 3600},
+	manager := newModelNodeManager(capability, stateDir, key, []string{"wscyber.local-model.v1", "wscyber.webapi-http.v1"}, nil)
+	manager.build = func(request profile.Request, directory string, n *ownedNode) (ownedProfile, error) {
+		n.mu.Lock()
+		built := len(n.profiles)
+		n.mu.Unlock()
+		if built >= 2 {
+			return nil, errors.New("本机节点不支持额外运行图重建")
 		}
-		err := node.RunWebSocketWithCapabilities(nodeCtx, func(request profile.Request) (profile.Profile, error) {
-			if len(profiles) >= 2 {
-				return nil, errors.New("本机节点不支持额外运行图重建")
-			}
-			p, err := newModelNodeProfile(request, directory, endpoint, capability)
-			if err != nil {
-				return nil, err
-			}
-			p.desired = modelNodeDesired(store, option)
-			profiles = append(profiles, p)
-			return p, nil
-		}, option, telemetry.NopLogger(), "wscyber.local-model.v1", "wscyber.webapi-http.v1")
-		if err != nil && !errors.Is(err, context.Canceled) {
-			nodeErr = errors.New("本机原生模型节点退出失败；不输出含认证信息的底层错误")
+		p, err := newModelNodeProfile(request, directory, endpoint, capability)
+		if err != nil {
+			return nil, err
 		}
-		return nodeErr
+		p.managed, p.owner, p.desired, p.admit = true, n.owner, manager.desired(n), manager.admit(n)
+		return p, nil
 	}
-	resultErr = errors.Join(host.Serve(ctx, config), nodeErr)
+	capability.SetModelNodes(manager)
+	config.StartNode = manager.Serve
+	resultErr = host.Serve(ctx, config)
+	report.NodeReturned = true
 	// host已取消并等待StartNode；这里再核原生关闭，失败可重试排空，不提前关client。
-	return errors.Join(resultErr, closeModelNodeProfiles(profiles, report))
+	profiles, dirs := manager.profilesAndDirs()
+	typed := make([]*modelNodeProfile, 0, len(profiles))
+	for _, p := range profiles {
+		typed = append(typed, p.(*modelNodeProfile))
+	}
+	resultErr = errors.Join(resultErr, closeModelNodeProfiles(typed, report))
+	return errors.Join(resultErr, removeWorkspaces(dirs, report))
 }
 
 func closeModelNodeProfiles(profiles []*modelNodeProfile, report *modelNodeReport) (resultErr error) {

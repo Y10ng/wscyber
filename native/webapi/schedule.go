@@ -280,6 +280,15 @@ func (c *Capability) processDueSchedule(ctx context.Context, item assetScheduleM
 	} else if !available {
 		return false, record("", ScheduleRunFailed, "资产所有者已停用，计划未发起")
 	}
+	// 所有者没有可用模型（P6c，§13.2、§15.6）：本次失败并登记 schedule_failed，不换用他人模型。
+	if c.modelNodes() != nil {
+		if reason, err := c.ownerCanRun(ctx, item.OwnerUserID); err != nil {
+			return false, err
+		} else if reason == runNoModel {
+			logNoModel("计划", item.AssetID, item.OwnerUserID)
+			return false, record("", ScheduleRunFailed, "no_model：资产所有者没有可用模型（"+noModelMessage+"），计划未发起")
+		}
+	}
 	taskID := scheduleTaskID(item.AssetID, scheduledFor)
 	_, err = c.LaunchAssetTask(withSystemActor(ctx, auditNameSchedule), item.AssetID, taskID, AssetLaunchOptions{})
 	if err != nil {
