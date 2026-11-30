@@ -22,6 +22,8 @@ env -i PATH=/usr/bin:/bin HOME=/nonexistent LANG=C.UTF-8 var/wscyber-hub --local
 
 前端增量构建工作区：`var/ui-work`（见 `native/RUNNING.md`）。
 
+**发布 v0.1.0（11-30 用户要求，已完成）：** Docker Hub `yong29/wscyber`（标签 `0.1.0`/`0.1`/`latest`，digest `sha256:9cb55bf8…`，Linux amd64、含 Chromium、非 root 10001）；GitHub `Y10ng/wscyber` main 与标签 `v0.1.0` 已推送。安装最短路径：`docker compose up -d` 后 `docker compose exec hub wscyber-hub user add --admin --username admin`；升级 `docker compose pull && docker compose up -d`。单二进制安装包 `dist/v0.1.0/wscyber-hub_v0.1.0_linux_amd64.tar.gz`（42MB，含 SHA256SUMS/release.json，版本 `v0.1.0` commit `24c7c39d`）。构建：`scripts/release-build.py v0.1.0`（版本须与 HEAD 标签一致；`WSCYBER_DEBIAN_MIRROR` 可换 apt 源）。验证：单二进制对本机 PG 起 `serve`（health 200、首页 200、SIGTERM→stopped），compose 全栈起（ready `version=v0.1.0`、`browser=/usr/bin/chromium`、schema 14、healthy、建两个管理员）。环境事实：本机 Docker Hub 直连不可达，推送走代理 `192.168.157.1:9567` + `crane`（`docker save` 后 `crane push`），daemon 镜像拉取用已配置镜像源。未做：GitHub Release 附件上传（本机无 gh/无 token，安装包目前在 `dist/` 本地）。
+
 **已知问题：**
 - 原生终端等工具无强制出口；只有 `webapi_http` 强制 origin（roadmap B2）。
 - 历史记录的事件持久化偶发 5s 写锁超时（原测试名已不存在）：09d559f 后整包 `-count=3` 前后均 0 失败，未复现；IMMEDIATE 不保证外部写锁超 5s 时不 BUSY。
