@@ -20,8 +20,11 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
 FIRST = ("按 {task} 执行本片。headless 运行，没人能实时回答：有歧义就写进 {result} 的“问题”段并停止。"
          "工作区可能已有本片之前中断留下的改动（看 git status/diff），在其基础上继续。"
-         "先用3-5行复述理解，再开工；完成后写 {result} 并结束。")
+         "先用3-5行复述理解（写在本目录 recap.md，不要写进 {result}），再开工；全部完成后才写 {result} 并结束。")
 AGAIN = "继续"
+
+# 最近一轮是否以 API 错误（额度/限流/网关）结束；由 show() 设置，main() 判断。
+last_api_error = {"text": ""}
 
 
 def show(line: str, log) -> None:
@@ -42,6 +45,8 @@ def show(line: str, log) -> None:
                 print(f"  → {block.get('name')} {arg[:160]}", flush=True)
     elif kind == "result":
         print(f"[轮结束] subtype={event.get('subtype')} is_error={event.get('is_error')}", flush=True)
+        text = str(event.get("result", ""))
+        last_api_error["text"] = text if event.get("is_error") and text.startswith("API Error") else ""
 
 
 def main() -> int:
@@ -84,6 +89,13 @@ def main() -> int:
         for line in proc.stdout:
             show(line, log)
         code = proc.wait()
+        if last_api_error["text"]:
+            # 网关额度/限流等 API 错误：不算完成，等一段时间同会话续跑（result.md 可能只是早期复述）。
+            wait = 600
+            print(f"API 错误（{last_api_error['text'][:80]}），{wait}s 后续跑。", flush=True)
+            last_api_error["text"] = ""
+            time.sleep(wait)
+            continue
         if os.path.isfile(result) and os.path.getsize(result) > 0:
             print(f"已交回 {result}，结束。", flush=True)
             return 0
