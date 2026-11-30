@@ -3,11 +3,12 @@ import { useTranslation } from 'react-i18next'
 import { Gauge, Loader2 } from 'lucide-react'
 import { Button, Dialog, DialogContent } from '@cyber/ui'
 import { cn } from '@cyber/theme'
-import { getWebApiUsage, type WebApiUsageReport } from '../api'
+import { getWebApiUsage, useAuthSession, type WebApiUsageReport } from '../api'
 import {
   UsageCompactTable,
   UsageTotalsRow,
   compactRowFrom,
+  formatUsageTokens,
 } from './WebApiUsageShared'
 import { DialogFooterRow, DialogHeaderRow } from './ui-dialog'
 
@@ -45,6 +46,9 @@ function shiftDays(day: string, delta: number): string {
 // → 合计一行 → 按日期（降序）→ 按任务（可点跳转）→ 按模型。只读、不轮询、无费用。
 export default function WebApiUsageDialog({ open, onClose, onOpenTask }: Props) {
   const { t } = useTranslation('chat')
+  const authSession = useAuthSession()
+  // P6d：只有管理员在“全部用户”视图看到按用户表；普通用户只看自己。
+  const showByUser = authSession?.user.role === 'admin' && authSession.tenant === null
   const [range, setRange] = useState<RangeMode>('7d')
   const [from, setFrom] = useState('')
   const [to, setTo] = useState('')
@@ -198,6 +202,35 @@ export default function WebApiUsageDialog({ open, onClose, onOpenTask }: Props) 
                     rows={daysDesc.map((day) => compactRowFrom(day.day, day.day, day))}
                   />
                 </section>
+                {showByUser && (report.by_user?.length ?? 0) > 0 && (
+                  <section aria-label={t('webapi.usageByUser')} className="space-y-1.5">
+                    <h2 className="text-[14px] font-semibold text-foreground">{t('webapi.usageByUser')}</h2>
+                    <table className="w-full border-separate border-spacing-0 text-left">
+                      <thead>
+                        <tr>
+                          <th scope="col" className="border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageUser')}</th>
+                          <th scope="col" className="w-[80px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageCallsFull')}</th>
+                          <th scope="col" className="w-[90px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageInput')}</th>
+                          <th scope="col" className="w-[90px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageOutput')}</th>
+                          <th scope="col" className="w-[100px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageTotal')}</th>
+                        </tr>
+                      </thead>
+                      <tbody>
+                        {(report.by_user ?? []).map((user) => (
+                          <tr key={user.user_id || user.username} className="h-[30px]">
+                            <td className="border-b border-border/40 px-2 text-[12px] text-foreground">
+                              <span className="block truncate">{user.display_name || user.username}</span>
+                            </td>
+                            <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-muted-foreground">{formatUsageTokens(user.calls)}</td>
+                            <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.input_tokens)}</td>
+                            <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.output_tokens)}</td>
+                            <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.total_tokens)}</td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </section>
+                )}
                 <section aria-label={t('webapi.usageByTask')} className="space-y-1.5">
                   <h2 className="text-[14px] font-semibold text-foreground">{t('webapi.usageByTask')}</h2>
                   <UsageCompactTable

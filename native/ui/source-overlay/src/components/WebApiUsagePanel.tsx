@@ -10,6 +10,7 @@ import {
   getWebApiUsage,
   getWebApiVerificationBySession,
   listWebApiSubsessions,
+  useAuthSession,
   type WebApiTask,
   type WebApiUsageReport,
 } from '../api'
@@ -34,6 +35,8 @@ const ROLE_ORDER: Record<string, number> = { research: 0, evaluator: 1, compacto
 // 只读，进入视图与手动刷新时加载；不轮询。不显示费用（无价格依据）。
 export default function WebApiUsagePanel({ task, onViewExecution }: Props) {
   const { t } = useTranslation('chat')
+  const authSession = useAuthSession()
+  const showByUser = authSession?.user.role === 'admin' && authSession.tenant === null
   const [report, setReport] = useState<WebApiUsageReport | null>(null)
   const [loading, setLoading] = useState(false)
   const [error, setError] = useState('')
@@ -227,6 +230,33 @@ export default function WebApiUsagePanel({ task, onViewExecution }: Props) {
                 </tbody>
               </table>
             </section>
+            {showByUser && (report.by_user?.length ?? 0) > 0 && (
+              <section aria-label={t('webapi.usageByUser')} className="workspace-card">
+                <h2 className="px-3 py-2.5 text-[13px] font-medium text-foreground">{t('webapi.usageByUser')}</h2>
+                <table className="w-full border-separate border-spacing-0 text-left">
+                  <thead>
+                    <tr>
+                      <th scope="col" className="border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageUser')}</th>
+                      <th scope="col" className="w-[80px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageCallsFull')}</th>
+                      <th scope="col" className="w-[90px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageInput')}</th>
+                      <th scope="col" className="w-[90px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageOutput')}</th>
+                      <th scope="col" className="w-[100px] border-b border-border bg-[var(--bg-subtle)] px-2 py-1.5 text-right text-[12px] font-semibold text-[var(--text-secondary)]">{t('webapi.usageTotal')}</th>
+                    </tr>
+                  </thead>
+                  <tbody>
+                    {(report.by_user ?? []).map((user) => (
+                      <tr key={user.user_id || user.username} className="h-[30px]">
+                        <td className="border-b border-border/40 px-2 text-[12px] text-foreground"><span className="block truncate">{user.display_name || user.username}</span></td>
+                        <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-muted-foreground">{formatUsageTokens(user.calls)}</td>
+                        <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.input_tokens)}</td>
+                        <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.output_tokens)}</td>
+                        <td className="border-b border-border/40 px-2 text-right font-mono text-[12px] tabular-nums text-foreground">{formatUsageTokens(user.total_tokens)}</td>
+                      </tr>
+                    ))}
+                  </tbody>
+                </table>
+              </section>
+            )}
             <div className="grid grid-cols-1 gap-3 max-sm:gap-2 min-[900px]:grid-cols-2">
               <section aria-label={t('webapi.usageByModel')} className="workspace-card">
                 <h2 className="px-3 py-2.5 text-[13px] font-medium text-foreground">{t('webapi.usageByModel')}</h2>

@@ -13,6 +13,7 @@ import {
   deleteChatSession,
   executeChatCommand,
   getChatSession,
+  getMyModel,
   getWebApiReport,
   getWebApiRetest,
   getWebApiVerification,
@@ -33,14 +34,14 @@ import {
   sendChatMessage,
   subscribeAOPEvents,
 } from '../api'
-import type { AgentView, AOPEvent, AOPSession, ChatSendOptions, SessionRecord, WebApiFindingDetail, WebApiReportDetail, WebApiReportItem, WebApiReportSaveResult, WebApiReportSummary, WebApiRetestDetail, WebApiRetestSaveResult, WebApiRetestSummary, WebApiTask, WebApiVerificationDetail, WebApiVerificationSaveResult, WebApiVerificationSummary } from '../api'
+import type { AgentView, AOPEvent, AOPSession, ChatSendOptions, MyModelStatus, SessionRecord, WebApiFindingDetail, WebApiReportDetail, WebApiReportItem, WebApiReportSaveResult, WebApiReportSummary, WebApiRetestDetail, WebApiRetestSaveResult, WebApiRetestSummary, WebApiTask, WebApiVerificationDetail, WebApiVerificationSaveResult, WebApiVerificationSummary } from '../api'
 import {
   isRootPath,
   parseRoute,
   setSessionRoute,
   type RouteMode,
 } from '../lib/route'
-import { findAgentByNode, findWebApiHttpNode, isLocalModelAgent } from '../lib/session-agent'
+import { findAgentByNode, isLocalModelAgent } from '../lib/session-agent'
 import { buildWebApiReportFirstMessage } from '../lib/report-message'
 import { buildWebApiRetestFirstMessage } from '../lib/retest-message'
 import { scopeMessage, scopeRequirement } from '../lib/scope-message'
@@ -355,6 +356,11 @@ export function useChatSession() {
   const { t } = useTranslation('chat')
   const [agents, setAgents] = useState<AgentView[]>([])
   const [selectedNodeID, setSelectedNodeID] = useState<string | null>(null)
+  // P6d：自己的模型状态（节点/生效档）缓存；节点选择一律优先它。
+  const [myModel, setMyModel] = useState<MyModelStatus | null>(null)
+  const [modelRequired, setModelRequired] = useState(false)
+  const myModelRef = useRef<MyModelStatus | null>(null)
+  const agentsRef = useRef<AgentView[]>([])
   const [sessionFilters, setSessionFilters] = useState(readSessionFilters)
   const sessionQueryVersion = useRef(0)
   const [sessions, setSessions] = useState<SessionRecord[]>([])
@@ -476,14 +482,55 @@ export function useChatSession() {
   const refreshAgents = useCallback(async () => {
     try {
       const list = sortAgentsByNode(await listAgents())
+      agentsRef.current = list
       setAgents(list)
       setSelectedNodeID((current) => {
         // node_id survives reconnects. Keep an absent selection so a temporary
         // disconnect does not silently retarget the operator to another node.
         return current || list[0]?.hello?.nodeId || null
       })
-    } catch {}
+      return list
+    } catch { return agentsRef.current }
   }, [])
+
+  // P6d：缓存自己的模型状态（当前生效档 + 自己的模型节点）。启动时拉取一次，
+  // 切档后由 App 调 refreshMyModel；节点未就绪时由 resolveModelNode 再刷一次名册。
+  const refreshMyModel = useCallback(async () => {
+    try {
+      const next = await getMyModel()
+      myModelRef.current = next
+      setMyModel(next)
+      setModelRequired(next.source === 'none')
+      return next
+    } catch {
+      return myModelRef.current
+    }
+  }, [])
+
+  useEffect(() => { void refreshMyModel() }, [refreshMyModel])
+
+  // 新建会话的节点一律用“我的模型节点”，不再从多用户共享名册里挑。
+  // source=none 时返回提示文案（missing=true，界面显示“去配置”）；节点暂不在
+  // 名册时刷新一次名册再试，仍无则“你的模型节点未就绪”。
+  async function resolveModelNode(): Promise<{ nodeID: string | null; error: string; missing: boolean }> {
+    let status = myModelRef.current
+    if (!status) status = (await refreshMyModel()) ?? null
+    if (!status) return { nodeID: null, error: t('shell.myModelNodeNotReady'), missing: false }
+    if (status.source === 'none') {
+      return { nodeID: null, error: status.message || t('shell.myModelRequiredMessage'), missing: true }
+    }
+    const inRoster = (id: string, list: AgentView[]) => !!id && list.some((agent) => agent.hello?.nodeId === id)
+    const wanted = status.node?.node_id || ''
+    if (inRoster(wanted, agentsRef.current)) return { nodeID: wanted, error: '', missing: false }
+    await Promise.allSettled([refreshAgents(), refreshMyModel()])
+    status = myModelRef.current
+    if (status?.source === 'none') {
+      return { nodeID: null, error: status.message || t('shell.myModelRequiredMessage'), missing: true }
+    }
+    const retryID = status?.node?.node_id || wanted
+    if (inRoster(retryID, agentsRef.current)) return { nodeID: retryID, error: '', missing: false }
+    return { nodeID: null, error: t('shell.myModelNodeNotReady'), missing: false }
+  }
 
   const refreshSessions = useCallback(async () => {
     const version = ++sessionQueryVersion.current
@@ -688,10 +735,19 @@ export function useChatSession() {
   }
 
   async function handleCreateSession(nodeID: string) {
+    // P6d：忽略调用方给的共享名册节点，统一开在自己的模型节点上。
+    void nodeID
+    const resolved = await resolveModelNode()
+    const targetID = resolved.nodeID
+    if (!targetID) {
+      if (resolved.missing) setModelRequired(true)
+      setError(resolved.error)
+      return
+    }
     try {
-      const session = await createChatSession(nodeID)
-      sessionNodeRef.current.set(session.id, nodeID)
-      setSelectedNodeID(nodeID)
+      const session = await createChatSession(targetID)
+      sessionNodeRef.current.set(session.id, targetID)
+      setSelectedNodeID(targetID)
       await refreshSessions()
       await activateSession(session.id, 'push')
     } catch (err: any) {
@@ -743,6 +799,14 @@ export function useChatSession() {
   async function handleSendMessage(content: string, opts?: ChatSendOptions & { sessionID?: string; continueSession?: boolean }): Promise<boolean> {
     const submissionScope = opts?.sessionID || activeSessionRef.current
     if ((!content.trim() && !opts?.images?.length) || submittingSessions.current.has(submissionScope)) return false
+    // P6d：没有可用模型时不发请求，直接提示去「我的模型」配置。
+    let modelStatus = myModelRef.current
+    if (!modelStatus) modelStatus = await refreshMyModel()
+    if (modelStatus?.source === 'none') {
+      setModelRequired(true)
+      setError(modelStatus.message || t('shell.myModelRequiredMessage'))
+      return false
+    }
     submittingSessions.current.add(submissionScope)
     let optimisticID = ''
     let sessionID: string | null = null
@@ -834,12 +898,12 @@ export function useChatSession() {
   }
 
   async function createSessionForInput(): Promise<string | null> {
-    // Prefer the selected node only while it's actually connected; a selection
-    // left dangling by a node that went away falls back to the first agent.
-    const connected = agents.find((a) => a.hello?.nodeId === selectedNodeID)
-    const nodeID = connected?.hello?.nodeId || agents[0]?.hello?.nodeId
+    // P6d：会话必须开在自己的模型节点上（别人的节点会被后端拒绝）。
+    const resolved = await resolveModelNode()
+    const nodeID = resolved.nodeID
     if (!nodeID) {
-      setError('No node connected — launch a local agent or connect one first.')
+      if (resolved.missing) setModelRequired(true)
+      setError(resolved.error)
       return null
     }
     try {
@@ -880,10 +944,13 @@ export function useChatSession() {
     nodeID?: string,
     opts?: { activate?: boolean; skipRefresh?: boolean },
   ): Promise<AOPSession | null> {
-    const connected = agents.find((a) => a.hello?.nodeId === selectedNodeID)
-    const targetNodeID = nodeID || connected?.hello?.nodeId || agents[0]?.hello?.nodeId
+    // P6d：不论调用方给什么节点，都开在自己的模型节点上（nodeID 参数保留兼容）。
+    void nodeID
+    const resolved = await resolveModelNode()
+    const targetNodeID = resolved.nodeID
     if (!targetNodeID) {
-      setError('No node connected — launch a local agent or connect one first.')
+      if (resolved.missing) setModelRequired(true)
+      setError(resolved.error)
       return null
     }
     try {
@@ -921,10 +988,11 @@ export function useChatSession() {
     seedPrompt: string
     scanID?: string
   }): Promise<string | null> {
-    const connected = agents.find((a) => a.hello?.nodeId === selectedNodeID)
-    const nodeID = connected?.hello?.nodeId || agents[0]?.hello?.nodeId
+    const resolved = await resolveModelNode()
+    const nodeID = resolved.nodeID
     if (!nodeID) {
-      setError('No node connected — launch a local agent or connect one first.')
+      if (resolved.missing) setModelRequired(true)
+      setError(resolved.error)
       return null
     }
     try {
@@ -985,10 +1053,12 @@ export function useChatSession() {
     const task = input.policy ? { ...saved.task, policy: await saveWebApiPolicy(input.taskID, input.policy.scope, input.policy.approval) } : saved.task
     const sessionID = task.initial_session_id
 
-    // 只选已明确提供 webapi_http 工具的就绪节点；普通远端节点不视为可用 HTTP 研究节点。
-    const nodeID = findWebApiHttpNode(agents, selectedNodeID)?.hello?.nodeId
+    // P6d：会话开在自己的模型节点上；别人的节点会被后端拒绝。
+    const resolved = await resolveModelNode()
+    const nodeID = resolved.nodeID
     if (!nodeID) {
-      throw new Error('当前没有已提供 webapi_http 工具的可用节点，普通远端节点不能当作可用的 HTTP 研究节点。请先连接一个已安装该工具的本机节点。')
+      if (resolved.missing) setModelRequired(true)
+      throw new Error(resolved.error)
     }
 
     // Open 的 requestID 按 taskID 稳定复用，失败重试沿用，不盲发新 Run。
@@ -1064,10 +1134,12 @@ export function useChatSession() {
       const sessionID = saved.verification.session_id
       patchVerificationLaunch(findingKey, { sessionID, status: 'pending' })
 
-      // 只选已明确提供 webapi_http 工具的就绪节点；普通远端节点不视为可用 HTTP 研究节点。
-      const nodeID = findWebApiHttpNode(agents, selectedNodeID)?.hello?.nodeId
+      // P6d：会话开在自己的模型节点上；别人的节点会被后端拒绝。
+      const resolved = await resolveModelNode()
+      const nodeID = resolved.nodeID
       if (!nodeID) {
-        throw new Error('当前没有已提供 webapi_http 工具的可用节点，普通远端节点不能当作可用的 HTTP 研究节点。请先连接一个已安装该工具的本机节点。')
+        if (resolved.missing) setModelRequired(true)
+        throw new Error(resolved.error)
       }
 
       // Open 的 requestID 冻结在该 launch 身份内，A→B→重试 A 各自稳定。
@@ -1143,10 +1215,12 @@ export function useChatSession() {
       const sessionID = saved.report.session_id
       patchReportLaunch(taskKey, { sessionID, status: 'pending' })
 
-      // 节点须提供 webapi 工具集（含 webapi_report_draft）；与 HTTP 研究同一能力标志。
-      const nodeID = findWebApiHttpNode(agents, selectedNodeID)?.hello?.nodeId
+      // P6d：报告会话也开在自己的模型节点上。
+      const resolved = await resolveModelNode()
+      const nodeID = resolved.nodeID
       if (!nodeID) {
-        throw new Error('当前没有已提供 webapi 工具的可用节点，报告撰写会话需要节点上的 webapi_report_draft 工具。请先连接一个已安装该工具的本机节点。')
+        if (resolved.missing) setModelRequired(true)
+        throw new Error(resolved.error)
       }
 
       let session: AOPSession | null
@@ -1335,10 +1409,12 @@ export function useChatSession() {
       const sessionID = saved.retest.session_id
       patchRetestLaunch(findingKey, { sessionID, status: 'pending' })
 
-      // 只选已明确提供 webapi_http 工具的就绪节点；普通远端节点不视为可用 HTTP 研究节点。
-      const nodeID = findWebApiHttpNode(agents, selectedNodeID)?.hello?.nodeId
+      // P6d：会话开在自己的模型节点上；别人的节点会被后端拒绝。
+      const resolved = await resolveModelNode()
+      const nodeID = resolved.nodeID
       if (!nodeID) {
-        throw new Error('当前没有已提供 webapi_http 工具的可用节点，普通远端节点不能当作可用的 HTTP 研究节点。请先连接一个已安装该工具的本机节点。')
+        if (resolved.missing) setModelRequired(true)
+        throw new Error(resolved.error)
       }
 
       // Open 的 requestID 冻结在该 launch 身份内，A→B→重试 A 各自稳定。
@@ -1404,6 +1480,9 @@ export function useChatSession() {
   return {
     agents,
     selectedNodeID,
+    myModel,
+    modelRequired,
+    refreshMyModel,
     sessions,
     refreshSessions,
     sessionFilters, filterSessions, updateSession,

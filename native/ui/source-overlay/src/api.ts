@@ -2468,6 +2468,12 @@ export interface WebApiUsageSession extends WebApiUsageTotals {
   report_id: string
 }
 
+export interface WebApiUsageUser extends WebApiUsageTotals {
+  user_id: string
+  username: string
+  display_name: string
+}
+
 export interface WebApiUsageReport {
   timezone: string
   totals: WebApiUsageTotals
@@ -2475,6 +2481,8 @@ export interface WebApiUsageReport {
   by_model: WebApiUsageModel[]
   by_task?: WebApiUsageTask[]
   by_session?: WebApiUsageSession[]
+  /** P6c：按用户用量；仅全局口径返回。 */
+  by_user?: WebApiUsageUser[]
   skipped_events: number
 }
 
@@ -3311,6 +3319,155 @@ export async function resetAdminUserPassword(id: string): Promise<AdminUserCreat
     method: 'POST',
     headers: { 'Content-Type': 'application/json' },
     body: '{}',
+  })
+}
+
+// --- 我的模型（P6c 后端契约 native/TENANCY.md §13、§16）：按用户模型配置 ---
+export type MyModelSource = 'own' | 'platform' | 'none'
+export interface MyModelEffective {
+  source: string
+  profile_id: string
+  name: string
+  provider: string
+  model: string
+}
+export interface MyModelProfile {
+  id: string
+  name: string
+  provider: string
+  base_url: string
+  model: string
+  proxy: string
+  max_tokens: number
+  context_window: number
+  timeout: number
+  images: unknown
+  api_key_set: boolean
+  active: boolean
+  created_at: string
+  updated_at: string
+}
+export interface MyModelPlatform {
+  configured: boolean
+  name: string
+  provider: string
+  model: string
+  allow_users: boolean
+  usable?: boolean
+}
+export interface MyModelsView {
+  active_profile_id: string
+  source: string
+  effective: MyModelEffective | null
+  items: MyModelProfile[]
+  platform: MyModelPlatform
+}
+export interface MyModelNodeStatus {
+  node_id: string
+  online: boolean
+  ready: boolean
+  model: string
+  config_error: string
+}
+export interface MyModelStatus {
+  source: string
+  active_profile_id: string
+  effective: MyModelEffective | null
+  message?: string
+  node: MyModelNodeStatus
+}
+export interface MyModelInput {
+  name: string
+  provider: string
+  base_url: string
+  api_key?: string
+  model: string
+  proxy?: string
+  max_tokens?: number
+  context_window?: number
+  timeout?: number
+  images?: boolean
+}
+export interface MyModelTestResult {
+  ok: boolean
+  latency_ms?: number
+  model?: string
+  error?: string
+}
+export interface ModelUserItem {
+  user_id: string
+  username: string
+  display_name: string
+  role: string
+  disabled: boolean
+  profiles: number
+  configured: boolean
+  source: string
+  uses_platform: boolean
+  effective: MyModelEffective | null
+  node_id: string
+  node_running: boolean
+}
+export interface ModelUserList {
+  items: ModelUserItem[]
+  platform: MyModelPlatform
+}
+
+export async function getMyModels(): Promise<MyModelsView> {
+  return apiJSON<MyModelsView>('/api/webapi/me/models', 'Failed to load my models')
+}
+
+export async function createMyModel(input: MyModelInput): Promise<MyModelProfile> {
+  return apiJSON<MyModelProfile>('/api/webapi/me/models', 'Failed to create model profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function updateMyModel(id: string, input: MyModelInput): Promise<MyModelProfile> {
+  return apiJSON<MyModelProfile>(`/api/webapi/me/models/${encodeURIComponent(id)}`, 'Failed to update model profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify(input),
+  })
+}
+
+export async function deleteMyModel(id: string): Promise<MyModelsView> {
+  return apiJSON<MyModelsView>(`/api/webapi/me/models/${encodeURIComponent(id)}`, 'Failed to delete model profile', {
+    method: 'DELETE',
+  })
+}
+
+export async function testMyModel(id: string): Promise<MyModelTestResult> {
+  return apiJSON<MyModelTestResult>(`/api/webapi/me/models/${encodeURIComponent(id)}/test`, 'Failed to test model profile', {
+    method: 'POST',
+    headers: { 'Content-Type': 'application/json' },
+    body: '{}',
+  })
+}
+
+export async function getMyModel(): Promise<MyModelStatus> {
+  return apiJSON<MyModelStatus>('/api/webapi/me/model', 'Failed to load my model')
+}
+
+export async function setMyActiveModel(profileId: string): Promise<MyModelStatus> {
+  return apiJSON<MyModelStatus>('/api/webapi/me/model', 'Failed to switch model profile', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ active_profile_id: profileId }),
+  })
+}
+
+export async function listModelUsers(): Promise<ModelUserList> {
+  return apiJSON<ModelUserList>('/api/webapi/admin/model-users', 'Failed to load user model overview')
+}
+
+export async function setPlatformModelPolicy(allowUsers: boolean): Promise<{ platform: MyModelPlatform }> {
+  return apiJSON<{ platform: MyModelPlatform }>('/api/webapi/admin/platform-model/policy', 'Failed to update platform model policy', {
+    method: 'PUT',
+    headers: { 'Content-Type': 'application/json' },
+    body: JSON.stringify({ allow_users: allowUsers }),
   })
 }
 

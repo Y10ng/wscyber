@@ -9,7 +9,7 @@ import VulnsPage from './components/VulnsPage'
 import VulnCardPage from './components/VulnCardPage'
 import ReportsPage from './components/ReportsPage'
 import { Page, PageHeader } from './components/PageFrame'
-import ConfigPanel from './components/ConfigPanel'
+import ModelsPage from './components/ModelsPage'
 import AgentPanel from './components/AgentPanel'
 import ChatPanel from './components/ChatPanel'
 import WebApiTaskDialog from './components/WebApiTaskDialog'
@@ -38,17 +38,17 @@ import NetworkProxyPage from './components/NetworkProxyPage'
 import AuditPage from './components/AuditPage'
 import UsersPage from './components/UsersPage'
 import ApprovalsPage from './components/ApprovalsPage'
-import JudgeModelCard from './components/JudgeModelCard'
 import { assetMentionables } from './components/AssetPanel'
 import MentionPicker from './components/MentionPicker'
 import { useObservations } from '@/viewer'
 import { Button, Tooltip, TooltipContent, TooltipProvider, TooltipTrigger } from '@cyber/ui'
 import { ThemeProvider } from '@cyber/theme'
-import { activateLLMProfile, APIError, getConfigStatus, getIOAOverview, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals, subscribeTenantChanged, switchTenant, useAuthSession } from './api'
-import type { IOAMessage, IOANode, LLMProviderView, ServerStatus, WebApiApproval, WebApiReportDetail, WebApiRetestDetail, WebApiTask, WebApiVerificationDetail } from './api'
+import { APIError, getIOAOverview, getMyModels, getStatus, getWebApiReportBySession, getWebApiRetestBySession, getWebApiTask, getWebApiTaskBySession, getWebApiSessionKinds, getWebApiVerificationBySession, listWebApiTaskApprovals, setMyActiveModel, subscribeTenantChanged, switchTenant, useAuthSession } from './api'
+import type { IOAMessage, IOANode, MyModelsView, ServerStatus, WebApiApproval, WebApiReportDetail, WebApiRetestDetail, WebApiTask, WebApiVerificationDetail } from './api'
 import type { SCONode } from '@cyber/cstx-easm'
 import type { MentionPopupApi } from './viewer'
 import { useChatSession } from './hooks/useChatSession'
+import { showToast } from './lib/toast'
 import { useGuardrailReviews } from './hooks/useGuardrailReviews'
 import type { PendingItem } from './components/WebApiPendingApprovals'
 import { cachedWebApiBadgeLabel } from './components/SessionList'
@@ -156,9 +156,8 @@ export default function App({ services }: { services: HubServices }) {
     await guardrails.resolve(item.sessionId, item.review, approve)
   }, [guardrails])
   const [serverStatus, setServerStatus] = useState<ServerStatus | null>(null)
-  const [llmProfiles, setLLMProfiles] = useState<LLMProviderView[]>([])
-  const [activeLLMProfile, setActiveLLMProfile] = useState('')
-  const [switchingLLM, setSwitchingLLM] = useState(false)
+  const [myModels, setMyModels] = useState<MyModelsView | null>(null)
+  const [switchingMyModel, setSwitchingMyModel] = useState(false)
   const panelSelection = useObservable(services.panels)
   const activeToolPanel = panelSelection?.id ?? null
   const [sidebarOpen, setSidebarOpen] = useState(getInitialSidebarOpen)
@@ -424,18 +423,19 @@ export default function App({ services }: { services: HubServices }) {
   const openIOAConsole = useCallback((target?: IOAConsoleTarget) => services.panels.open('ioa', { target }), [services])
 
   const refreshStatus = useCallback(async () => {
-    const [statusResult, configResult] = await Promise.allSettled([getStatus(), getConfigStatus()])
-    if (statusResult.status === 'fulfilled') setServerStatus(statusResult.value)
-    if (configResult.status === 'fulfilled') {
-      const profiles = configResult.value.llm?.providers ?? []
-      setLLMProfiles(profiles)
-      setActiveLLMProfile(configResult.value.llm?.activeProfile || profiles[0]?.id || '')
-    }
+    const statusResult = await getStatus().catch(() => null)
+    if (statusResult) setServerStatus(statusResult)
+  }, [])
+
+  // P6d：侧栏“我的模型”切换器数据；档变更/切换后由 ModelsPage.onChanged 刷新。
+  const refreshMyModels = useCallback(async () => {
+    try { setMyModels(await getMyModels()) } catch { /* 保留现有展示，不显示假数据 */ }
   }, [])
 
   useEffect(() => {
     refreshStatus()
-  }, [refreshStatus])
+    void refreshMyModels()
+  }, [refreshStatus, refreshMyModels])
 
   // Keep the header (model + agent count + health base) fresh without a reload.
   usePolling(refreshStatus, 30000)
@@ -561,21 +561,20 @@ export default function App({ services }: { services: HubServices }) {
     [scoNodes, ioaNodes, ioaMessages],
   )
 
-  const model = serverStatus?.llmModel || ''
-  const handleSwitchLLM = useCallback(async (profileID: string) => {
-    if (!profileID || profileID === activeLLMProfile) return
-    setSwitchingLLM(true)
+  // P6d：侧栏切换自己的当前档；切换只影响下一轮对话。
+  const handleSwitchMyModel = useCallback(async (profileID: string) => {
+    if (!profileID || profileID === myModels?.active_profile_id) return
+    setSwitchingMyModel(true)
     try {
-      const next = await activateLLMProfile(profileID)
-      setLLMProfiles(next.llm?.providers ?? [])
-      setActiveLLMProfile(next.llm?.activeProfile || profileID)
-      await refreshStatus()
-    } catch {
-      openSettings()
+      await setMyActiveModel(profileID)
+      await Promise.allSettled([refreshMyModels(), chat.refreshMyModel()])
+      showToast(tc('shell.myModelSwitchedNextTurn'))
+    } catch (err) {
+      showToast(err instanceof Error ? err.message : String(err))
     } finally {
-      setSwitchingLLM(false)
+      setSwitchingMyModel(false)
     }
-  }, [activeLLMProfile, refreshStatus, openSettings])
+  }, [myModels?.active_profile_id, refreshMyModels, tc, chat.refreshMyModel])
   const activeSession = chat.activeSessionRecord?.session?.id === chat.activeSessionID ? chat.activeSessionRecord : chat.sessions.find((s) => s.session?.id === chat.activeSessionID) || null
   // The open session's bound agent has dropped off the live roster (its node
   // exited / the hub restarted). The transcript still shows, but a new turn
@@ -949,11 +948,10 @@ export default function App({ services }: { services: HubServices }) {
           webapiEnabled={webapiEnabled}
           agents={chat.agents}
           services={services}
-          llmProfiles={llmProfiles}
-          activeLLMProfile={activeLLMProfile}
-          fallbackModel={model}
-          switchingLLM={switchingLLM}
-          onSwitchLLM={handleSwitchLLM}
+          myModels={myModels}
+          switchingMyModel={switchingMyModel}
+          onSwitchMyModel={handleSwitchMyModel}
+          onOpenModels={() => navigate('models')}
           serverURL={serverStatus?.serverUrl}
           version={serverStatus?.version}
           connectionProfiles={effectiveManifest?.profiles}
@@ -1152,6 +1150,8 @@ export default function App({ services }: { services: HubServices }) {
                 isBusy={chat.busy}
                 canPause={chat.canPause}
                 error={chat.error}
+                modelRequired={chat.modelRequired}
+                onOpenModels={() => navigate("models")}
                 activeSessionID={chat.activeSessionID}
                 hasActiveSession={chat.activeSessionID !== null}
                 agentOffline={activeAgentOffline}
@@ -1199,6 +1199,8 @@ export default function App({ services }: { services: HubServices }) {
                   isBusy={chat.busy}
                   canPause={chat.canPause}
                   error={chat.error}
+                  modelRequired={chat.modelRequired}
+                  onOpenModels={() => navigate("models")}
                   activeSessionID={chat.activeSessionID}
                   hasActiveSession={chat.activeSessionID !== null}
                   agentOffline={activeAgentOffline}
@@ -1244,6 +1246,8 @@ export default function App({ services }: { services: HubServices }) {
                         isBusy={chat.busy}
                         canPause={chat.canPause}
                         error={chat.error}
+                        modelRequired={chat.modelRequired}
+                        onOpenModels={() => navigate("models")}
                         activeSessionID={chat.activeSessionID}
                         hasActiveSession={chat.activeSessionID !== null}
                         agentOffline={activeAgentOffline}
@@ -1278,6 +1282,8 @@ export default function App({ services }: { services: HubServices }) {
                         isBusy={chat.busy}
                         canPause={chat.canPause}
                         error={chat.error}
+                        modelRequired={chat.modelRequired}
+                        onOpenModels={() => navigate("models")}
                         activeSessionID={chat.activeSessionID}
                         hasActiveSession={chat.activeSessionID !== null}
                         agentOffline={activeAgentOffline}
@@ -1311,6 +1317,8 @@ export default function App({ services }: { services: HubServices }) {
               isBusy={chat.busy}
               canPause={chat.canPause}
               error={chat.error}
+              modelRequired={chat.modelRequired}
+              onOpenModels={() => navigate("models")}
               activeSessionID={chat.activeSessionID}
               hasActiveSession={chat.activeSessionID !== null}
               agentOffline={activeAgentOffline}
@@ -1442,35 +1450,14 @@ export default function App({ services }: { services: HubServices }) {
                 )
               )}
               {page === 'models' && (
-                <Page>
-                  <PageHeader title={tc('shell.modelsTitle')} onOpenMenu={() => setSidebarOpen(true)} menuLabel={tc('shell.openMenu')}>
-                    <Tooltip>
-                      <TooltipTrigger asChild>
-                        <button
-                          type="button"
-                          aria-label={tc('shell.modelsHelp')}
-                          className="flex h-5 w-5 items-center justify-center rounded text-muted-foreground/70 transition-colors hover:text-foreground focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
-                        >
-                          <HelpCircle className="h-3.5 w-3.5" />
-                        </button>
-                      </TooltipTrigger>
-                      <TooltipContent className="max-w-[300px] whitespace-normal text-left leading-relaxed">
-                        {tc('shell.modelsHelp')}
-                      </TooltipContent>
-                    </Tooltip>
-                  </PageHeader>
-                  {/* 设置面板以页面模式内嵌：同一份内容 JSX，不渲染 Dialog/遮罩。 */}
-                  <ConfigPanel
-                    variant="page"
-                    open
-                    status={serverStatus}
-                    capabilities={capabilityIDs}
-                    initialSection="llm"
-                    onClose={() => {}}
-                    onSaved={() => { void refreshStatus() }}
-                  />
-                  <JudgeModelCard onOpenRules={openApprovalRules} />
-                </Page>
+                <ModelsPage
+                  onOpenMenu={() => setSidebarOpen(true)}
+                  isAdmin={authSession?.user.role === 'admin'}
+                  status={serverStatus}
+                  capabilities={capabilityIDs}
+                  onChanged={() => { void refreshMyModels(); void chat.refreshMyModel() }}
+                  onOpenRules={openApprovalRules}
+                />
               )}
               {page === 'nodes' && (
                 <Page className="flex flex-col" contentClassName="flex min-h-0 flex-1 flex-col space-y-3">
@@ -1562,7 +1549,14 @@ export default function App({ services }: { services: HubServices }) {
         </main>
       </div>
 
-      <WebApiTaskDialog open={taskDialogOpen} onClose={() => setTaskDialogOpen(false)} onSubmit={chat.startWebApiTask} />
+      <WebApiTaskDialog
+        open={taskDialogOpen}
+        onClose={() => setTaskDialogOpen(false)}
+        onSubmit={chat.startWebApiTask}
+        modelRequired={chat.modelRequired}
+        modelRequiredMessage={chat.myModel?.message}
+        onOpenModels={() => { setTaskDialogOpen(false); navigate('models') }}
+      />
 
       {webapiEnabled && (
         <WebApiUsageDialog open={usageDialogOpen} onClose={() => setUsageDialogOpen(false)} onOpenTask={handleOpenUsageTask} />

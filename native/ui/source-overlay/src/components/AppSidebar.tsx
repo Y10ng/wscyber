@@ -18,7 +18,7 @@ import LanguageToggle from './LanguageToggle'
 import QuickConnect from './QuickConnect'
 import ChangePasswordForm from './ChangePasswordForm'
 import { PendingApprovalsButton, type PendingItem } from './WebApiPendingApprovals'
-import { listWebApiAssets, listWebApiGlobalVulns, listWebApiTaskList, logout, switchTenant, useAuthSession, type AgentView, type LLMProviderView } from '../api'
+import { listWebApiAssets, listWebApiGlobalVulns, listWebApiTaskList, logout, switchTenant, useAuthSession, type AgentView, type MyModelsView } from '../api'
 import type { AuthSession } from '../runtime/auth'
 import { WorkbenchSlots } from '../runtime/react'
 import type { HubServices } from '../runtime/services'
@@ -78,11 +78,11 @@ interface AppSidebarProps {
   webapiEnabled: boolean
   agents: AgentView[]
   services: HubServices
-  llmProfiles: LLMProviderView[]
-  activeLLMProfile: string
-  fallbackModel: string
-  switchingLLM: boolean
-  onSwitchLLM: (profileID: string) => void
+  /** P6d：自己的模型档（侧栏切换器只切自己的当前档）。 */
+  myModels: MyModelsView | null
+  switchingMyModel: boolean
+  onSwitchMyModel: (profileID: string) => void
+  onOpenModels: () => void
   serverURL: string | undefined
   version: string | undefined
   connectionProfiles: Array<{ id: string; title?: string }> | undefined
@@ -104,7 +104,7 @@ interface AppSidebarProps {
  */
 export default function AppSidebar({
   open, collapsed, page, activePage, countsRevision = 0, webapiEnabled, agents, services,
-  llmProfiles, activeLLMProfile, fallbackModel, switchingLLM, onSwitchLLM,
+  myModels, switchingMyModel, onSwitchMyModel, onOpenModels,
   serverURL, version, connectionProfiles,
   pendingApprovalItems, approvalsRequested, onApprovalsRequestedConsumed, onResolvePending, onViewSession,
   onNavigate, onToggleCollapsed, onCloseDrawer, onOpenUsage,
@@ -164,9 +164,9 @@ export default function AppSidebar({
   }
   // 漏洞计数在有新发现时用红色圆形徽章（NavGroup 内渲染）。
   // 集成（企业微信推送）与审计依赖 webapi capability；未启用时不显示入口。
-  // P6b：普通用户不显示“节点”与“模型”（模型待 P6d 改为“我的模型”后放开）；管理员不变。
+  // P6d：普通用户也显示“我的模型”（只看/改自己的档）；节点与用户管理仍仅管理员。
   const configNav = (webapiEnabled ? CONFIG_NAV : CONFIG_NAV.filter(item => item.key !== 'proxies' && item.key !== 'integrations' && item.key !== 'audit' && item.key !== 'users'))
-    .filter(item => isAdmin || (item.key !== 'nodes' && item.key !== 'models' && item.key !== 'users'))
+    .filter(item => isAdmin || (item.key !== 'nodes' && item.key !== 'users'))
   // 漏洞 / 报告 / 对话依赖 webapi capability；未启用时不显示入口。
   const operationsNav = webapiEnabled
     ? OPERATIONS_NAV
@@ -225,15 +225,14 @@ export default function AppSidebar({
           <WorkspaceSwitcher session={authSession} rail={rail} />
         </div>
 
-        {/* 模型配置切换（整行，带状态圆点） */}
+        {/* 我的模型切换（整行，带状态圆点）；未配置时显示去配置入口。 */}
         {!rail && (
           <div className="shrink-0 px-2 pt-3">
-            <LLMProfileSwitcher
-              profiles={llmProfiles}
-              activeProfileID={activeLLMProfile}
-              fallbackModel={fallbackModel}
-              disabled={switchingLLM}
-              onChange={onSwitchLLM}
+            <MyModelSwitcher
+              models={myModels}
+              disabled={switchingMyModel}
+              onChange={onSwitchMyModel}
+              onOpenModels={onOpenModels}
             />
           </div>
         )}
@@ -362,36 +361,55 @@ function NavGroup({ title, items, collapsed, activePage, countOf, vulnNew, onNav
   )
 }
 
-export function LLMProfileSwitcher({
-  profiles,
-  activeProfileID,
-  fallbackModel,
+/**
+ * P6d：侧栏“我的模型”切换器。只用当前用户自己的档（getMyModels），切换走
+ * setMyActiveModel；未配置（且未使用平台默认）时显示“未配置模型 · 去配置”。
+ */
+export function MyModelSwitcher({
+  models,
   disabled,
   onChange,
+  onOpenModels,
 }: {
-  profiles: LLMProviderView[]
-  activeProfileID: string
-  fallbackModel: string
+  models: MyModelsView | null
   disabled: boolean
   onChange: (profileID: string) => void
+  onOpenModels: () => void
 }) {
-  const { t } = useTranslation('app')
-
-  if (profiles.length === 0) {
-    return <span className="block truncate px-1 font-mono text-[10px] uppercase tracking-wider text-muted-foreground">{fallbackModel}</span>
+  const { t } = useTranslation('chat')
+  if (!models) {
+    return <span className="block truncate px-1 text-[11px] text-muted-foreground">{t('shell.myModelLoading')}</span>
   }
-
+  const items = models.items
+  const active = models.active_profile_id || items.find((item) => item.active)?.id || ''
+  if (items.length === 0 || !active) {
+    const usingPlatform = items.length === 0 && models.source === 'platform' && !!models.effective
+    const label = usingPlatform
+      ? `${t('shell.myModelSourcePlatform')} · ${models.effective?.model || models.effective?.name || ''}`
+      : t('shell.myModelUnconfiguredShort')
+    return (
+      <button
+        type="button"
+        onClick={onOpenModels}
+        className="flex h-8 w-full items-center gap-1.5 rounded-md border border-border bg-muted/60 px-2.5 text-xs text-foreground shadow-none transition-colors hover:border-primary/50 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+      >
+        <span aria-hidden className={cn('h-2 w-2 shrink-0 rounded-full', usingPlatform ? 'bg-emerald-500' : 'bg-warning')} />
+        <span className="min-w-0 flex-1 truncate text-left font-medium">{label}</span>
+        <span className="shrink-0 text-[11px] font-medium text-primary">{t('shell.myModelGoConfigure')}</span>
+      </button>
+    )
+  }
   return (
-    <Select value={activeProfileID || profiles[0].id} onValueChange={onChange} disabled={disabled}>
+    <Select value={active} onValueChange={onChange} disabled={disabled}>
       <SelectTrigger
-        aria-label={t('switchLLMProfile')}
+        aria-label={t('shell.myModelSwitchLabel')}
         className="h-8 w-full gap-1.5 rounded-md border-border bg-muted/60 px-2.5 text-xs text-foreground shadow-none transition-colors hover:border-primary/50"
       >
         <span aria-hidden className="h-2 w-2 shrink-0 rounded-full bg-emerald-500" />
-        <SelectValue placeholder={fallbackModel} className="min-w-0 flex-1 truncate text-left font-medium" />
+        <SelectValue placeholder={t('shell.myModelSwitchLabel')} className="min-w-0 flex-1 truncate text-left font-medium" />
       </SelectTrigger>
       <SelectContent align="start">
-        {profiles.map(profile => (
+        {items.map((profile) => (
           <SelectItem key={profile.id} value={profile.id}>
             {profile.name || profile.model || profile.provider}
             {profile.model && profile.name !== profile.model ? ` · ${profile.model}` : ''}

@@ -433,6 +433,9 @@ interface Props {
   ensureSession: () => Promise<string | null>
   onPause: () => void
   onClearError: () => void
+  /** P6d：没有可用模型时，错误条附带“去配置”入口。 */
+  modelRequired?: boolean
+  onOpenModels?: () => void
   localModelActive?: boolean
   /** 只渲染底部输入框（R2 执行时间线复用同一 composer 组件与发送路径），隐藏会话流。 */
   composerOnly?: boolean
@@ -465,6 +468,8 @@ export default function ChatPanel({
   ensureSession,
   onPause,
   onClearError,
+  modelRequired = false,
+  onOpenModels,
   localModelActive = false,
   composerOnly = false,
   flowSplit = false,
@@ -790,6 +795,15 @@ export default function ChatPanel({
           >
             <AlertTriangle className="mt-0.5 h-4 w-4 shrink-0" />
             <span className="min-w-0 flex-1 break-words">{error || attachmentError}</span>
+            {modelRequired && onOpenModels && (
+              <button
+                type="button"
+                onClick={onOpenModels}
+                className="shrink-0 rounded-md border border-destructive/40 px-2 py-0.5 text-[12px] font-medium transition-colors hover:bg-destructive/10 focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-primary/40"
+              >
+                {t('shell.myModelGoConfigure')}
+              </button>
+            )}
             <button type="button" aria-label={t('dismiss')} onClick={() => { setAttachmentError(''); onClearError() }} className="rounded p-0.5 hover:bg-destructive/10">
               <X className="h-4 w-4" />
             </button>

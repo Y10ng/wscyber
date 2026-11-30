@@ -24,6 +24,10 @@ interface Props {
   open: boolean
   onClose: () => void
   onSubmit: (input: WebApiTaskInput) => Promise<{ task: WebApiTask; sessionID: string }>
+  /** P6d：用户还没有可用模型：提交前直接提示，不保存/不启动。 */
+  modelRequired?: boolean
+  modelRequiredMessage?: string
+  onOpenModels?: () => void
 }// 从两段描述文本确定性提取 http(s)://host[:port]，规范化为 origin（协议+host[:port]）。
 // 只做识别建议：点击 chip 才加入，绝不自动写入 origins。
 // 中文正文常把 URL 与标点连写（“地址 http://x:8080，全部为测试数据”），匹配须在
@@ -45,7 +49,7 @@ export function extractOriginSuggestions(text: string): string[] {
 // 两主输入 + 明确授权表单。正常关闭仅隐藏并保留内存草稿/未决 taskID，成功后 reset；
 // 提交中同步防重并冻结本次快照，用户改字段不会静默替换启动内容。
 // B1：提交顺序 保存任务 → 保存策略 → 启动；策略保存失败显示错误、不启动。
-export default function WebApiTaskDialog({ open, onClose, onSubmit }: Props) {
+export default function WebApiTaskDialog({ open, onClose, onSubmit, modelRequired = false, modelRequiredMessage, onOpenModels }: Props) {
   const { t } = useTranslation('chat')
   const [knownInfo, setKnownInfo] = useState('')
   const [objective, setObjective] = useState('')
@@ -94,6 +98,11 @@ export default function WebApiTaskDialog({ open, onClose, onSubmit }: Props) {
     event.preventDefault()
     // 同步防重：ref 在首个 await 前占用，React state(saving) 挡不住同一 tick 的重复提交。
     if (saving || submittingRef.current) return
+    // P6d：没有可用模型时不保存任务、不发任何请求。
+    if (modelRequired) {
+      setError(modelRequiredMessage || t('shell.myModelRequiredMessage'))
+      return
+    }
 
     // 冻结本次提交快照：只 Trim 判空，传原文；提交中编辑不改变本次启动内容。
     const snapshot = { knownInfo, objective }
@@ -168,6 +177,16 @@ export default function WebApiTaskDialog({ open, onClose, onSubmit }: Props) {
 
         <form onSubmit={handleSubmit} className="flex min-h-0 flex-1 flex-col">
           <div className="min-h-0 flex-1 space-y-4 overflow-y-auto p-5">
+            {modelRequired && (
+              <Callout tone="warning" className="flex items-center gap-3">
+                <span className="min-w-0 flex-1">{modelRequiredMessage || t('shell.myModelRequiredMessage')}</span>
+                {onOpenModels && (
+                  <Button type="button" variant="outline" size="sm" className="h-8 shrink-0" onClick={onOpenModels}>
+                    {t('shell.myModelGoConfigure')}
+                  </Button>
+                )}
+              </Callout>
+            )}
             <div className="space-y-3">
               <Field label={t('webapi.knownInfo')}>
                 <Textarea value={knownInfo} onChange={(e) => setKnownInfo(e.target.value)} placeholder={t('webapi.knownInfoPlaceholder')} disabled={saving} />
