@@ -173,11 +173,12 @@ func (p *fixtureProfile) Close(ctx context.Context) error {
 	return p.closeErr
 }
 
-func serveFixtureNode(ctx context.Context, config host.Config, stateDir, key string, report *fixtureNodeReport) (resultErr error) {
+// workRoot 非空＝节点隔离已生效，工作区建在节点工作根下（nodeWorkspace）。
+func serveFixtureNode(ctx context.Context, config host.Config, stateDir, workRoot, key string, report *fixtureNodeReport) (resultErr error) {
 	if report == nil {
 		report = &fixtureNodeReport{}
 	}
-	directory, err := os.MkdirTemp(stateDir, "fixture-node-")
+	directory, err := nodeWorkspace(stateDir, workRoot, "fixture-node-")
 	if err != nil {
 		return err
 	}

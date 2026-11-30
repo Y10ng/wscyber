@@ -129,7 +129,9 @@ func proxychainsConfig(proxyURL string) (string, error) {
 
 // terminalWrapper 为一个终端令牌写配置并登记追加变量；返回释放函数（删除登记与配置文件）。
 // 库不存在、目录为空或写失败时返回 nil：该进程只有原有代理变量（不影响执行）。
-func terminalWrapper(dir, library, proxyURL string) func() {
+// shared（节点隔离启用，P8）：目录在节点工作根下、0750+setgid（组＝节点用户组，只读不可写），文件 0640，
+// 让以节点用户运行的终端进程能读到本令牌配置；否则目录 0700、文件 0600（与原来一致）。
+func terminalWrapper(dir, library, proxyURL string, shared bool) func() {
 	if dir == "" || library == "" || proxyURL == "" {
 		return nil
 	}
@@ -137,11 +139,15 @@ func terminalWrapper(dir, library, proxyURL string) func() {
 	if err != nil {
 		return nil
 	}
-	if err := os.MkdirAll(dir, 0o700); err != nil {
+	dirMode, fileMode := os.FileMode(0o700), os.FileMode(0o600)
+	if shared {
+		dirMode, fileMode = 0o750|os.ModeSetgid, 0o640
+	}
+	if err := os.MkdirAll(dir, dirMode); err != nil {
 		log.Printf("wscyber: 创建终端出口配置目录失败，本进程只注入代理变量")
 		return nil
 	}
-	_ = os.Chmod(dir, 0o700)
+	_ = os.Chmod(dir, dirMode)
 	file, err := os.CreateTemp(dir, "proxychains-*.conf") // CreateTemp 即 0600
 	if err != nil {
 		log.Printf("wscyber: 写终端出口配置失败，本进程只注入代理变量")
@@ -150,6 +156,9 @@ func terminalWrapper(dir, library, proxyURL string) func() {
 	path := file.Name()
 	_, writeErr := file.WriteString(config)
 	closeErr := file.Close()
+	if writeErr == nil && closeErr == nil && shared {
+		writeErr = os.Chmod(path, fileMode)
+	}
 	if writeErr != nil || closeErr != nil {
 		_ = os.Remove(path)
 		log.Printf("wscyber: 写终端出口配置失败，本进程只注入代理变量")

@@ -353,6 +353,9 @@ type Capability struct {
 	egressCADir string
 	// egressToolDir 是终端出口包装（proxychains）每令牌配置的私有目录：state-dir 下 egress-tools/。
 	egressToolDir string
+	// nodeWorkRoot 非空＝节点隔离已启用（P8，SetNodeWorkRoot）：proxychains 配置、出口 CA 证书副本、
+	// 隔离浏览器的数据目录放这里（节点用户可读），egressToolDir 随之改到其下。
+	nodeWorkRoot string
 	// notify 是企业微信推送 goroutine（Routes 拿到原生管理 API 时启动，Close 停止）与发送频率窗口。
 	notify notifyRuntime
 	// replays 是一键重放的进行中占位与按条目限频（进程内存，见 replay.go）。
@@ -388,6 +391,19 @@ func NewCapability(database pgschema.DatabaseURL, stateDir string) (*Capability,
 	notifyCapabilities.Store(store, capability)
 	return capability, nil
 }
+
+// SetNodeWorkRoot 在节点隔离启用时由 Hub 于启动节点前调用一次（root 为节点工作根，wscyber:wscyber-node 2770）：
+// 终端 proxychains 配置改放 root/egress-tools（0750 + 文件 0640，节点用户组可读），出口 CA 证书副本放
+// root/egress-ca.pem，隔离浏览器的数据目录建在 root 下。未调用＝与原来一致（全在 state-dir 下、0700/0600）。
+func (c *Capability) SetNodeWorkRoot(root string) {
+	c.nodeWorkRoot = root
+	if root != "" {
+		c.egressToolDir = filepath.Join(root, egressToolDirName)
+	}
+}
+
+// NodeWorkRoot 返回节点工作根（未启用隔离为空串）。
+func (c *Capability) NodeWorkRoot() string { return c.nodeWorkRoot }
 
 func (c *Capability) ID() string { return "webapi" }
 

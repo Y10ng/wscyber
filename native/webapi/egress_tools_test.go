@@ -399,7 +399,7 @@ func TestProxychainsConfigAndRegistry(t *testing.T) {
 		}
 	}
 	dir := t.TempDir() + "/tools"
-	release := terminalWrapper(dir, "/lib/fake.so", "http://cyber-route-XYZ@127.0.0.1:41234")
+	release := terminalWrapper(dir, "/lib/fake.so", "http://cyber-route-XYZ@127.0.0.1:41234", false)
 	if release == nil {
 		t.Fatal("应生成包装")
 	}

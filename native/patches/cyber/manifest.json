@@ -48,6 +48,31 @@
       "upstream": "pkg/web/service/application_dispatch.go",
       "sha256": "bc3bf285aad1f4048c68a3d61bbcdf4546ff484b713ca6d147500312aa7f599f",
       "replacement": "pkg/web/service/application_dispatch.go"
+    },
+    {
+      "upstream": "core/tool/run_command.go",
+      "sha256": "a0ea4640e892e2a753730b762725f6413961fe3361e00d607aad4c6998acc96d",
+      "replacement": "core/tool/run_command.go"
+    },
+    {
+      "upstream": "core/tool/run_command_unix.go",
+      "sha256": "61aed02815e84864ad0291bfa4c0337eee8362dafa2f4b602f83607b7098140e",
+      "replacement": "core/tool/run_command_unix.go"
+    },
+    {
+      "upstream": "tools/terminal/interpreter.go",
+      "sha256": "b41e214b1611a4702bc0fd735ecba7df370398a1217f353c5dca796c8fefeca1",
+      "replacement": "tools/terminal/interpreter.go"
+    },
+    {
+      "upstream": "tools/terminal/bash.go",
+      "sha256": "6deed917cbd1c0e7c4e9ddc71c9976cd6d56060d0e8aaf29d519a246b3d45da0",
+      "replacement": "tools/terminal/bash.go"
+    },
+    {
+      "upstream": "core/tool/node_identity.go",
+      "sha256": null,
+      "replacement": "core/tool/node_identity.go"
     }
   ]
 }

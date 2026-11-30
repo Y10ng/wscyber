@@ -8,8 +8,11 @@ import (
 	"net/http"
 	"net/url"
 	"os"
+	"os/exec"
+	"path/filepath"
 	"strings"
 	"sync"
+	"syscall"
 	"time"
 
 	agenthooks "github.com/chainreactors/cyber/agent/hooks"
@@ -61,12 +64,17 @@ func chromiumPath() (string, error) {
 }
 
 // chromiumInstance 是本包启动的一个无头 Chromium，代理固定为中继地址。
+// 节点隔离启用时（P8）由本包直接以节点用户启动（cmd/exited/dataDir），否则由 go-rod launcher 启动。
 type chromiumInstance struct {
 	launcher   *launcher.Launcher
 	controlURL string
+	cmd        *exec.Cmd
+	exited     chan struct{}
+	dataDir    string
 }
 
-func launchChromium(proxy string) (*chromiumInstance, error) {
+// launchChromium 启动无头 Chromium；isolationRoot 非空（节点隔离已启用）时以节点用户运行、数据目录建在其下。
+func launchChromium(proxy, isolationRoot string) (*chromiumInstance, error) {
 	path, err := chromiumPath()
 	if err != nil {
 		return nil, err
@@ -95,6 +103,9 @@ func launchChromium(proxy string) (*chromiumInstance, error) {
 		Set("disable-search-engine-choice-screen").Set("safebrowsing-disable-auto-update").Set("no-service-autorun").
 		Set("password-store", "basic").Set("google-base-url", unreachableURL).Set("gaia-url", unreachableURL).
 		Set("lso-url", unreachableURL).Set("variations-server-url", unreachableURL)
+	if isolationRoot != "" {
+		return launchNodeChromium(l, path, isolationRoot)
+	}
 	controlURL, err := l.Launch()
 	if err != nil {
 		l.Kill()
@@ -117,7 +128,60 @@ func (c *chromiumInstance) alive() bool {
 	return true
 }
 
+// launchNodeChromium 以节点用户启动 Chromium（go-rod launcher 无法换身份）：参数取自同一 launcher（与非隔离一致），
+// 数据目录为 root 下新建的 2770 目录，环境为终端同款白名单（HOME＝数据目录），从输出解析 DevTools 地址。
+func launchNodeChromium(l *launcher.Launcher, path, root string) (*chromiumInstance, error) {
+	dataDir, err := os.MkdirTemp(root, "browser-")
+	if err != nil {
+		return nil, fmt.Errorf("创建浏览器数据目录失败: %w", err)
+	}
+	if err := os.Chmod(dataDir, 0o770|os.ModeSetgid); err != nil {
+		_ = os.RemoveAll(dataDir)
+		return nil, fmt.Errorf("设置浏览器数据目录权限失败: %w", err)
+	}
+	l.UserDataDir(dataDir)
+	cmd := exec.Command(path, l.FormatArgs()...)
+	cmd.Dir, cmd.Env = dataDir, coretool.ChildEnvironment(dataDir)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	parser := launcher.NewURLParser().Context(ctx)
+	cmd.Stdout, cmd.Stderr = parser, parser
+	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
+	coretool.PrepareNodeCommand(cmd)
+	if err := cmd.Start(); err != nil {
+		_ = os.RemoveAll(dataDir)
+		return nil, fmt.Errorf("启动 Chromium 失败: %w", err)
+	}
+	c := &chromiumInstance{cmd: cmd, exited: make(chan struct{}), dataDir: dataDir}
+	go func() { _ = cmd.Wait(); close(c.exited) }()
+	var debugURL string
+	select {
+	case debugURL = <-parser.URL:
+	case <-c.exited:
+		err = parser.Err()
+	case <-time.After(30 * time.Second):
+		err = errors.New("等待 DevTools 地址超时")
+	}
+	if err == nil {
+		c.controlURL, err = launcher.ResolveURL(debugURL)
+	}
+	if err != nil {
+		c.close()
+		return nil, fmt.Errorf("启动 Chromium 失败: %w", err)
+	}
+	return c, nil
+}
+
 func (c *chromiumInstance) close() {
+	if c != nil && c.cmd != nil {
+		coretool.KillNodeProcessGroup(c.cmd.Process.Pid)
+		select {
+		case <-c.exited:
+		case <-time.After(10 * time.Second):
+		}
+		_ = os.RemoveAll(c.dataDir)
+		return
+	}
 	if c == nil || c.launcher == nil {
 		return
 	}
@@ -157,6 +221,14 @@ type browserExtension struct {
 // EgressExtension 之后装配（取其 egress.Endpoint）。workDir 是节点工作区（截图、状态文件等相对路径）。
 func (c *Capability) BrowserExtension(workDir string) extension.Extension {
 	return &browserExtension{capability: c, workDir: workDir, sessions: map[string]*browserSession{}}
+}
+
+// isolationRoot 返回节点隔离启用时的节点工作根（浏览器以节点用户启动、katana 拒绝本机文件参数）；未启用为空串。
+func (x *browserExtension) isolationRoot() string {
+	if coretool.CurrentNodeIdentity() == nil || x.capability == nil {
+		return ""
+	}
+	return x.capability.NodeWorkRoot()
 }
 
 func (x *browserExtension) Load(scope *extension.Scope) error {
@@ -267,14 +339,14 @@ func (s *browserSession) stopBrowser() {
 }
 
 // ensure 返回可用的上游 Command；浏览器未启动或已退出（kill-all、崩溃）时重新启动。
-func (s *browserSession) ensure(workDir string) (*playwright.Command, error) {
+func (s *browserSession) ensure(workDir, isolationRoot string) (*playwright.Command, error) {
 	s.mu.Lock()
 	defer s.mu.Unlock()
 	if s.command != nil && s.chrome != nil && s.chrome.alive() {
 		return s.command, nil
 	}
 	s.stopBrowser()
-	chrome, err := launchChromium(s.relay.URL())
+	chrome, err := launchChromium(s.relay.URL(), isolationRoot)
 	if err != nil {
 		return nil, fmt.Errorf("playwright: %w", err)
 	}
@@ -300,7 +372,59 @@ func playwrightDenied(args []string) string {
 			return "不允许 attach 外部浏览器"
 		}
 	}
+	// 打开地址的子命令（<url|session> 等位置参数）只接受 http/https：file:、data:、chrome: 等会让浏览器读本机内容。
+	if index := playwrightSubcommandIndex(args); index >= 0 && playwrightNavigation[args[index]] {
+		for _, arg := range args[index+1:] {
+			if strings.HasPrefix(arg, "-") {
+				continue
+			}
+			// xpath:<表达式> 是选择器语法，不是地址。
+			if scheme := deniedURLScheme(arg); scheme != "" && scheme != "xpath" {
+				return "浏览器只允许访问 http/https 地址，不允许 " + scheme + ": 地址"
+			}
+		}
+	}
 	return ""
+}
+
+// playwrightNavigation 是按位置参数打开地址的 playwright 子命令。
+var playwrightNavigation = map[string]bool{"goto": true, "content": true, "evaluate": true, "screenshot": true, "network": true, "pdf": true, "open": true}
+
+// localURLSchemes 是浏览器内可读本机内容或执行脚本的 scheme：无论冒号后是什么都按地址处理。
+var localURLSchemes = map[string]bool{
+	"file": true, "data": true, "javascript": true, "vbscript": true, "about": true, "view-source": true, "blob": true, "filesystem": true,
+	"chrome": true, "chrome-extension": true, "chrome-untrusted": true, "chrome-search": true, "chrome-devtools": true, "devtools": true,
+}
+
+// deniedURLScheme 返回参数里 http/https 以外的 URL scheme（小写）；不是 URL 形式（无 scheme，或 host:端口）返回空串。
+func deniedURLScheme(value string) string {
+	value = strings.TrimSpace(value)
+	colon := strings.IndexByte(value, ':')
+	if colon <= 0 {
+		return ""
+	}
+	scheme := strings.ToLower(value[:colon])
+	for i, r := range scheme {
+		letter := r >= 'a' && r <= 'z'
+		if !letter && (i == 0 || !(r >= '0' && r <= '9' || r == '+' || r == '-' || r == '.')) {
+			return ""
+		}
+	}
+	if scheme == "http" || scheme == "https" {
+		return ""
+	}
+	if !localURLSchemes[scheme] {
+		// host:端口（如 a.example.test:8080/x）不是 scheme；katana 会自动补 http(s)://。
+		rest := value[colon+1:]
+		digits := 0
+		for digits < len(rest) && rest[digits] >= '0' && rest[digits] <= '9' {
+			digits++
+		}
+		if digits > 0 && (digits == len(rest) || strings.ContainsRune("/?#", rune(rest[digits]))) {
+			return ""
+		}
+	}
+	return scheme
 }
 
 // playwrightSubcommandIndex 跳过全局 -s 参数，返回子命令位置（-1 表示无）。
@@ -337,7 +461,7 @@ func (x *browserExtension) runPlaywright(ctx context.Context, execution *coretoo
 		deactivate() // 关闭本次调用的隧道与在途转发
 		release()    // 上游等在途 flow 写完后失效令牌
 	}()
-	command, err := s.ensure(x.workDir)
+	command, err := s.ensure(x.workDir, x.isolationRoot())
 	if err != nil {
 		return nil, err
 	}
@@ -371,13 +495,24 @@ var katanaDeniedFlags = map[string]string{
 // katanaPlan 检查参数：返回拒绝原因，以及是否需要浏览器（-headless/-hybrid）。
 func katanaPlan(args []string) (string, bool) {
 	browser := false
-	for _, arg := range args {
+	for i, arg := range args {
 		name, value, ok := katanaFlag(arg)
 		if !ok {
 			continue
 		}
 		if reason, denied := katanaDeniedFlags[name]; denied {
 			return reason + "（-" + name + "）", false
+		}
+		if name == "u" || name == "list" {
+			// 起始地址只接受 http/https（或不带 scheme 的主机，katana 自动补）；file:、data: 等明确拒绝。
+			if !strings.Contains(arg, "=") && i+1 < len(args) {
+				value = args[i+1]
+			}
+			for _, item := range strings.Split(value, ",") {
+				if scheme := deniedURLScheme(item); scheme != "" {
+					return "爬虫只允许 http/https 起始地址，不允许 " + scheme + ": 地址（-" + name + "）", false
+				}
+			}
 		}
 		switch name {
 		case "headless", "hl", "hybrid", "hh":
@@ -393,6 +528,11 @@ func (x *browserExtension) runKatana(ctx context.Context, execution *coretool.Ex
 	reason, needsBrowser := katanaPlan(execution.Args)
 	if reason != "" {
 		return nil, fmt.Errorf("katana: %s（wscyber 出口策略）", reason)
+	}
+	if x.isolationRoot() != "" {
+		if reason := katanaLocalFileDenied(execution.Args, x.workDir); reason != "" {
+			return nil, fmt.Errorf("katana: %s（wscyber 节点隔离）", reason)
+		}
 	}
 	if needsBrowser {
 		if _, err := chromiumPath(); err != nil {
@@ -413,7 +553,7 @@ func (x *browserExtension) runKatana(ctx context.Context, execution *coretool.Ex
 			return nil, err
 		}
 		deactivate := relay.activate(proxyURL)
-		chrome, err := launchChromium(relay.URL())
+		chrome, err := launchChromium(relay.URL(), x.isolationRoot())
 		if err != nil {
 			deactivate()
 			relay.Close()
@@ -431,6 +571,40 @@ func (x *browserExtension) runKatana(ctx context.Context, execution *coretool.Ex
 	execution.Args = args
 	execution.Env = append(withoutProxyEnv(execution.Env), coretool.EgressEnvironment(proxyURL, caPath)...)
 	return x.katana.Run(ctx, execution)
+}
+
+// katanaFileFlags 是让 katana 写本机文件或目录（或读其配置/续跑文件）的参数。
+var katanaFileFlags = map[string]bool{
+	"o": true, "output": true, "srd": true, "store-response-dir": true, "cdd": true, "chrome-data-dir": true, "resume": true,
+	"fc": true, "form-config": true, "flc": true, "field-config": true, "elog": true, "error-log": true, "config": true,
+}
+
+// katanaLocalFileDenied（节点隔离启用时）：katana 在 Hub 进程内以 Hub 用户运行，读写本机文件会绕过节点用户权限
+// （如把平台密钥当作 URL/请求头列表读入）。拒绝文件类参数与任何指向已存在本机路径的参数值；返回空串表示允许。
+func katanaLocalFileDenied(args []string, workDir string) string {
+	for _, arg := range args {
+		name, value, isFlag := katanaFlag(arg)
+		if isFlag && katanaFileFlags[name] {
+			return "节点隔离已启用，katana 在平台进程内运行，不读写本机文件（-" + name + "）；结果直接返回"
+		}
+		if !isFlag {
+			value = arg
+		}
+		for _, item := range strings.Split(value, ",") {
+			item = strings.TrimSpace(item)
+			if item == "" || deniedURLScheme(item) != "" || strings.Contains(item, "://") {
+				continue
+			}
+			path := item
+			if !filepath.IsAbs(path) && workDir != "" {
+				path = filepath.Join(workDir, path)
+			}
+			if _, err := os.Lstat(path); err == nil {
+				return "节点隔离已启用，katana 在平台进程内运行，不读取本机文件（" + item + "）；请直接给出 URL、请求头等参数值"
+			}
+		}
+	}
+	return ""
 }
 
 // withoutProxyEnv 去掉终端进程注入的代理/CA 变量与 proxychains 包装（那是 terminal 的令牌），换成本次 katana 调用的。

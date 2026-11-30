@@ -61,6 +61,37 @@ func TestBrowserArgumentGuards(t *testing.T) {
 	if _, browser := katanaPlan([]string{"-u", "x", "-headless=false"}); browser {
 		t.Fatal("headless=false needs browser")
 	}
+	// P8：浏览器/爬虫只接受 http/https 地址；file:、data: 等本机读取通道明确拒绝。
+	for _, args := range [][]string{
+		{"goto", "file:///etc/passwd"}, {"open", "FILE:///etc/hostname", "--session", "s1"}, {"content", "data:text/html,<b>x</b>"},
+		{"evaluate", "javascript:alert(1)", "1"}, {"screenshot", "chrome://version"}, {"-s", "s1", "goto", "about:blank"},
+		{"network", "view-source:http://a.example.test"}, {"pdf", " file:/etc/passwd"}, {"goto", "chrome-extension://abc/x"}, {"open", "ftp://a.example.test/"},
+		{"goto", "s1", "file:///etc/passwd"},
+	} {
+		if reason := playwrightDenied(args); !strings.Contains(reason, "只允许访问 http/https") {
+			t.Errorf("playwright 本机地址未拒绝 %v：%q", args, reason)
+		}
+	}
+	for _, args := range [][]string{
+		{"goto", "https://a.example.test/x?y=file:z"}, {"goto", "s1", "xpath://div[@id='a']"}, {"evaluate", "s1", "(() => { return document.title; })()"},
+		{"fill", "s1", "#q", "file:///etc/passwd"}, {"open", "http://a.example.test:8080/", "--session", "s2"}, {"goto", "a.example.test:8080/x"},
+	} {
+		if reason := playwrightDenied(args); reason != "" {
+			t.Errorf("playwright 参数被误拒 %v：%s", args, reason)
+		}
+	}
+	for _, args := range [][]string{
+		{"-u", "file:///etc/passwd"}, {"-list=data:text/plain,x"}, {"--u", "http://a.example.test,file:/etc/passwd"}, {"-u", "javascript:alert(1)"}, {"-u", "ftp://a.example.test"},
+	} {
+		if reason, _ := katanaPlan(args); !strings.Contains(reason, "只允许 http/https") {
+			t.Errorf("katana 本机地址未拒绝 %v：%q", args, reason)
+		}
+	}
+	for _, args := range [][]string{{"-u", "http://a.example.test"}, {"-u", "a.example.test:8443"}, {"-list", "https://a.example.test,b.example.test"}, {"-u", "localhost:8080/x"}} {
+		if reason, _ := katanaPlan(args); reason != "" {
+			t.Errorf("katana 起始地址被误拒 %v：%s", args, reason)
+		}
+	}
 	env := withoutProxyEnv([]string{"HTTP_PROXY=http://t@h", "https_proxy=x", "SSL_CERT_FILE=/a", "PATH=/bin", "no_proxy=*"})
 	if strings.Join(env, ",") != "PATH=/bin" {
 		t.Fatalf("env = %v", env)

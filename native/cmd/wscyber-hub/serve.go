@@ -56,6 +56,8 @@ type serveConfig struct {
 	accessKeyFile   string // 空 = 使用 <state>/access.key（不存在则生成）
 	databaseURLFile string // 只取旗标；环境变量由 loadDatabaseURL（pgschema.ResolveDatabaseURL）处理
 	uiDir           string
+	nodeUser        string // 节点隔离（P8）；环境变量 $WSCYBER_NODE_USER 由 setupNodeIsolation 处理
+	nodeWorkRoot    string // 同上，$WSCYBER_NODE_WORK_ROOT
 }
 
 func resolveServeConfig(flags serveConfig, lookup func(string) (string, bool)) (serveConfig, error) {
@@ -232,6 +234,7 @@ func runServe(ctx context.Context, args []string, output io.Writer) error {
 	flags.StringVar(&given.accessKeyFile, "access-key-file", "", "访问密钥文件（0600/0400 普通文件）；默认 $"+envAccessKeyFile+" 或 <state>/access.key（不存在则生成）")
 	flags.StringVar(&given.databaseURLFile, "database-url-file", "", "PostgreSQL 连接串文件（属主私有 0600/0400）；默认 $"+envDatabaseURLFile+"，或读 $"+envDatabaseURL+"（读后从环境删除）；三者都没有则启动失败")
 	flags.StringVar(&given.uiDir, "ui-dir", "", "可选前端构建产物目录，优先于嵌入前端（开发预览用）")
+	addNodeIsolationFlags(flags, &given.nodeUser, &given.nodeWorkRoot)
 	if help, err := parseSubcommand(flags, args, output); help || err != nil {
 		return err
 	}
@@ -277,7 +280,7 @@ func runServe(ctx context.Context, args []string, output io.Writer) error {
 	opts := options{
 		localHub: true, modelNode: true, serve: true,
 		listen: config.listen, keyFile: keyFile, stateDir: stateDir, uiDir: config.uiDir, embedUI: embedded,
-		database: database,
+		database: database, nodeUser: given.nodeUser, nodeWorkRoot: given.nodeWorkRoot,
 	}
 	return runHub(ctx, opts, output, map[string]any{"access_key_file": keyFile, "state_dir": stateDir})
 }

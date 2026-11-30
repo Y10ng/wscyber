@@ -270,7 +270,7 @@ func (m *modelNodeManager) startLocked(owner, nodeID string) (*ownedNode, error)
 	if owner != "" {
 		label = strings.TrimPrefix(nodeID, "wscyber-model-")
 	}
-	directory, err := os.MkdirTemp(m.stateDir, "model-node-"+label+"-")
+	directory, err := nodeWorkspace(m.stateDir, m.capability.NodeWorkRoot(), "model-node-"+label+"-")
 	if err != nil {
 		return nil, err
 	}

@@ -221,6 +221,27 @@ curl -sS -b jar -X POST http://127.0.0.1:8080/api/webapi/me/models/mp_…/test  
 - Docker：镜像里同样安装 `proxychains4`（如 `RUN apt-get install -y --no-install-recommends proxychains4`）。
 - 缺库时：Hub 启动日志一行告警“未找到 libproxychains…”，终端只注入原有代理变量；`GET /api/webapi/settings/egress` 返回 `tool_wrapper.available=false`。装好后重启 Hub 生效。本机：`proxychains4 4.17-3+b1`。
 
+## 6.2 节点工具进程隔离（P8，`native/DEPLOY.md` §14）
+
+`--node-user <用户>`（或 `$WSCYBER_NODE_USER`）让终端外部命令、重定向、tmux/PTY、Chromium 以该 OS 用户运行；`--node-work-root` 默认 `<state-dir 父目录>/wscyber-node-work`。未配置＝关闭（演示环境默认不配）。ready 事件 `node_isolation` 给出关闭 / 已启用（`available:true`）/ 启用但不可用（`available:false` + `reason`，stderr 告警一次，平台照常工作）。
+
+本机验证（root 运行，用现成的 `nobody`；仓库在 `/root` 下，工作根须放 nobody 能进入的位置）：
+
+```sh
+# 定向测试（非 root 自动跳过隔离用例）
+source ~/.config/wscyber/pg-test.env
+GOMAXPROCS=2 GOGC=30 python3 -I scripts/cyber-go-overlay.py -- test -p 1 ./webapi ./cmd/wscyber-hub -count=1 \
+  -run 'TestNodeIsolation|TestTerminalEnvironmentWhitelist|TestKatanaLocalFileDenied|TestBrowserArgumentGuards|TestLegacyFlagsUnchanged'
+# 演示 Hub 以节点用户启动（结束后 down 并删工作根）
+python3 scripts/demo-stack.py up --node-user nobody --node-work-root /tmp/wscyber-demo-node-work
+grep '"event":"ready"' var/demo/hub.log | tail -1      # node_isolation.available=true、mechanism=credential
+python3 scripts/demo-stack.py proxy-demo                # 终端 curl/原始 TCP 以 nobody 运行并经 ProxyHub
+python3 scripts/demo-stack.py browser-demo              # Chromium 以 nobody 运行（ps -o user= -C chromium）
+python3 scripts/demo-stack.py down && rm -rf /tmp/wscyber-demo-node-work
+# 手工核对：节点用户读不到 state-dir（期望 Permission denied）
+sudo -n -u nobody -- cat var/demo/state-*/webapi-secrets.key
+```
+
 ## 7. 限制
 
 - `webapi_http` 按任务测试策略：scope=origins（默认）只发授权 origins，unrestricted 不限；危险操作审批见 `native/POLICY.md`。终端、浏览器、爬虫经全工具出口代理强制（非系统级隔离，见 `native/POLICY.md`、`native/BROWSER.md`）。

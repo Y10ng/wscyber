@@ -707,7 +707,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 | **P6d** 我的模型与按用户用量（前端） | 用户在“我的模型”增删档、选当前档、测试连接；任务用量页按用户；管理员见“平台默认”与各用户配置状态 | `native/ui/source-overlay/**`（模型页改“我的模型”、侧栏档位切换、`session-agent.ts`/`useChatSession.ts` 改用 `/me/model` 的节点、用量按用户、无可用模型提示）、`native/ui/source-overlay.json` | tsc/Vite；主会话演示环境两用户各配档并对比任务用量、390/深色 | P6b、P6c | gemini-flash／ds-flash |
 | **P7a** 管理接口（后端） | 管理员经 API 建租户与用户、重置口令、停用、归档；列表带租户列 | `native/webapi/**`（`admin_*.go`、列表项 `tenant_id`/`tenant_name`）、`native/pgschema/**`（若需 0012）、`native/AUDIT.md` | 定向：权限（普通用户 403）、最后管理员保护、临时口令只回一次、归档踢线、`default` 不可归档、审计 | P6a | o-latest |
 | **P7b** 管理界面（前端） | 平台管理 · 租户/用户页完成建号到登录；全部租户视图提示与禁用新建；审计操作者/租户列 | `native/ui/source-overlay/**` | tsc/Vite；主会话演示环境两角色各走一遍 | P7a、P6b | gemini-flash／ds-flash |
-| **P8** 节点隔离（部署） | 模型节点以独立 OS 用户/容器运行，state-dir 密钥、连接串、访问密钥对节点不可读，工作目录按会话隔离；Agent 在终端里 `cat` 平台密钥失败 | `native/cmd/wscyber-hub/**`、`native/DEPLOY.md`、部署脚本/镜像定义 | 定向测试 + 演示环境在研究会话里尝试读取各密钥文件均失败 | P7b | o-latest |
+| **P8** 节点隔离（部署） | 模型节点以独立 OS 用户/容器运行，state-dir 密钥、连接串、访问密钥对节点不可读，工作目录按会话隔离；Agent 在终端里 `cat` 平台密钥失败。**已完成（11-30）**：`--node-user`/`$WSCYBER_NODE_USER` 配置后终端外部命令、重定向、PTY（tmux 会话）、Chromium 以节点用户运行（root 用 Credential/setpriv，非 root 用 sudo），终端环境白名单（不传 `DATABASE_URL`/`WSCYBER_*`，隔离关闭时也生效），浏览器/爬虫只接受 http/https；工作目录仍按节点所有者分（未做按会话/按用户 OS 隔离，见 §11 风险 1 残余） | `native/cmd/wscyber-hub/**`、`native/patches/cyber/**`、`native/webapi/**`、`native/DEPLOY.md`（§14） | 定向测试（root + nobody：终端/重定向/tmux/PTY/Chromium/proxychains，credential 与 sudo 两种方式）+ 演示环境以 `--node-user nobody` 跑 `proxy-demo`/`selftest --chain`/`browser-demo`/`egress-demo` | P7b | o-latest |
 | P5x（可选） | 写锁收窄到租户 | `native/webapi/store_tx.go` 及并发测试 | 两租户并发写测试 | P5c + 等锁日志证据 | o-latest |
 
 **演示环境两租户数据（P5c 起，`scripts/demo-stack.py`）：**
@@ -721,7 +721,7 @@ Hub 运行中执行安全（只写用户表；Hub 缓存按 30s 过期，`set-pa
 
 | # | 风险 | 处理 |
 |---|---|---|
-| 1 | 节点终端与 Hub 同主机同用户，工作目录在 state-dir 内：Agent（或普通对话）可执行 `cat` 读取 `access.key`、连接串文件、`webapi-secrets.key`，拿到 system 能力或直连数据库，绕过全部租户隔离 | 已定（Q1）：本期接受为已知限制，本文、`DEPLOY.md`、管理界面说明如实写明“租户隔离是应用层隔离，不是对能驱动终端的恶意用户的安全边界”；P8 节点隔离（独立 OS 用户/容器、密钥与连接串对节点不可读、工作目录按会话隔离）。P6c 起模型节点按所有者分开，工作目录已按用户分开，但仍同 OS 用户 |
+| 1 | 节点终端与 Hub 同主机同用户，工作目录在 state-dir 内：Agent（或普通对话）可执行 `cat` 读取 `access.key`、连接串文件、`webapi-secrets.key`，拿到 system 能力或直连数据库，绕过全部租户隔离 | **已由 P8 关闭（需部署时配置节点用户，见 `DEPLOY.md` §14）**：终端外部命令、重定向、tmux/PTY、Chromium 以独立节点用户运行，state-dir 0700 下的密钥/连接串/访问密钥对其不可读，终端环境不含连接串与 `WSCYBER_*`。**残余风险**：①未配置节点用户（开发/演示默认）时仍是原状；②所有平台用户的节点共用一个节点 OS 用户，节点工作根组内互相可读写（用户 A 的终端可读用户 B 节点工作区里的文件，不含平台密钥）；③katana、playwright、文件工具在 Hub 进程内以 Hub 用户运行：katana 在隔离时拒绝本机文件参数，playwright 的截图/状态/HAR 等输出路径仍由 Hub 写（可覆盖 Hub 可写的文件，读通道仅 `state-load` 的 JSON 解析报错），文件工具限定在节点工作区（`os.Root`，不跟随越界符号链接）；④节点用户仍可访问本机回环服务（Hub 端口需访问密钥、ProxyHub 需令牌、浏览器中继会补令牌）与 PostgreSQL（若 `pg_hba` 对本机信任则可直连）；⑤sudo 形态下本次调用的代理令牌出现在 `sudo` 进程命令行（本机其它用户可见，建议 `/proc` 挂载 `hidepid=2`） |
 | 2 | 上游传输层身份缺口（Connect 不经中间件、WS 连接丢身份、WatchEvents/命令/PTY 不核对） | P5b 三个上游文件替换 + 表驱动测试；上游升级时清单哈希保护 |
 | 3 | 单行设置/“全局”规则在跨租户身份下静默读到他租户行 | §2.1 新语义 + 单行读取显式租户 + 两租户测试逐个单行表 |
 | 4 | 节点侧漏网的无身份路径：RLS 下表现为写失败或空读（fail-closed 但功能坏） | webapi 无身份报错并带调用点日志；P5b/P5c 每个工具与观察者两租户用例；演示全剧本回归 |

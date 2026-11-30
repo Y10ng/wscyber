@@ -171,6 +171,9 @@ type egressEndpoint struct {
 	now     func() time.Time
 	// toolDir/toolLib：终端令牌的 proxychains 包装（egress_wrapper.go）；toolLib 为空＝库缺失，只注入代理变量。
 	toolDir, toolLib string
+	// toolShared/caPath：节点隔离启用时（P8）配置文件给节点用户组可读，CA 用节点工作根下的证书副本。
+	toolShared bool
+	caPath     string
 
 	mu          sync.RWMutex
 	byToken     map[string]egressRoute
@@ -187,7 +190,12 @@ func newEgressEndpoint(hub *proxytool.ProxyHub, store *taskStore, secrets *secre
 // 登记直接使用它的请求没有令牌，会被拒绝。
 func (e *egressEndpoint) ProxyURL() string { return e.hub.ProxyURL() }
 
-func (e *egressEndpoint) CAPath() string { return e.hub.CAPath() }
+func (e *egressEndpoint) CAPath() string {
+	if e.caPath != "" {
+		return e.caPath
+	}
+	return e.hub.CAPath()
+}
 
 // Egress 为一次执行取上游令牌，并按调用上下文登记归属；release 在进程真正结束时由上游调用。
 func (e *egressEndpoint) Egress(ctx context.Context) (string, string, func()) {
@@ -201,6 +209,9 @@ func (e *egressEndpoint) Egress(ctx context.Context) (string, string, func()) {
 // egressFor 与 Egress 相同，但由调用方给出工具名（浏览器 browser、爬虫 katana）。
 func (e *egressEndpoint) egressFor(ctx context.Context, tool string) (string, string, func()) {
 	proxyURL, caPath, release := e.hub.Egress(ctx)
+	if caPath != "" && e.caPath != "" {
+		caPath = e.caPath
+	}
 	token := egressTokenFromURL(proxyURL)
 	if token == "" {
 		return proxyURL, caPath, release
@@ -215,7 +226,7 @@ func (e *egressEndpoint) egressFor(ctx context.Context, tool string) (string, st
 	e.mu.Unlock()
 	var unwrap func()
 	if tool == egressToolName {
-		unwrap = terminalWrapper(e.toolDir, e.toolLib, proxyURL)
+		unwrap = terminalWrapper(e.toolDir, e.toolLib, proxyURL, e.toolShared)
 	}
 	var once sync.Once
 	return proxyURL, caPath, func() {
@@ -589,6 +600,7 @@ type egressExtension struct {
 	secrets  *secretBox
 	caDir    string
 	toolDir  string
+	workRoot string // 非空＝节点隔离已启用（Capability.SetNodeWorkRoot）
 	resource *proxytool.Resource
 	sub      *corehooks.Subscription
 	afterSub *corehooks.Subscription
@@ -598,7 +610,7 @@ type egressExtension struct {
 // EgressExtension 返回节点用的全工具出口扩展，替代 harness.NoEgress()。
 // CA 放 state-dir 下 egress-ca/（0700），不在节点工作区内。
 func (c *Capability) EgressExtension() extension.Extension {
-	return &egressExtension{store: c.store, secrets: c.secrets, caDir: c.egressCADir, toolDir: c.egressToolDir}
+	return &egressExtension{store: c.store, secrets: c.secrets, caDir: c.egressCADir, toolDir: c.egressToolDir, workRoot: c.nodeWorkRoot}
 }
 
 func (x *egressExtension) Load(scope *extension.Scope) error {
@@ -618,7 +630,7 @@ func (x *egressExtension) Load(scope *extension.Scope) error {
 	x.resource = proxytool.NewProxyHub(proxytool.NewState(""), proxytool.NewFlowStore(egressFlowRing), x.caDir, true, registry)
 	hub := x.resource.ProxyHub
 	x.endpoint = newEgressEndpoint(hub, x.store, x.secrets)
-	x.endpoint.toolDir, x.endpoint.toolLib = x.toolDir, proxychainsLibrary()
+	x.endpoint.toolDir, x.endpoint.toolLib, x.endpoint.toolShared = x.toolDir, proxychainsLibrary(), x.workRoot != ""
 	if x.endpoint.toolLib == "" {
 		warnToolWrapperMissing()
 	}
@@ -634,6 +646,12 @@ func (x *egressExtension) Load(scope *extension.Scope) error {
 	}
 	// 上游私钥文件用默认权限创建；目录已 0700，这里再收紧文件本身。
 	_ = os.Chmod(filepath.Join(x.caDir, "mitmproxy-ca.pem"), 0o600)
+	if x.workRoot != "" {
+		// 节点隔离（P8）：state-dir 节点用户进不去；只把 CA 证书（公开部分，不含私钥）复制到节点工作根供终端信任。
+		if x.endpoint.caPath, err = shareEgressCA(hub.CAPath(), x.workRoot); err != nil {
+			return err
+		}
+	}
 	return extension.Provide[egress.Endpoint](scope, x.endpoint)
 }
 
@@ -649,6 +667,33 @@ func (x *egressExtension) Close(ctx context.Context) error {
 		err = errors.Join(err, x.afterSub.Close(ctx))
 	}
 	return err
+}
+
+// shareEgressCA 把出口 CA 证书复制为 workRoot/egress-ca.pem（0640，组随节点工作根继承）；source 为空返回空串。
+// 先写临时文件再改名：多个节点并发装配时内容相同，读者不会看到半个文件。
+func shareEgressCA(source, workRoot string) (string, error) {
+	if source == "" {
+		return "", nil
+	}
+	data, err := os.ReadFile(source)
+	if err != nil {
+		return "", fmt.Errorf("读取出口 CA 证书: %w", err)
+	}
+	if strings.Contains(string(data), "PRIVATE KEY") {
+		return "", errors.New("出口 CA 证书文件含私钥，拒绝复制到节点工作根")
+	}
+	file, err := os.CreateTemp(workRoot, ".egress-ca-*.pem")
+	if err != nil {
+		return "", fmt.Errorf("复制出口 CA 证书: %w", err)
+	}
+	_, writeErr := file.Write(data)
+	closeErr := file.Close()
+	target := filepath.Join(workRoot, "egress-ca.pem")
+	if err := errors.Join(writeErr, closeErr, os.Chmod(file.Name(), 0o640), os.Rename(file.Name(), target)); err != nil {
+		_ = os.Remove(file.Name())
+		return "", fmt.Errorf("复制出口 CA 证书: %w", err)
+	}
+	return target, nil
 }
 
 var _ extension.Extension = (*egressExtension)(nil)

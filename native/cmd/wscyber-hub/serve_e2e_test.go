@@ -249,7 +249,7 @@ func TestServeRejectsBadInputBeforeSideEffects(t *testing.T) {
 	}
 }
 
-// 旧旗标形式：ready 只多 version/browser/database/schema；即便二进制有嵌入前端也不启用；版本 API 可用。
+// 旧旗标形式：ready 只多 version/browser/database/schema/node_isolation（P8，未配置＝enabled:false）；即便二进制有嵌入前端也不启用；版本 API 可用。
 func TestLegacyFlagsUnchanged(t *testing.T) {
 	oldUI := embeddedUI
 	t.Cleanup(func() { embeddedUI = oldUI })
@@ -259,9 +259,12 @@ func TestLegacyFlagsUnchanged(t *testing.T) {
 	hub := startRun(t, "--local-hub", "--listen", "127.0.0.1:0", "--access-key-file", opts.keyFile, "--state-dir", opts.stateDir,
 		"--database-url-file", writeDatabaseURLFile(t, opts.database))
 	ready := hub.next(t)
-	want := []string{"address", "browser", "database", "event", "execution_node", "fixture_node_configured", "frontend", "mode", "model_config_management", "model_node_configured", "schema", "version"}
+	want := []string{"address", "browser", "database", "event", "execution_node", "fixture_node_configured", "frontend", "mode", "model_config_management", "model_node_configured", "node_isolation", "schema", "version"}
 	if len(ready) != len(want) || ready["mode"] != "local-hub" || ready["frontend"] != false {
 		t.Fatalf("legacy ready: %v", ready)
+	}
+	if isolation, _ := ready["node_isolation"].(map[string]any); len(isolation) != 2 || isolation["enabled"] != false || isolation["available"] != false {
+		t.Fatalf("未配置节点用户时 node_isolation 应为关闭：%v", ready["node_isolation"])
 	}
 	for _, name := range want {
 		if _, ok := ready[name]; !ok {

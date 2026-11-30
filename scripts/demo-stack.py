@@ -1837,7 +1837,9 @@ def cmd_up(args):
     pids['hub'] = spawn([str(hub), '--local-hub', '--model-node', '--model-endpoint', MODEL_ENDPOINT,
                          '--listen', f'{HOST}:{HUB_PORT}', '--access-key-file', str(KEY_FILE),
                          '--state-dir', str(state), '--ui-dir', str(UI_DIR),
-                         '--database-url-file', str(DATABASE_URL_FILE)], 'hub.log', env)
+                         '--database-url-file', str(DATABASE_URL_FILE)]
+                        + (['--node-user', args.node_user] if args.node_user else [])
+                        + (['--node-work-root', args.node_work_root] if args.node_work_root else []), 'hub.log', env)
     PIDS_FILE.write_text(json.dumps(pids, indent=2))
 
     def ready():
@@ -3844,6 +3846,8 @@ def main():
     sub = parser.add_subparsers(dest='command', required=True)
     up = sub.add_parser('up')
     up.add_argument('--hub', help='Hub 二进制（默认 var/demo/wscyber-hub，否则 var/wscyber-hub）')
+    up.add_argument('--node-user', help='节点工具进程隔离（P8）：终端/浏览器子进程以该 OS 用户运行；默认不配（关闭）')
+    up.add_argument('--node-work-root', help='节点工作根（节点用户须能进入；仓库在 /root 下时用 /tmp 下目录）')
     sub.add_parser('down')
     sub.add_parser('status')
     fix = sub.add_parser('fix')

@@ -49,6 +49,9 @@ type options struct {
 	embedUI fs.FS
 	// 启动期间由 serveLocalHub 填写，供 ready 事件读取；可为 nil。
 	status *hubStatus
+	// 节点工具进程隔离（P8）：节点用户为空（且无 $WSCYBER_NODE_USER）＝关闭；工作根默认 <state-dir 父目录>/wscyber-node-work。
+	nodeUser     string
+	nodeWorkRoot string
 }
 
 // hubStatus 只记录启动时实际选用的前端来源、清单哈希与数据库位置，不含 key、口令等私有信息。
@@ -56,6 +59,7 @@ type hubStatus struct {
 	frontend       string // "ui-dir" | "embed" | ""
 	manifestSHA256 string
 	database       pgschema.DatabaseURL // ready 事件只取 host/port/database/user
+	nodeIsolation  nodeIsolationStatus  // 节点隔离：关闭 / 已启用 / 启用但不可用（P8）
 }
 
 func main() {
@@ -98,6 +102,7 @@ func run(ctx context.Context, args []string, output io.Writer) error {
 	flags.StringVar(&opts.stateDir, "state-dir", "", "必须是尚不存在的新目录；父目录须已存在")
 	flags.StringVar(&opts.uiDir, "ui-dir", "", "可选固定原生UI构建产物目录；不配置仍无前端，key/state必须在其外")
 	flags.StringVar(&opts.databaseURLFile, "database-url-file", "", "PostgreSQL 连接串文件（属主私有 0600/0400）；默认 $"+pgschema.EnvDatabaseURLFile+"，或读 $"+pgschema.EnvDatabaseURL+"（读后从环境删除）")
+	addNodeIsolationFlags(flags, &opts.nodeUser, &opts.nodeWorkRoot)
 	if err := flags.Parse(args); err != nil {
 		if errors.Is(err, flag.ErrHelp) {
 			flags.SetOutput(output)
@@ -140,6 +145,7 @@ func runHub(ctx context.Context, opts options, output io.Writer, extra map[strin
 			"model_config_management": opts.modelConfig || opts.modelNode, "model_node_configured": opts.modelNode,
 			"version": currentBuildInfo(opts.status.manifestSHA256).Version, "browser": browser,
 			"database": databaseEvent(opts.status.database), "schema": buildinfo.SchemaVersion,
+			"node_isolation": opts.status.nodeIsolation,
 			// ready 仅指 Hub 监听；节点就绪必须通过原生握手和实际 API 核验。
 		}
 		for name, value := range extra {
@@ -354,6 +360,20 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	}
 	// 覆盖初始化后、host 接管前的失败路径；Capability.Close 可重复调用。
 	defer func() { _ = webapiCapability.Close(context.Background()) }()
+	// 节点工具进程隔离（P8）：在任何节点启动前生效；不可用只告警，平台照常工作。
+	isolation := setupNodeIsolation(opts.nodeUser, opts.nodeWorkRoot, stateDir)
+	if opts.status != nil {
+		opts.status.nodeIsolation = isolation.status
+	}
+	if isolation.status.Enabled && !isolation.status.Available {
+		notice("已配置节点用户 %s，但节点隔离不可用：%s；终端与浏览器子进程仍以 Hub 用户运行", isolation.status.User, isolation.status.Reason)
+	}
+	defer isolation.activate()()
+	workRoot := ""
+	if isolation.identity != nil {
+		workRoot = isolation.status.WorkRoot
+		webapiCapability.SetNodeWorkRoot(workRoot)
+	}
 	config.Management.Capabilities = append(config.Management.Capabilities, webapiCapability)
 	// 正式认证组件（native/TENANCY.md §6）：用户会话 + 访问密钥 bearer + 路径策略；在线复核随 Hub 生命周期运行。
 	authService := webapiCapability.AuthService(key)
@@ -402,7 +422,7 @@ func serveLocalHub(ctx context.Context, opts options, ready func(string)) (err e
 	if !opts.fixtureNode {
 		return host.Serve(ctx, config)
 	}
-	return serveFixtureNode(ctx, config, stateDir, key, opts.fixtureReport)
+	return serveFixtureNode(ctx, config, stateDir, workRoot, key, opts.fixtureReport)
 }
 
 // readPrivateKey 读取访问密钥。旧旗标形式要求恰为 0600；serve（relaxed）另接受 0400

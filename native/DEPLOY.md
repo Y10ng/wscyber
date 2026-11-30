@@ -51,7 +51,7 @@
 | Cookie `Secure` 取决于 `r.TLS` 或 `X-Forwarded-Proto: https`；WebSocket upgrader 无 allowedOrigins 时用 gorilla 默认同源检查 → 反向代理须保留 `Host` 并传 `X-Forwarded-Proto` | 上游 `auth.go:91-98,158-163`、`service/agents.go:593-596` |
 | 进程内节点用 `http://<key>@<监听地址>` 回连 Hub；监听地址取 `listener.Addr()`，绑定 `0.0.0.0` 时为 `0.0.0.0:port` | `model_product.go:238`、上游 `host.go:61,71` |
 | 出口代理 ProxyHub 监听 `127.0.0.1:0`（随机端口）；浏览器中继同为 loopback 随机端口 → **无需开放/映射任何额外端口** | 上游 `tools/proxy/hub.go:241`、`BROWSER.md:20` |
-| **终端子进程继承 Hub 全部环境变量**（`os.Environ()`），且与 Hub 同 uid → 能读到环境里的连接串、能读 state-dir 与连接串文件（POLICY 已注明“没有 netns/iptables/独立用户”） | 上游 `tools/terminal/interpreter.go:38`、`native/POLICY.md:37` |
+| 终端子进程环境为**白名单**（`PATH`/`HOME`/`LANG`/`LC_*`/`TZ`/`TERM`/`USER`/`SHELL` + 本次代理/CA/proxychains 变量，不含连接串与 `WSCYBER_*`，P8 起无论是否隔离）；**默认仍与 Hub 同 uid**、能读 state-dir 与连接串文件。配置节点用户（`--node-user`，§14）后终端/PTY/浏览器以独立 OS 用户运行，读不到 | overlay `core/tool/node_identity.go`、`cmd/wscyber-hub/node_isolation.go`、§14 |
 
 ### 1.3 运行依赖
 
@@ -362,7 +362,7 @@ WantedBy=multi-user.target
 
 ### 9.7 安全提示（部署文档须写明）
 
-- 模型终端与 Hub 同 uid、继承环境（§1.2）：终端能读 state-dir（模型 API key、加密密钥、CA 私钥）与连接串文件。镜像形态至少把这些限制在容器内；单二进制形态与宿主同一用户空间。**专用系统用户 `wscyber`**（不用 root/个人账号）是安装包的硬要求。终端/节点改独立 uid 或沙箱不在本期，列为后续议题。
+- 模型终端默认与 Hub 同 uid（§1.2）：未配置节点用户时终端能读 state-dir（模型 API key、加密密钥、CA 私钥）与连接串文件。**正式部署应配置节点用户（§14，P8）**，终端/PTY/浏览器以独立 OS 用户运行、读不到这些文件；残余风险见 §14.6。**专用系统用户 `wscyber`**（不用 root/个人账号）是安装包的硬要求。
 - 首版不做公网部署（`docs/product.md` §4）：默认只监听/发布 loopback，对内网开放经反向代理 + HTTPS。
 
 ---
@@ -445,3 +445,80 @@ CREATE DATABASE wscyber OWNER wscyber ENCODING 'UTF8' TEMPLATE template0;
 2. **HTTPS 终止**。推荐：**反向代理**（nginx/Caddy/公司 LB）终止 TLS，Hub 只听 loopback/容器内网；文档给 nginx 片段（WebSocket Upgrade、保留 `Host`、`X-Forwarded-Proto https`）。内置 TLS 需要给上游 `host.Serve` 打补丁（它自己 `net.Listen`，§1.2），收益不抵补丁成本。
 3. **默认端口**。推荐：**8080**（`serve` 默认 `127.0.0.1:8080`，镜像内 `0.0.0.0:8080`，compose 默认发布到宿主 `127.0.0.1:8080`）。演示 42460 保持不变。
 4. **自动更新**。推荐：**不做自动更新**，只提供手动一条命令（`wscyber.sh upgrade` / `wscyber-upgrade` / `self-update`）；可选 `wscyber-hub version --check` 只提示有新版本。理由：升级伴随不可逆迁移与备份，需人工确认时机。
+
+---
+
+## 14. 节点工具进程隔离（P8）
+
+Agent 能驱动的终端外部命令（含管道/脚本、重定向 `< > >>`、`source`）、tmux 会话与窗格（PTY）、浏览器 Chromium 以**另一个 OS 用户**（节点用户）运行；state-dir 与密钥文件保持 Hub 用户 0700/0600，节点用户读不到 `webapi-secrets.key`、`model-config/`、`egress-ca/` 私钥、`access.key`、连接串文件。未配置时行为与原来一致（开发/演示默认不配）。
+
+### 14.1 配置
+
+| 配置 | 含义 |
+|---|---|
+| `--node-user` / `$WSCYBER_NODE_USER` | 节点用户名；空＝关闭 |
+| `--node-work-root` / `$WSCYBER_NODE_WORK_ROOT` | 节点工作根（模型节点工作区、proxychains 每令牌配置 `egress-tools/`、出口 CA 证书副本 `egress-ca.pem`、浏览器数据目录）；默认 `<state-dir 的父目录>/wscyber-node-work`，存在即用，不存在则建为 `Hub 用户:节点用户主组 2770` |
+
+切换方式：Hub 以 root 运行时用 `SysProcAttr.Credential`（PTY 用 `setpriv`，util-linux）；非 root（推荐，systemd 的 `wscyber`）用 `sudo -n -u <节点用户> -- env -i -- K=V… 程序`（sudo 会重置环境，变量由 `env` 显式传，`LD_PRELOAD`/proxychains 照常生效）。启动时用同一机制自检（`id -u`、节点用户能进入并写节点工作根）：通过则 ready 事件 `node_isolation` 为 `{"enabled":true,"available":true,"user":…,"mechanism":"credential|sudo","work_root":…}`；失败则 stderr 告警一次、`available:false` 带 `reason`，**平台照常工作**（子进程仍以 Hub 用户运行）。未配置为 `{"enabled":false,"available":false}`。隔离生效时 Hub 进程 umask 设为 0007（节点工作根内 Hub 与节点用户互相可读写，其它用户无权限）。
+
+### 14.2 系统用户与组（单二进制 / systemd 形态，root 执行一次）
+
+```sh
+groupadd --system wscyber-node
+useradd --system --gid wscyber-node --home-dir /nonexistent --no-create-home --shell /usr/sbin/nologin wscyber-node
+usermod -aG wscyber-node wscyber          # Hub 用户须属于节点用户组（管理节点工作根内文件）
+install -d -o wscyber -g wscyber-node -m 2770 /var/lib/wscyber/wscyber-node-work
+```
+
+`wscyber-node` 不得属于 `wscyber` 组、不得有 sudo 权限；登录 shell 为 nologin 时终端里 `$SHELL` 取 `/bin/sh`。
+
+### 14.3 sudoers（`/etc/sudoers.d/wscyber-node`，0440，`visudo -cf` 检查）
+
+```
+# Hub（wscyber）只能以 wscyber-node 身份运行命令；无口令、无 tty。
+Defaults:wscyber !requiretty, !use_pty, !lecture, !pam_session
+Defaults>wscyber-node umask=0007, umask_override
+wscyber ALL=(wscyber-node) NOPASSWD: ALL
+```
+
+- `!use_pty`：Hub 另起新会话（无控制终端）时 sudo 本就不起伪终端；写明以免发行版默认 `use_pty` 变化。`!pam_session` 省去每条终端命令一次 PAM 会话（可选）。
+- `umask=0007, umask_override`：节点用户写的文件组可读写（Hub 能编辑/清理）；不配时为 0022，Hub 的文件工具改不了 Agent 用终端写出的文件、浏览器数据目录可能清不掉。
+- sudo 默认每次执行记一条 syslog/journal；量大可加 `!syslog`（审计以平台记录为准时）。
+- 结束进程：sudo 形态下 Hub 无权直接向 sudo（root）与节点进程发信号，超时/取消时以节点用户再执行一次 `kill -KILL -- -<进程组>`（同一条 sudoers 规则覆盖）。
+
+### 14.4 systemd 片段（覆盖 §7.4 的对应行）
+
+```ini
+[Service]
+User=wscyber
+Group=wscyber
+SupplementaryGroups=wscyber-node
+Environment=WSCYBER_NODE_USER=wscyber-node
+ExecStart=/opt/wscyber/current/wscyber-hub serve --state-dir /var/lib/wscyber/state --database-url-file /etc/wscyber/database.url --node-work-root /var/lib/wscyber/wscyber-node-work
+# sudo 是 setuid 程序：NoNewPrivileges=yes 会让切换失败（自检报 unavailable）
+NoNewPrivileges=no
+ReadWritePaths=/var/lib/wscyber /run/sudo
+```
+
+`ProtectSystem=strict` 下 sudo 需要写 `/run/sudo/ts`（时间戳）；不行就去掉 `ProtectSystem`（不为加固牺牲功能）。以上 systemd 组合本片**未实测**（本机验证用 root + `nobody`，见 `RUNNING.md`），D2 一次性容器内装机时核对。
+
+### 14.5 目录与文件权限
+
+| 路径 | 属主:组 | 模式 | 节点用户 |
+|---|---|---|---|
+| `/var/lib/wscyber/state`（state-dir） | wscyber:wscyber | 0700 | 不可进入 |
+| `state/webapi-secrets.key`、`state/model-config/cyber.yaml`、`state/egress-ca/mitmproxy-ca.pem`、`state/access.key` | wscyber:wscyber | 0600（目录 0700） | 不可读 |
+| `/etc/wscyber/database.url` | wscyber:wscyber | 0600 | 不可读 |
+| `/var/lib/wscyber/wscyber-node-work`（节点工作根） | wscyber:wscyber-node | 2770 | 读写 |
+| `…/model-node-<所有者>-*`（节点工作区，终端工作目录与 HOME）、`…/browser-*`（Chromium 数据目录） | wscyber:wscyber-node | 2770 | 读写 |
+| `…/egress-tools/`（proxychains 每令牌配置，含该令牌） | wscyber:wscyber-node | 2750，文件 0640 | 只读 |
+| `…/egress-ca.pem`（出口 MITM CA **证书**副本，不含私钥） | wscyber:wscyber-node | 0640 | 只读 |
+
+### 14.6 容器形态与已知限制
+
+- **单 uid 容器内无法隔离**：§6 镜像以非 root 单用户运行、没有 sudo 与第二个用户，配置节点用户只会得到 `available:false`。要隔离需二选一：镜像内建 `wscyber-node` 用户并以容器 root 运行 Hub（Credential + setpriv；容器须保留 `CAP_SETUID`/`CAP_SETGID`，docker 默认保留，`--cap-drop ALL` 时需加回），或镜像内装 sudo + §14.3 规则且**不加** `--security-opt no-new-privileges`。两者都需改镜像定义（D2），本片未做。终端与 Hub 分到独立容器需要上游节点远程化，不在本期。
+- 所有平台用户的节点共用一个节点 OS 用户：节点工作根组内互相可读写（用户 A 的终端能读用户 B 节点工作区里 Agent 写的文件，读不到平台密钥）。
+- katana、playwright、文件工具在 Hub 进程内运行：katana 在隔离时拒绝本机文件参数（`-list` 文件、`-H` 文件、`-o`、`-srd` 等）；playwright 的截图/PDF/状态/HAR/录制模板输出路径仍由 Hub 写；文件工具限定节点工作区（`os.Root`，越界符号链接不跟随）。
+- 节点用户仍能连本机回环服务：Hub 端口（需访问密钥）、ProxyHub（需令牌）、浏览器中继（会补当前调用的令牌）；PostgreSQL 若 `pg_hba.conf` 对本机 `trust`/`peer` 映射宽松可被直连，部署须用口令认证。
+- sudo 形态下本次调用的代理令牌与 proxychains 配置路径出现在 `sudo` 进程命令行，本机其它用户可见（建议 `/proc` 以 `hidepid=2` 挂载；节点用户本身本就持有该令牌）。
+- 解释器的 `test -r`、通配符展开、`cd` 仍在 Hub 进程内判断（只泄露文件名/是否存在，不泄露内容）。
