@@ -3,6 +3,7 @@
 !.env.example
 var/
 bin/
+dist/
 node_modules/
 web/dist/
 *.log

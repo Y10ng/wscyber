@@ -1,0 +1,41 @@
+# 一条命令启动（含试用 PostgreSQL）：docker compose up -d
+# 升级：docker compose pull && docker compose up -d
+# 访问：http://127.0.0.1:8080/ ；需要内网访问时设 WSCYBER_PUBLISH=0.0.0.0:8080。
+# 生产请把 WSCYBER_DATABASE_URL 换成外部数据库连接串，并停用 postgres 服务。
+name: wscyber
+
+services:
+  hub:
+    image: ${WSCYBER_IMAGE:-yong29/wscyber:latest}
+    restart: unless-stopped
+    ports:
+      - "${WSCYBER_PUBLISH:-127.0.0.1:8080}:8080"
+    environment:
+      TZ: ${TZ:-Asia/Shanghai}
+      WSCYBER_DATABASE_URL: postgres://wscyber:${WSCYBER_DB_PASSWORD:-wscyber-trial}@postgres:5432/wscyber?sslmode=disable
+    volumes:
+      - state:/var/lib/wscyber
+    shm_size: 512m
+    stop_grace_period: 30s
+    depends_on:
+      postgres:
+        condition: service_healthy
+
+  # 仅试用：数据在 pgdata 卷。生产改用外部数据库时删除本服务与 depends_on。
+  postgres:
+    image: postgres:18-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_PASSWORD: ${WSCYBER_PG_SUPERUSER_PASSWORD:-wscyber-superuser}
+      WSCYBER_DB_PASSWORD: ${WSCYBER_DB_PASSWORD:-wscyber-trial}
+    volumes:
+      - pgdata:/var/lib/postgresql
+      - ./native/deploy/postgres-init:/docker-entrypoint-initdb.d:ro
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U postgres"]
+      interval: 5s
+      retries: 20
+
+volumes:
+  state:
+  pgdata:
