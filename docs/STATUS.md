@@ -10,7 +10,7 @@ R1 发现的两个问题（工具拒绝文案不指明字段、报告列表草�
 
 **长期方向（11-17 用户提出）：** 企业自动化渗透 Harness（资产登记、周期任务、审批拦截、全工具出口、企业微信/SDL 推送、审计）。分阶段计划见 [roadmap](roadmap.md)。
 
-**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-27 13:13 UTC 从 be1cc7f 构建后端，重启加载 d0b43f3 前端（UI-RV/RV2/TY/CF），schema 7，含出口代理、B-R4、R-AV 自动验证与 AI 初判、工作区漏洞 tab、Repeater；wangsu-kimi-latest 部署，开发期不留备份；部署时把 3 个已有任务的自动验证关闭（避免部署即触发真实验证，用户可在任务栏打开），新任务默认开；日志 `var/preview-upgrade-rav/hub-serve-20261127T131334Z.log`；以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`）。旧旗标重开方式：
+**预览：** 运行中 http://127.0.0.1:42453/（宿主 http://192.168.157.128:42453/；11-30 从 `b6544fd` 升级到 `1d24d1d`（P6d 之后：单实例锁检查容错、P8 节点隔离默认关闭及其 playwright 路径补丁），schema 14、前端 P6D 未变；升级后 2 条任务/counts/任务设置/模型档与升级前一致，ready 里 `node_isolation={enabled:false,available:false}`，首个 30 秒锁检查无告警；日志 `var/preview-restart-p8/hub-20261130T113906Z.log`；以 `serve --listen 0.0.0.0:42453` 运行，同 state/key/库/`--ui-dir`；wangsu-kimi-latest 部署，开发期不留备份）。旧旗标重开方式：
 
 ```bash
 cd /root/桌面/wscyber
