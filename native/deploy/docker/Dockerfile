@@ -21,7 +21,7 @@ RUN for f in /etc/apt/sources.list /etc/apt/sources.list.d/*.sources /etc/apt/so
  && apt-get update \
  && apt-get install -y --no-install-recommends \
       ca-certificates chromium fonts-droid-fallback tzdata tini \
-      curl jq python3 openssl \
+      curl jq python3 openssl proxychains4 \
  && rm -rf /var/lib/apt/lists/*
 
 RUN groupadd --gid 10001 wscyber \
