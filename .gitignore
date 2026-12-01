@@ -14,3 +14,20 @@ web/dist-*/
 # 前端 embed 目录：发布构建复制进来，只提交占位文件
 native/internal/uiembed/public/*
 !native/internal/uiembed/public/.placeholder
+# 开发流程文档与脚本：只在本机使用，不入公开仓库（构建与使用不需要）
+/AGENTS.md
+/CLAUDE.md
+/docs/
+/native/*.md
+!/native/DEPENDENCIES.md
+/native/patches/README.md
+/native/ui/README.md
+/native/ui/SOURCE-OVERLAY.md
+/scripts/claude-exec-loop.py
+/scripts/wait-exec.sh
+/scripts/demo-stack.py
+/scripts/pg-test-clean.py
+/scripts/cyber-ui-http-check.py
+/scripts/cyber-ui-rebuild-check.py
+/scripts/cyber-ui-source-check.py
+/scripts/cyber-dependency-check.py

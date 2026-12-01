@@ -1,15 +1,22 @@
-# 一条命令启动（含试用 PostgreSQL）：docker compose up -d
-# 升级：docker compose pull && docker compose up -d
-# 访问：http://127.0.0.1:8080/ ；需要内网访问时设 WSCYBER_PUBLISH=0.0.0.0:8080。
-# 生产请把 WSCYBER_DATABASE_URL 换成外部数据库连接串，并停用 postgres 服务。
+# wscyber 一键部署（单文件，含 PostgreSQL）
+#
+#   安装：docker compose up -d
+#         docker compose exec hub wscyber-hub user add --admin --username admin
+#   访问：http://<本机IP>:8080/
+#   升级：docker compose pull && docker compose up -d
+#
+# 可选配置写在同目录 .env 文件里（不写就用默认值），例如：
+#   WSCYBER_PORT=9000              # 换端口；只给本机访问写 127.0.0.1:9000
+#   WSCYBER_DB_PASSWORD=改成随机口令  # 首次启动前设置；数据库建好后再改无效
+#   WSCYBER_VERSION=0.1.1          # 固定版本；默认 latest（pull 即升级到最新）
 name: wscyber
 
 services:
   hub:
-    image: ${WSCYBER_IMAGE:-yong29/wscyber:latest}
+    image: yong29/wscyber:${WSCYBER_VERSION:-latest}
     restart: unless-stopped
     ports:
-      - "${WSCYBER_PUBLISH:-127.0.0.1:8080}:8080"
+      - "${WSCYBER_PORT:-8080}:8080"
     environment:
       TZ: ${TZ:-Asia/Shanghai}
       WSCYBER_DATABASE_URL: postgres://wscyber:${WSCYBER_DB_PASSWORD:-wscyber-trial}@postgres:5432/wscyber?sslmode=disable
@@ -21,20 +28,32 @@ services:
       postgres:
         condition: service_healthy
 
-  # 仅试用：数据在 pgdata 卷。生产改用外部数据库时删除本服务与 depends_on。
   postgres:
     image: postgres:18-alpine
     restart: unless-stopped
     environment:
       POSTGRES_PASSWORD: ${WSCYBER_PG_SUPERUSER_PASSWORD:-wscyber-superuser}
       WSCYBER_DB_PASSWORD: ${WSCYBER_DB_PASSWORD:-wscyber-trial}
+    configs:
+      - source: initdb
+        target: /docker-entrypoint-initdb.d/10-wscyber.sh
     volumes:
       - pgdata:/var/lib/postgresql
-      - ./native/deploy/postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
       retries: 20
+
+configs:
+  # 首次初始化时建普通角色与库（Hub 拒绝用超级用户连接）。
+  initdb:
+    content: |
+      #!/bin/sh
+      set -eu
+      psql -v ON_ERROR_STOP=1 --username "$$POSTGRES_USER" --dbname postgres <<EOSQL
+      CREATE ROLE wscyber LOGIN PASSWORD '$${WSCYBER_DB_PASSWORD}' NOSUPERUSER NOBYPASSRLS;
+      CREATE DATABASE wscyber OWNER wscyber;
+      EOSQL
 
 volumes:
   state:

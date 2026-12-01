@@ -1,17 +1,18 @@
 #!/usr/bin/env python3
 """构建发布产物：前端 → 静态二进制（前端已嵌入）→ 安装包 → Docker 镜像。
 
-用法（仓库根）：
-    python3 -I scripts/release-build.py v0.1.0 [--no-push] [--skip-ui] [--skip-image]
-    python3 -I scripts/release-build.py v0.1.0 --push-only
+用法（仓库根；需要 Go 1.26、Node v24.16.0 + npm 11.16.0、Python ≥3.11，构建镜像需要 Docker）：
+    python3 -I scripts/release-build.py v0.1.1 --no-push              # 只构建
+    python3 -I scripts/release-build.py v0.1.1                        # 构建并推送镜像
+    python3 -I scripts/release-build.py v0.0.0-dev --snapshot --skip-image --no-push   # 本机试构建
 
 约定：
-- 版本必须与 HEAD 上的 git 标签一致（先提交、打标签，再构建并推送）；
-  快照构建用 --snapshot（版本号 v0.0.0-dev+<短提交>，用于本机验证）。
-- 工作树必须干净；dist/ 与 var/ 不入库。
-- 构建信息注入 internal/buildinfo：Version/Commit/BuildTime（提交时间作 SOURCE_DATE_EPOCH）。
+- 版本必须与 HEAD 上的 git 标签一致（--snapshot 例外）；工作树必须干净；dist/ 与 var/ 不入库。
+- 前端工作区默认 var/ui-work：不存在时从固定公网源准备并完整构建，已存在时增量构建。
+- Go 依赖按 GOPROXY 下载（国内可设 GOPROXY=https://goproxy.cn,direct），go.sum 校验。
+- 构建信息注入 internal/buildinfo：Version/Commit/BuildTime（提交时间）。
 - 产物在 dist/<版本>/：二进制、tar 包、SHA256SUMS、release.json、image-context/。
-- 镜像不推 latest；推 <版本> 与 <主>.<次> 两个标签。
+- 镜像推 <版本>、<主>.<次>，正式版另推 latest。
 """
 
 from __future__ import annotations
@@ -30,7 +31,8 @@ from pathlib import Path
 ROOT = Path(__file__).resolve().parent.parent
 DIST = ROOT / "dist"
 EMBED = ROOT / "native/internal/uiembed/public"
-UI_PUBLIC = ROOT / "var/ui-work/release/public"
+UI_WORKSPACE = ROOT / "var/ui-work"
+UI_PUBLIC = UI_WORKSPACE / "release/public"
 DEFAULT_IMAGE = "yong29/wscyber"
 
 
@@ -81,7 +83,13 @@ def check_release_point(version: str, snapshot: bool) -> tuple[str, int]:
 
 
 def rebuild_ui() -> None:
-    run(["python3", "-I", "scripts/cyber-ui-build.py", "rebuild", "--workspace", str(ROOT / "var/ui-work")])
+    script = ["python3", "-I", "scripts/cyber-ui-build.py"]
+    if (UI_WORKSPACE / "prepared.json").is_file():
+        run(script + ["rebuild", "--workspace", str(UI_WORKSPACE)])
+    else:
+        UI_WORKSPACE.parent.mkdir(parents=True, exist_ok=True)
+        run(script + ["prepare", "--workspace", str(UI_WORKSPACE)])
+        run(script + ["build", "--workspace", str(UI_WORKSPACE)])
     if not (UI_PUBLIC / ".wscyber-ui.json").is_file():
         die(f"{UI_PUBLIC} 缺少构建清单，前端构建未成功")
 
@@ -117,10 +125,11 @@ def build_binary(out: Path, version: str, commit: str, epoch: int) -> dict:
         "GOMAXPROCS": "2",
         "GOGC": "30",
         "GOTOOLCHAIN": "local",
-        "GOPROXY": "off",
         "SOURCE_DATE_EPOCH": str(epoch),
     }
     out.parent.mkdir(parents=True, exist_ok=True)
+    # overlay 需要先有固定上游模块源码；其余缺失模块由 go build 按 GOPROXY 下载（go.sum 校验）。
+    run(["go", "-C", "native", "mod", "download", "github.com/chainreactors/cyber"], env=env)
     run([
         "python3", "-I", "scripts/cyber-go-overlay.py", "--",
         "build", "-p", "1", "-trimpath", "-buildvcs=false",
