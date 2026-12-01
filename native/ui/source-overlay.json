@@ -457,7 +457,7 @@
       "source_sha256": "7f05cc330ae8b48a03ee43c554ab47e6007c897f3b96169dc1d9d048ae06ca8a"
     },
     "src/plugins/composition.ts": {
-      "sha256": "f49deea004b7f7726d00500e6cbad9da94795f1346aee5f7b7174e4b33eb9300",
+      "sha256": "9fe744a0dc241c2c3e6aa10c7bd4a7a2c115bbcf8f904e01e5add8990a85498e",
       "source_sha256": "3252c992ce7ca633eda7da95a554e951e9471af5653734a48b35ea36712c544c"
     },
     "src/runtime/auth.ts": {
